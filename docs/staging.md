@@ -26,61 +26,46 @@ npx wrangler deploy --env staging
 
 Deploy the branch you want to test. Run migrations first when the branch adds any.
 
-## Already done (Nov 28, 2026)
+## How staging is set up (Nov 28, 2026)
 
-- Zones `formelab-staging.com` and `formelab-staging.app`, each with proxied `AAAA @ 100::` and `AAAA * 100::` records.
-- D1, R2 and KV created, migrations 0001 to 0031 applied, Worker deployed with its four routes.
-- Secrets: `SECRETS_KEK` (its own, generated for staging), `OWNER_EMAIL`, and `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` set to `unused-in-staging` (staging doesn't use Cloudflare Access).
+Everything below is done. It's here so it can be checked or rebuilt.
 
-## Still to do
+- **Domains:** zones `formelab-staging.com` and `formelab-staging.app`, each with proxied `AAAA @ 100::` and `AAAA * 100::` records.
+- **Storage and Worker:** D1, R2 and KV created, migrations 0001 to 0031 applied, Worker deployed with its four routes.
+- **Secrets** (Workers & Pages, `formelab-staging`, Settings, Variables and Secrets): `SECRETS_KEK` (its own, generated for staging), `OWNER_EMAIL`, `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` set to `unused-in-staging` (staging doesn't use Cloudflare Access), plus the ones below. When pasting a value, check there's no space before or after it: a stray space breaks sign-in.
+- **Sign-in (WorkOS Staging environment):** Email + Magic Auth, Email + Password and Google OAuth on. Redirects `https://formelab-staging.com/auth/callback` (default) and `https://admin.formelab-staging.com/auth/callback`, password reset `https://formelab-staging.com/reset-password`, initiate login `https://formelab-staging.com/auth/login`. Secrets `WORKOS_CLIENT_ID` and `WORKOS_API_KEY`. Production uses the WorkOS Production environment.
+- **Sending email:** Email Service, Email Sending, `formelab-staging.com` onboarded. The sender is `hello@formelab-staging.com` in `wrangler.toml`. Sign-in codes come from WorkOS. The daily limit is 200 emails, shown on its Overview page.
+- **Test inboxes:** Email Routing on `formelab-staging.com` with a catch-all rule that sends every address to the owner's inbox. Any `…@formelab-staging.com` address works as a test account without making a mailbox.
+- **Google Sheets:** a separate web client in the Formelab Google Cloud project, with redirect URI `https://app.formelab-staging.com/services/google-sheets/callback`. Secrets `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`. The project's app is published, so testers don't need to be test users, but Google shows "Google hasn't verified this app" for the spreadsheets scope.
+- **Features** (admin panel, Features): `connected_apps`, `responses`, `app_mcp`, `supabase_identity` and `app_builder` on for admins.
+- **Supabase:** the Supabase plan uses the test project `formelab-oidc-test`. Delete it when testing is done.
 
-Each step names the secret to set with `npx wrangler secret put <NAME> --env staging`.
+## Test accounts
 
-### 1. Sign-in (WorkOS)
+`OWNER_EMAIL` is the staging admin and the **Owner** in every plan. These active accounts were invited from the admin panel (Waitlist, **Invite someone**). An invited account is created the first time it signs in:
 
-Until this is done, nobody can sign in to staging.
+| Address | Used as |
+|---|---|
+| `owner2@formelab-staging.com` | Owner 2 (deleting people who use apps) |
+| `other@formelab-staging.com` | Other owner. Keep `app_mcp` and `supabase_identity` off for it |
+| `admin@formelab-staging.com` | Admin (app members and roles) |
+| `editor@formelab-staging.com` | Editor |
+| `rep-a@formelab-staging.com` | Rep A |
+| `rep-b@formelab-staging.com` | Rep B |
+| `boss@formelab-staging.com` | Boss (app members and roles) |
+| `rep@formelab-staging.com` | Rep (app members and roles) |
+| `member@formelab-staging.com` | Member |
 
-1. In WorkOS, use the **Staging** environment (not Production).
-2. **Authentication**: turn on Email + Magic Auth, Email + Password and Google OAuth.
-3. **Redirects**:
-   - `https://formelab-staging.com/auth/callback`, as the default
-   - `https://admin.formelab-staging.com/auth/callback`
-   - **Password reset URL**: `https://formelab-staging.com/reset-password`
-   - **Initiate login URI**: `https://formelab-staging.com/auth/login`
-4. From **API Keys**, set `WORKOS_CLIENT_ID` and `WORKOS_API_KEY`.
+Two kinds of account are left for the plans themselves:
 
-### 2. Emails (Cloudflare Email Service)
+- **Waiting** (`waiting@`): joins the waitlist on the home page and signs in once, and is never let in or invited.
+- **People who have never used Formelab** (`friend@`, `added@`, `stranger@`, `newcomer@`, `ada@`, `bo@`, `cy@`, `boss-ai@`): never invited or signed in beforehand, since those cases test someone Formelab hasn't seen. Use fresh addresses if a plan is run again.
 
-Needed for invites, waitlist and deletion-request emails (sign-in codes come from WorkOS).
-
-1. In Cloudflare, **Email Service**: onboard `formelab-staging.com` for sending, and wait until it shows as verified.
-2. The sender is already `hello@formelab-staging.com` in `wrangler.toml`.
-
-### 3. Google Sheets (Google OAuth client)
-
-Needed for the outside-data test plan.
-
-1. In Google Cloud Console, a separate project or client for staging, with the Google Sheets API enabled and the `.../auth/spreadsheets` scope.
-2. Add each test account's Google address under **Test users**.
-3. **Authorized redirect URI**: `https://app.formelab-staging.com/services/google-sheets/callback`.
-4. Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`.
-
-### 4. Test accounts and features
-
-Once sign-in works:
-
-1. Sign in once as `OWNER_EMAIL`, which makes you the staging admin.
-2. In the admin panel (`admin.formelab-staging.com`), **Features**: turn on, for the owner account, `connected_apps`, `responses`, `app_mcp` and `supabase_identity`.
-3. Make the test accounts each plan lists: let them in from the **Waitlist**, or invite their addresses. Test inboxes you can read are needed for codes and invites.
-4. Build each plan's test apps as its Setup section says.
-
-### 5. Supabase
-
-The Supabase plan uses a test project. `formelab-oidc-test` was made for the step 6b check; delete it when you're done, or keep it for the plan.
+The app address plan also needs outside test accounts: one Claude, and one ChatGPT with custom connectors on.
 
 ## Running the test plans
 
-Hand them to Claude Cowork in this order, each against staging:
+Hand them to Claude Cowork one at a time, each against staging. Give it the plan's admin page (`https://admin.formelab-staging.com/test-plans/<file name>`), the addresses above for the plan's Accounts table, and a reminder that it tests on staging only and can read every `@formelab-staging.com` address in the owner's inbox.
 
 1. [Access rules over outside data](/test-plans/2026-11-24-access-rules-outside-data)
 2. [App members and roles](/test-plans/2026-11-24-app-members-roles)
@@ -89,5 +74,9 @@ Hand them to Claude Cowork in this order, each against staging:
 5. [Each app's address for AI tools](/test-plans/2026-11-25-app-ai-address)
 6. [Use with your AI](/test-plans/2026-11-25-use-with-your-ai)
 7. [Supabase person by person](/test-plans/2026-11-27-supabase-identity)
+8. [Privacy page](/test-plans/2026-11-28-privacy-page)
+9. [Features page with one Save button](/test-plans/2026-11-28-features-one-save)
+
+Several plans in one day can get close to the 200-email limit.
 
 Results go in the admin panel's **Test plans** page on production (Import results), since that's where the plans live.
