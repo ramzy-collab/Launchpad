@@ -166,6 +166,33 @@ async function accessToken(env: Env, email: string): Promise<string> {
   return t.access_token;
 }
 
+/**
+ * Each listed spreadsheet's title, read with the owner's account, for the app's Connected apps tab.
+ * Spreadsheets whose title can't be read (not connected, deleted, no access) are left out.
+ */
+// shortcut: one Sheets call per spreadsheet on each page load, uncached; cache in KV if apps list many.
+export async function sheetTitles(env: Env, ownerEmail: string, ids: string[]): Promise<Record<string, string>> {
+  if (!ids.length || !sheetsConfigured(env) || !(await loadRow(env, ownerEmail))) return {};
+  let token: string;
+  try {
+    token = await accessToken(env, ownerEmail);
+  } catch {
+    return {};
+  }
+  const pairs = await Promise.all(
+    ids.map(async (id) => {
+      try {
+        const res = await fetch(`${SHEETS_API}spreadsheets/${encodeURIComponent(id)}?fields=properties.title`, { headers: { authorization: `Bearer ${token}` } });
+        const title = res.ok ? (await res.json<{ properties?: { title?: unknown } }>()).properties?.title : null;
+        return typeof title === "string" && title.trim() ? [[id, title]] : [];
+      } catch {
+        return [];
+      }
+    }),
+  );
+  return Object.fromEntries(pairs.flat());
+}
+
 export async function sheetsAvailable(env: Env, site: SiteRow) {
   return { connected: !!(await loadRow(env, site.owner_email)), available: sheetsConfigured(env) };
 }
@@ -230,6 +257,8 @@ export function parseA1(range: string): A1 | null {
 
 const OWN_HINT = "People using this app reach only their own rows: use formelab.sheets.read, append and update with a range that names its tab, like Sheet1!A2:D.";
 const ownOnly = (message: string, hint = OWN_HINT) => err(403, "not_allowed", message, hint);
+const editorsOnly = () =>
+  err(403, "sheets_editors_only", "Only the app's owner and editors can do that with its spreadsheets.", "People using the app can read values and add or change rows: use formelab.sheets.read, append and update.");
 // USER_ENTERED turns "=D5" into a formula, which would show the person another row's cell.
 const isFormula = (v: unknown) => typeof v === "string" && /^\s*(?:=|\+|-\s*[A-Za-z(])/.test(v);
 
@@ -295,7 +324,7 @@ export async function sheetsCall(env: Env, site: SiteRow, viewer: User, req: She
       403,
       "sheet_not_allowed",
       "This app isn't allowed to use that spreadsheet.",
-      "The app's owner can add it under the app's settings in Formelab (Google Sheets), or with update_site's sheets field.",
+      "The app's owner can add it by asking the AI that builds the app to list it (update_site's sheets field).",
     );
   }
   if (req.query && typeof req.query === "object") {
@@ -312,6 +341,8 @@ export async function sheetsCall(env: Env, site: SiteRow, viewer: User, req: She
   const ownerColumn = level === "own" && rules && "records" in rules ? rules.sources?.sheets?.[sheetId!]?.owner_column : undefined;
   const email = who.email ? normEmail(who.email) : null;
   if (level === "own" && (!ownerColumn || !email)) throw ownOnly("You can't use this spreadsheet in this app.");
+  // Whole-grid reads and structural changes are editors' actions, whatever the rules say about rows.
+  if (level === "own" && ((rest === "" && /^true$/i.test(url.searchParams.get("includeGridData") ?? "")) || (rest !== "" && !rest.startsWith("/values")))) throw editorsOnly();
   if (level === "own" && rest === "") {
     // Tab names only, with a mask Formelab sets: no fields or ranges of the caller's can bring cells along.
     if (method !== "GET") throw ownOnly("People using this app can only read, add and change their own rows.");
@@ -319,14 +350,7 @@ export async function sheetsCall(env: Env, site: SiteRow, viewer: User, req: She
     url.searchParams.set("fields", "spreadsheetId,properties.title,sheets.properties");
   }
   const own = level === "own" && rest !== "" ? ownPlan(method, rest, req.body, url.searchParams) : null;
-  if (!creating && !who.manages && !own && !viewerMayCall(method, rest, url.searchParams)) {
-    throw err(
-      403,
-      "sheets_editors_only",
-      "Only the app's owner and editors can do that with its spreadsheets.",
-      "People using the app can read values and add or change rows: use formelab.sheets.read, append and update.",
-    );
-  }
+  if (!creating && !who.manages && !own && !viewerMayCall(method, rest, url.searchParams)) throw editorsOnly();
   const payload = req.body === undefined ? undefined : JSON.stringify(req.body);
   if (payload && payload.length > MAX_BODY) throw err(413, "body_too_large", "The request to Google Sheets is larger than 1 MB.", "Send fewer rows at a time.");
 

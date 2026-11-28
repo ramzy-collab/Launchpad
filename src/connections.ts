@@ -12,7 +12,7 @@ import { now } from "./env";
 import { badRequest, err, notFound } from "./errors";
 import { geminiStatus } from "./gemini";
 import { encryptSecret, validateSecretName, SECRET_MAX_BYTES } from "./secrets";
-import { sheetsStatus } from "./sheets";
+import { sheetsStatus, sheetTitles } from "./sheets";
 import { requireManageableSite, type Ctx, type SiteView } from "./sites";
 import { parseJsonArray } from "./util";
 
@@ -34,7 +34,8 @@ export interface AppConnector {
 
 export interface AppConnections {
   gemini: { connected: boolean; inApp: boolean; lastUsedAt: number | null };
-  sheets: { connected: boolean; ids: string[] };
+  /** titles: each spreadsheet's title, where it could be read. */
+  sheets: { connected: boolean; ids: string[]; titles: Record<string, string> };
   connectors: AppConnector[];
   keys: SavedKey[];
   /** How many things the app is connected to, for the tab's badge. */
@@ -64,12 +65,13 @@ async function lastConnectorCall(env: Env, siteId: string, name: string): Promis
 export async function appConnections(env: Env, site: Pick<SiteView, "id" | "ownerEmail" | "sheets" | "connectors">): Promise<AppConnections> {
   const inApp = site.connectors.includes("gemini");
   const custom = site.connectors.filter((n) => n !== "gemini");
-  const [gemini, sheets, keys, lastUsedAt, owned] = await Promise.all([
+  const [gemini, sheets, keys, lastUsedAt, owned, titles] = await Promise.all([
     geminiStatus(env, site.ownerEmail),
     sheetsStatus(env, site.ownerEmail),
     savedKeys(env, site.id),
     inApp ? lastGeminiCall(env, site.id) : null,
     custom.length ? listConnectors(env, site.ownerEmail) : [],
+    sheetTitles(env, site.ownerEmail, site.sheets),
   ]);
   const connectors = await Promise.all(
     custom.map(async (name) => {
@@ -79,7 +81,7 @@ export async function appConnections(env: Env, site: Pick<SiteView, "id" | "owne
   );
   return {
     gemini: { connected: gemini.connected, inApp, lastUsedAt },
-    sheets: { connected: sheets.connected, ids: site.sheets },
+    sheets: { connected: sheets.connected, ids: site.sheets, titles },
     connectors,
     keys,
     count: (inApp ? 1 : 0) + (site.sheets.length ? 1 : 0) + connectors.length + keys.length,

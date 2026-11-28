@@ -291,6 +291,28 @@ describe("Google Sheets as a connected app (OAuth)", () => {
     expect(JSON.parse(row!.sheets)).toEqual([created]);
   });
 
+  it("names each spreadsheet on the app's Connected apps tab and links to it, with no way to add one there", async () => {
+    mockGoogle();
+    const ns = uniq();
+    await publishHtml(OWNER, ns, "s", PAGE("x"), {});
+    await connectSheets(OWNER);
+    const other = "1UnreadableSpreadsheetIdOfTheOwner_0123456";
+    expect((await allowSheets(OWNER, ns, [SHEET, other])).status).toBe(200);
+    // Google answers the title for one; the other can't be read (deleted, or no access).
+    onOutbound(async (req) => {
+      const url = new URL(req.url);
+      if (url.pathname === `/v4/spreadsheets/${SHEET}` && url.searchParams.get("fields") === "properties.title") return Response.json({ properties: { title: "QA <leads>" } });
+      return Response.json({ error: { message: "not found" } }, { status: 404 });
+    });
+    const site = await env.DB.prepare("SELECT id FROM sites WHERE namespace = ? AND mount_path = 's'").bind(ns).first<{ id: string }>();
+    const html = await (await call(`/app/apps/${site!.id}`, { as: OWNER })).text();
+    expect(html).toContain(`<a href="https://docs.google.com/spreadsheets/d/${SHEET}/edit" target="_blank" rel="noopener">QA &lt;leads&gt;</a>`);
+    expect(html).toContain(`>${other}</a>`); // the full id when the title can't be read
+    expect(html).toContain(`data-sheet-remove="${other}"`);
+    expect(html).not.toContain("Add a spreadsheet");
+    expect(html).not.toContain("data-sheet-add");
+  });
+
   it("is off with the connected_apps flag", async () => {
     mockGoogle();
     expect((await setFlag("off")).status).toBe(200);

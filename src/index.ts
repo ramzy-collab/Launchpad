@@ -21,7 +21,7 @@ import { appAccess } from "./members";
 import { oidcDiscovery, oidcJwks } from "./supabaseid";
 import { privacyPage } from "./privacy";
 import { appAuthorizeGet, appAuthorizePost, appMcpRules, appOAuth, consentUrl, isAppOAuthPath } from "./appmcp";
-import { appCallback, appHandoff, handoffStart, loginCallback, loginStart, logout, safeReturn, workosEnabled } from "./login";
+import { appCallback, appHandoff, handoffStart, handoffTarget, loginCallback, loginStart, logout, safeReturn, silentBack, workosEnabled } from "./login";
 import { legacyAppRedirect, noAccessPage, notFoundPage, plainPage, serveAppFile } from "./serve";
 import { cookieHeader, hasSignIn, readCookie } from "./session";
 import { adminOrigin, aiOrigin, appOrigin, appsLabelOf, hostKind, legacyNamespaceOf } from "./hosts";
@@ -134,6 +134,9 @@ apex.use("*", async (c, next) => {
   const who = found && (!found.user.appOnly || c.req.path === "/auth/app" || c.req.path === "/auth/logout" || c.req.path.startsWith("/app-authorize/")) ? found : null;
   if (!who) {
     if (c.req.path.startsWith("/_api/")) return jsonError(unauthorized());
+    // A guest's app checking whether they're signed in: nobody is, so back to the app as a guest.
+    const quietly = c.req.path === "/auth/app" && c.req.query("silent") === "1" ? handoffTarget(c.env, c.req.url, c.req.query("return")) : null;
+    if (quietly) return silentBack(quietly);
     const url = new URL(c.req.url);
     const toLogin = c.req.method === "GET" && (workosEnabled(c.env) || c.req.path === "/auth/app");
     return toLogin ? c.redirect(`/login?return=${encodeURIComponent(url.pathname + url.search)}`, 302) : unauthorizedPage();
@@ -295,6 +298,11 @@ siteApp.get("/_platform/share.png", appShareImage);
 // Making a new link or turning it off changes the secret, which locks those cookies out again.
 const PUBLIC_LINK_COOKIE = "__Host-fl_link";
 const PUBLIC_LINK_TTL_S = 30 * 24 * 3600;
+// shortcut: a guest who signs in to Formelab within this long of their last check stays a guest until it passes.
+const GUEST_CHECK_COOKIE = "__Host-fl_guest_check";
+const GUEST_CHECK_TTL_S = 60;
+const isPageNavigation = (req: Request) =>
+  req.method === "GET" && req.headers.get("sec-fetch-mode") === "navigate" && req.headers.get("sec-fetch-dest") === "document" && !isPreviewBot(req);
 const hasPublicLink = (site: SiteRow, req: Request) => {
   const held = readCookie(req, PUBLIC_LINK_COOKIE);
   return !!site.public_link && !!held && held === site.public_link;
@@ -327,6 +335,13 @@ siteApp.use("*", async (c, next) => {
   const access = who && nsRow ? await appAccess(c.env, site, nsRow, who.user) : null;
   const allowed = !!access?.allowed;
   if (!allowed && hasPublicLink(site, c.req.raw)) {
+    // A guest who may be signed in to Formelab by now: check once, quietly, on opening a page, and
+    // come back as themselves if they may open the app. GUEST_CHECK_COOKIE stops it repeating.
+    if (!who && workosEnabled(c.env) && isPageNavigation(c.req.raw) && !c.req.path.startsWith("/_") && !readCookie(c.req.raw, GUEST_CHECK_COOKIE)) {
+      const res = handoffStart(c, c.req.url, true);
+      res.headers.append("set-cookie", cookieHeader(GUEST_CHECK_COOKIE, "1", GUEST_CHECK_TTL_S));
+      return res;
+    }
     c.set("guest", true);
     c.set("manages", false);
     c.set("role", null);

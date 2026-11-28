@@ -70,8 +70,9 @@ describe("the Connected apps tab", () => {
     expect(html).toContain('data-conn="gemini"');
     expect(html).toContain("Last used just now.");
     expect(html).toContain(`<li class="sheet-item" data-sheet="${SHEET}">`);
-    expect(html).toContain(`https://docs.google.com/spreadsheets/d/${SHEET}`);
-    expect(html).toContain("+ Add a spreadsheet");
+    expect(html).toContain(`https://docs.google.com/spreadsheets/d/${SHEET}/edit`);
+    expect(html).toContain(`>${SHEET}</a>`); // Sheets isn't connected, so its title can't be read
+    expect(html).not.toContain("Add a spreadsheet");
     expect(html).toContain('data-key="quo"');
     expect(html).toContain("Only ever sent to api.quo.com, never shown in the app or to people you share it with.");
     expect(html).not.toContain("k1");

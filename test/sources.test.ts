@@ -135,7 +135,10 @@ describe("Sheets rows by owner column", () => {
     ]) {
       const res = await sheets(rep, req);
       expect(res.status, req.path).toBe(403);
+      // Structural changes are editors' actions; value calls the filter can't check are "own" refusals.
+      expect(await code(res), req.path).toBe(req.path.endsWith(`${SHEET}:batchUpdate`) ? "sheets_editors_only" : "not_allowed");
     }
+    expect(await code(await sheets(rep, { method: "GET", path: `spreadsheets/${SHEET}`, query: { includeGridData: true } }))).toBe("sheets_editors_only");
     // Tab names are still fine, with Formelab's own field mask whatever the caller asks for.
     for (const fields of ["sheets.properties.title", "*", "sheets/*"]) {
       expect((await sheets(rep, { method: "GET", path: `spreadsheets/${SHEET}`, query: { fields, ranges: "Leads!A:C" } })).status, fields).not.toBe(403);
