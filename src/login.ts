@@ -330,17 +330,10 @@ export function movingOnPage(title: string, message: string, to: string): Respon
  * app or a published app's host with a single-use code. The admin panel has its own sign-in.
  */
 export async function appHandoff(c: Context<AppEnv>): Promise<Response> {
-  let target: URL;
-  try {
-    target = new URL(c.req.query("return") ?? "");
-  } catch {
-    return plainPage(400, "Bad request", "The address to return to is missing or not valid.");
-  }
+  const target = handoffTarget(c.env, c.req.url, c.req.query("return"));
+  if (!target) return plainPage(400, "Bad request", "Formelab only signs you in to its own apps.");
   const here = new URL(c.req.url);
   const kind = hostKind(target.hostname, c.env);
-  if (target.protocol !== here.protocol || (kind !== "app" && kind !== "apps")) {
-    return plainPage(400, "Bad request", "Formelab only signs you in to its own apps.");
-  }
   // App users get into apps only: the web app means signing in to Formelab itself (see signin.ts gate).
   if (kind === "app" && c.get("user").appOnly) {
     return new Response(null, { status: 302, headers: { location: `/login?return=${encodeURIComponent(here.pathname + here.search)}`, "cache-control": "no-store" } });
@@ -348,7 +341,10 @@ export async function appHandoff(c: Context<AppEnv>): Promise<Response> {
   const sessionId = c.get("sessionId");
   // Signed in through Cloudflare Access instead: there is no session to hand over, and sending
   // the visitor back would only bring them here again. Access has to cover that host itself.
-  if (!sessionId) return plainPage(403, "Sign-in required", `Log in to Formelab to open ${target.hostname}.`);
+  if (!sessionId) {
+    if (c.req.query("silent") === "1") return silentBack(target);
+    return plainPage(403, "Sign-in required", `Log in to Formelab to open ${target.hostname}.`);
+  }
   const code = await mintAppCode(c.env, sessionId, target.hostname, c.req.query("n"));
   const back = new URL("/_auth/callback", target.origin);
   back.searchParams.set("code", code);
@@ -356,13 +352,29 @@ export async function appHandoff(c: Context<AppEnv>): Promise<Response> {
   return new Response(null, { status: 302, headers: { location: back.toString(), "cache-control": "no-store" } });
 }
 
+/** The web app or a published app's address that /auth/app may send the browser back to, or null. */
+export function handoffTarget(env: Env, requestUrl: string, raw: string | undefined): URL | null {
+  let target: URL;
+  try {
+    target = new URL(raw ?? "");
+  } catch {
+    return null;
+  }
+  const kind = hostKind(target.hostname, env);
+  return target.protocol === new URL(requestUrl).protocol && (kind === "app" || kind === "apps") ? target : null;
+}
+
+/** A silent check (a guest on an app) found nobody to sign in: straight back, still a guest. */
+export const silentBack = (target: URL) => new Response(null, { status: 302, headers: { location: target.toString(), "cache-control": "no-store" } });
+
 /**
  * Sends the browser from this host (the web app or an app) to DOMAIN to pick up a sign-in, with a
  * fresh nonce in this host's HANDOFF_COOKIE that the code it brings back must carry (finding N5).
+ * `silent` comes straight back when nobody is signed in to Formelab, instead of asking them to log in.
  */
-export function handoffStart(c: Context<AppEnv>, returnUrl: string): Response {
+export function handoffStart(c: Context<AppEnv>, returnUrl: string, silent = false): Response {
   const nonce = newHandoffNonce();
-  const to = `${aiOrigin(c.env, c.req.url)}/auth/app?return=${encodeURIComponent(returnUrl)}&n=${nonce}`;
+  const to = `${aiOrigin(c.env, c.req.url)}/auth/app?return=${encodeURIComponent(returnUrl)}&n=${nonce}${silent ? "&silent=1" : ""}`;
   const headers = new Headers({ location: to, "cache-control": "no-store" });
   headers.append("set-cookie", cookieHeader(HANDOFF_COOKIE, nonce, HANDOFF_TTL_S));
   return new Response(null, { status: 302, headers });

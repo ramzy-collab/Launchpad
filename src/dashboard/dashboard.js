@@ -1173,7 +1173,6 @@
     var conns = $("[data-conns]");
     if (conns) initConnections();
     function initConnections() {
-      var SHEET_LOGO = (conns.querySelector('[data-conn="sheets"] .conn-ic') || { innerHTML: "" }).innerHTML;
       function refresh() {
         var n = conns.querySelectorAll("[data-key], [data-conn]").length - (conns.querySelector('[data-conn="sheets"]') ? 1 : 0) + (S.sheets.length ? 1 : 0);
         var badge = $("[data-conn-count]");
@@ -1181,47 +1180,6 @@
         var any = conns.children.length > 0;
         $("[data-conn-empty]").hidden = any;
         $("[data-conn-intro]").hidden = !any;
-      }
-      function renderSheets() {
-        var list = conns.querySelector("[data-sheet-list]");
-        if (!list) return;
-        list.textContent = "";
-        S.sheets.forEach(function (id) {
-          var li = document.createElement("li");
-          li.className = "sheet-item";
-          li.dataset.sheet = id;
-          li.innerHTML = SHEET_LOGO + '<a target="_blank" rel="noopener"></a>' + (S.me === S.ownerEmail ? '<button type="button" class="secondary small">Remove</button>' : "");
-          var a = li.querySelector("a");
-          a.href = "https://docs.google.com/spreadsheets/d/" + encodeURIComponent(id);
-          a.textContent = "Spreadsheet " + id.slice(-6);
-          var rm = li.querySelector("button");
-          if (rm) rm.dataset.sheetRemove = id;
-          list.appendChild(li);
-        });
-        conns.querySelector("[data-sheet-empty]").hidden = S.sheets.length > 0;
-        refresh();
-      }
-      var addForm = conns.querySelector("[data-sheet-add]");
-      var addOpen = conns.querySelector("[data-sheet-add-open]");
-      if (addForm) {
-        addOpen.addEventListener("click", function () {
-          addForm.hidden = !addForm.hidden;
-          addOpen.setAttribute("aria-expanded", addForm.hidden ? "false" : "true");
-          if (!addForm.hidden) addForm.elements.sheet.focus();
-        });
-        addForm.addEventListener("submit", function (ev) {
-          ev.preventDefault();
-          var link = addForm.elements.sheet.value.trim();
-          if (!/docs\.google\.com\/spreadsheets\/d\/[\w-]+|^[\w-]{20,}$/.test(link)) { toast("That doesn't look like a Google Sheets link. Copy it from the spreadsheet's address bar.", true); return; }
-          busy(addForm, true);
-          patch({ sheets: S.sheets.concat([link]) }).then(function () {
-            addForm.reset();
-            addForm.hidden = true;
-            addOpen.setAttribute("aria-expanded", "false");
-            renderSheets();
-            toast("Spreadsheet added. This app can read and add rows to it.");
-          }, failed).then(function () { busy(addForm, false); });
-        });
       }
       var removing = null;
       var keyDialog = $("#dlg-key-remove");
@@ -1236,7 +1194,8 @@
               location.reload();
               return;
             }
-            renderSheets();
+            rmSheet.closest(".sheet-item").remove();
+            refresh();
             toast("Spreadsheet removed. This app can't reach it any more.");
           }, failed);
           return;

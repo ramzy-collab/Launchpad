@@ -204,6 +204,52 @@ describe("login page and WorkOS redirect", () => {
     expect(login.headers.get("location")).toBe(`/login?return=${encodeURIComponent(new URL(handoff).pathname + new URL(handoff).search)}`);
   });
 
+  it("switches a guest with a public link to their own account once they're signed in to Formelab", async () => {
+    const friend = `friend-${uniq()}@example.com`;
+    const ns = uniq();
+    const pub = await publishHtml(OWNER, ns, "app", PAGE("guest check"), { allowed_emails: friend });
+    const { site } = await pub.json<{ site: { id: string } }>();
+    const { publicUrl } = await (await call(`/_api/admin/sites/${site.id}`, { as: OWNER, method: "PATCH", json: { public_link: true } })).json<{ publicUrl: string }>();
+    const origin = await appAt(ns, "app");
+    const link = cookieFrom(await w(publicUrl), "__Host-fl_link")!;
+    const nav = { "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" };
+    const me = async (cookie: string) => (await w(`${origin}/_api/me`, { headers: { cookie, "x-formelab-mount": "/", "x-formelab-request": "1" } })).json<{ email: string } | null>();
+
+    // Signed out of Formelab: one quiet trip to formelab.ai and straight back, still a guest.
+    const check = await w(`${origin}/`, { headers: { ...nav, cookie: link } });
+    const to = new URL(check.headers.get("location")!);
+    expect(to.pathname).toBe("/auth/app");
+    expect(to.searchParams.get("silent")).toBe("1");
+    const back = await w(to.toString());
+    expect(back.headers.get("location")).toBe(`${origin}/`);
+    const checked = cookieFrom(check, "__Host-fl_guest_check")!;
+    expect((await w(`${origin}/`, { headers: { ...nav, cookie: `${link}; ${checked}` } })).status).toBe(200); // no loop
+    expect(await me(link)).toBeNull();
+    // Only the app's own address comes back: anywhere else is refused, never followed.
+    const evil = new URL(to);
+    evil.searchParams.set("return", "https://evil.test/");
+    expect((await w(evil.toString())).status).toBe(302);
+    expect((await w(evil.toString())).headers.get("location")).toMatch(/^\/login/);
+
+    // Signed in as someone on the share list: back as themselves, without visiting /_platform/sign-in.
+    const { cookie: apex } = await signIn(friend);
+    const again = await w(`${origin}/`, { headers: { ...nav, cookie: link } });
+    const handoff = await w(again.headers.get("location")!, { headers: { cookie: apex } });
+    const cb = await w(handoff.headers.get("location")!, { headers: { cookie: cookieFrom(again, "__Host-fl_handoff")! } });
+    const session = cookieFrom(cb, "__Host-fl_session")!;
+    expect(await me(`${link}; ${session}`)).toMatchObject({ email: friend });
+
+    // Signed in as someone the app isn't shared with: still a guest, with no error.
+    const { cookie: other } = await signIn(`other-${uniq()}@example.com`);
+    const third = await w(`${origin}/`, { headers: { ...nav, cookie: link } });
+    const h2 = await w(third.headers.get("location")!, { headers: { cookie: other } });
+    const cb2 = await w(h2.headers.get("location")!, { headers: { cookie: cookieFrom(third, "__Host-fl_handoff")! } });
+    const s2 = cookieFrom(cb2, "__Host-fl_session")!;
+    const page = await w(`${origin}/`, { headers: { cookie: `${link}; ${s2}` } });
+    expect(page.status).toBe(200);
+    expect(await me(`${link}; ${s2}`)).toBeNull();
+  });
+
   it("moves the old dashboard and admin addresses to their own hosts", async () => {
     for (const [from, to] of [
       ["/app", `${APP}/`],

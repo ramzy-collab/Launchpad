@@ -370,9 +370,9 @@ per app (and 20 a minute for each person other than the owner, across the owner'
 up in the app's activity log. A spreadsheet's id is the long part of its URL:
 `docs.google.com/spreadsheets/d/<id>/edit`.
 
-**An app can only use the spreadsheets listed for it.** The owner lists them in the app's settings
-in Formelab, or an AI sets them with `update_site` (`sheets: ["<id or link>"]`). Only the owner can
-change the list, and only the owner can `create()` a spreadsheet; one created through the app is
+**An app can only use the spreadsheets listed for it.** An AI lists them with `update_site`
+(`sheets: ["<id or link>"]`) while it builds the app, and the owner can see and remove them on the
+app's Connected apps tab in Formelab. Only the owner can change the list, and only the owner can `create()` a spreadsheet; one created through the app is
 added to its list automatically. Any other spreadsheet fails with `sheet_not_allowed`.
 
 **People using the app read values and add or change rows; only the owner and editors change the
@@ -402,8 +402,7 @@ Errors: `sheets_not_connected` (409), `sheet_not_allowed` (403: not on the app's
 #### Combining several spreadsheets
 
 An app can list several spreadsheets (up to 50) and combine them, for example sales, stock and
-staffing into one dashboard. List every one in the app's settings or with `update_site`'s
-`sheets`. Each spreadsheet read is one call against the app's 60 calls a minute, shared by
+staffing into one dashboard. List every one with `update_site`'s `sheets`. Each spreadsheet read is one call against the app's 60 calls a minute, shared by
 everyone using the app, so **don't re-read every sheet for every visitor**. Cache the combined
 result in KV and refresh it only when it's a few minutes old:
 

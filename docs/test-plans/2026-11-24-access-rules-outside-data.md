@@ -100,11 +100,12 @@ Each is a zip with the test app's `index.html` and a `formelab.json`. Replace `<
 
 | App | Path | `formelab.json` | Then |
 |---|---|---|---|
-| **Rules sheet** | `rules-sheet` | `{"default_role":"rep","records":{"note":{"prefix":"note:","read":{"rep":"all"}}},"sources":{"sheets":{"<id>":{"owner_column":"Assigned to","read":{"rep":"own"},"write":{"rep":"own"}}},"connectors":{"qa-echo":{"rep":"all"},"gemini":{"rep":"none"}}}}` | Share with Rep A and Rep B, add Editor. On its page, Connected apps tab: add QA leads and QA other. Ask Claude (as Owner, with the Formelab connector) to add `qa-echo` to its connectors. Turn on its public link. |
-| **Sheet reader** | `sheet-reader` | `{"default_role":"rep","records":{"note":{"prefix":"note:","read":{"rep":"all"}}},"sources":{"sheets":{"<id>":{"read":{"rep":"all"},"write":{"rep":"none"}}}}}` | Share with Rep A. Add QA leads. |
-| **Members sheet** | `members-sheet` | Same as Rules sheet | Visibility: **All Formelab members**. Add QA leads. |
-| **Quiet sheet** | `quiet-sheet` | `{"default_role":"rep","records":{"note":{"prefix":"note:","read":{"rep":"all"}}}}` | Upload `index.html` with every `formelab.sheets` changed to `formelab["sheets"]` and every `formelab.connectors`, `formelab.secrets` and `formelab.gemini` changed the same way, so the publish check doesn't see them. Share with Rep A. Add QA leads. |
-| **Old sheet** | `old-sheet` | Same as Quiet sheet | An app made before access rules. Ask Ramzy for one in the test space, or have him set `rules_required = 0` on a copy of Quiet sheet in the test database. Then upload the unchanged test app with this `formelab.json`. Share with Rep A. Add QA leads. |
+| **Rules sheet** | `rules-sheet` | `{"default_role":"rep","records":{"note":{"prefix":"note:","read":{"rep":"all"}}},"sources":{"sheets":{"<id>":{"owner_column":"Assigned to","read":{"rep":"own"},"write":{"rep":"own"}}},"connectors":{"qa-echo":{"rep":"all"},"gemini":{"rep":"none"}}}}` | Share with Rep A and Rep B, add Editor. Ask Claude (as Owner, with the Formelab connector) to list QA leads and QA other in the app's sheets and `qa-echo` in its connectors (`update_site`). Turn on its public link. |
+| **Sheet reader** | `sheet-reader` | `{"default_role":"rep","records":{"note":{"prefix":"note:","read":{"rep":"all"}}},"sources":{"sheets":{"<id>":{"read":{"rep":"all"},"write":{"rep":"none"}}}}}` | Share with Rep A. Ask Claude to list QA leads in its sheets (`update_site`). |
+| **Members sheet** | `members-sheet` | Same as Rules sheet | Visibility: **All Formelab members**. Ask Claude to list QA leads in its sheets (`update_site`). |
+| **Quiet sheet** | `quiet-sheet` | `{"default_role":"rep","records":{"note":{"prefix":"note:","read":{"rep":"all"}}}}` | Upload `index.html` with every `formelab.sheets` changed to `formelab["sheets"]` and every `formelab.connectors`, `formelab.secrets` and `formelab.gemini` changed the same way, so the publish check doesn't see them. Share with Rep A. Ask Claude to list QA leads in its sheets and `qa-echo` in its connectors (`update_site`), so EX-03's connector call reaches the access rules instead of being refused as `connector_not_in_app`. |
+| **Old sheet** | `old-sheet` | Same as Quiet sheet | An app made before access rules. Publish Quiet sheet's version (with `formelab["sheets"]`-style calls) at this path, so the upload check passes. Ramzy then runs `UPDATE sites SET rules_required = 0 WHERE id = '<site id>'` in the staging database (`launchpad-staging`). Then upload the unchanged test app with this `formelab.json`. Share with Rep A. Ask Claude to list QA leads in its sheets (`update_site`). |
+| **Old no rules** | `rg-old` | None at all | For RG-03 and RG-04: made the same way as Old sheet, but with no `formelab.json` in either upload. Share with Rep A. Ask Claude to list QA leads in its sheets. |
 
 Keep these zips at hand for section 3:
 
@@ -202,7 +203,20 @@ In Rules sheet.
 | `EX-03` | In Quiet sheet, as Rep A, read `Leads!A1:C10`, then **Connector**. | Both: "Error: not_allowed You can't use …". (A new app's rules must name the service, even when the publish check missed the call.) |
 | `EX-04` | In Quiet sheet, as Owner, read `Leads!A1:C10`. | Every row: the owner always can. |
 
-## 9. Phone width, keyboard and screen reader
+## 9. Guests who sign in, and the spreadsheet list
+
+| ID | Steps | Expected |
+|---|---|---|
+| `GS-01` | In a private window, signed out of Formelab, open Rules sheet's public link. In the console: `await formelab.me()`. | `null`: a guest. The page opens with no sign-in screen. |
+| `GS-02` | In the same window, sign in to Formelab as Rep A (formelab-staging.com/login), wait a minute, then open Rules sheet's normal address. In the console: `await formelab.me()`. | Rep A's email and role `rep`, without visiting `/_platform/sign-in` or seeing a sign-in screen. |
+| `GS-03` | In the same window, log out of Formelab, then open Rules sheet's normal address. | A guest again (`formelab.me()` is `null`), not Rep A. |
+| `GS-04` | Repeat GS-02 signed in as Member, who isn't on Rules sheet's share list. | Still a guest, with no error or "no access" page. |
+| `CA-01` | As Owner, open Rules sheet's page, **Connected apps** tab. | The Google Sheets row lists "QA leads" and "QA other" by name. Each opens the spreadsheet in Google Sheets in a new tab. There's no "+ Add a spreadsheet" control. |
+| `CA-02` | Press **Remove** next to QA other. Reload. | It's gone from the list after the reload. QA leads is still there. |
+| `CA-03` | As Rep A, in Rules sheet, read `Sheet1!A1` with QA other's id. Then ask Claude to list QA other again (`update_site`). | "Error: sheet_not_allowed …" before it's listed again; QA other is back on the tab afterwards. |
+| `CA-04` | As Editor, open Rules sheet's Connected apps tab. | The spreadsheets are listed by name, with no Remove buttons (only the owner can). |
+
+## 10. Phone width, keyboard and screen reader
 
 These check Formelab's own screens touched by this change, not the test app.
 
@@ -215,24 +229,24 @@ These check Formelab's own screens touched by this change, not the test app.
 | `KB-02` | Press Tab repeatedly, then Escape. | Focus moves through ×, Close and Copy prompt with a visible focus ring, and stays inside the dialog. Escape closes it and focus returns to the page. |
 | `KB-03` | With VoiceOver (Mac) or NVDA (Windows), open the refusal dialog. | Announced as a dialog named "This app can't be published yet", followed by "It uses Google Sheets and connected services, but its access rules don't say who can use them." |
 
-## 10. Light and dark mode
+## 11. Light and dark mode
 
 | ID | Steps | Expected |
 |---|---|---|
 | `TH-01` | In light mode, open the refusal dialog from RV-01 and the error from RV-03. | Readable text, the prompt box has a visible border and background, Copy prompt is the filled (main) button. |
 | `TH-02` | Switch the system (or Formelab's theme) to dark, repeat. | The same, in dark colors: no white boxes, no dark text on dark backgrounds. |
 
-## 11. Regression checks
+## 12. Regression checks
 
 | ID | Steps | Expected |
 |---|---|---|
 | `RG-01` | Run [Access rules inside apps](/test-plans/2026-11-22-access-rules-in-apps) cases RD-03, WR-03 and NR-02. | Same results as that plan: `formelab.kv` rules are unchanged. |
 | `RG-02` | Upload a new app that saves data and has no `formelab.json`. | Still refused with "This app can't be published yet" and the kinds of records found. |
-| `RG-03` | Open the page of an older app that saves data without rules. | Still shows "No access rules." with Add rules. |
-| `RG-04` | In an older app with no `formelab.json` that uses Sheets, as a person it's shared with, read and add a row. | Works as before. Structural changes (`batchUpdate`) still fail with `sheets_editors_only`. |
+| `RG-03` | Open Old no rules' page. | Still shows "No access rules." with Add rules. |
+| `RG-04` | In Old no rules, as Rep A, read and add a row. | Works as before. Structural changes (`batchUpdate`) still fail with `sheets_editors_only`. |
 | `RG-05` | Open `/guide#access-rules`. | The Access rules section has a "Connected services" part with a `sources` example. The Google Sheets and connectors sections point to it. |
 
-## 12. How to report
+## 13. How to report
 
 Finish with a summary, then one block per failure.
 

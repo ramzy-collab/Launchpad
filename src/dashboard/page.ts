@@ -181,10 +181,10 @@ export function connectorLogo(label: string): string {
   return `<svg viewBox="0 0 48 48" aria-hidden="true"><rect width="48" height="48" rx="12" fill="${colors[h % colors.length]}"/><text x="24" y="31" text-anchor="middle" font-family="Bricolage Grotesque, system-ui, sans-serif" font-weight="800" font-size="22" fill="#fff">${letter}</text></svg>`;
 }
 
-/** A spreadsheet in an app's list: a link to open it in Google Sheets, and Remove for the owner. */
-export function sheetItem(id: string, canEdit: boolean): string {
-  return `<li class="sheet-item" data-sheet="${e(id)}">${SHEETS_LOGO()}<a href="https://docs.google.com/spreadsheets/d/${encodeURIComponent(id)}" target="_blank" rel="noopener">Spreadsheet ${e(id.slice(-6))}</a>${
-    canEdit ? `<button type="button" class="secondary small" data-sheet-remove="${e(id)}">Remove</button>` : ""
+/** A spreadsheet in an app's list: its title (or full id) linking to it in Google Sheets, and Remove for the owner. */
+export function sheetItem(id: string, canEdit: boolean, title?: string): string {
+  return `<li class="sheet-item" data-sheet="${e(id)}">${SHEETS_LOGO()}<a href="https://docs.google.com/spreadsheets/d/${encodeURIComponent(id)}/edit" target="_blank" rel="noopener">${e(title ?? id)}</a>${
+    canEdit ? `<button type="button" class="secondary small" data-sheet-remove="${e(id)}" aria-label="Remove ${e(title ?? id)}">Remove</button>` : ""
   }</li>`;
 }
 
@@ -227,13 +227,7 @@ function connectionsPanel(site: SiteView, conns: AppConnections, opts: { isSiteO
   ${actions(k.name, k.label ? page : null)}
 </div>`);
   }
-  // Adding a spreadsheet, in the Google Sheets row (owner only). An app gets its first one from the
-  // AI that builds it (update_site's sheets), so apps that don't use Sheets never show it here.
-  const sheetAdd = (label: string) => `<button type="button" class="linkish" data-sheet-add-open aria-expanded="false" aria-controls="sheet-add">${label}</button>
-    <form class="sheet-add" id="sheet-add" data-sheet-add hidden>
-      <input name="sheet" autocomplete="off" spellcheck="false" placeholder="https://docs.google.com/spreadsheets/d/..." aria-label="Google Sheets link">
-      <button>Add it</button>
-    </form>`;
+  // Spreadsheets are added by the AI that builds the app (update_site's sheets), with the code that uses them.
   if (conns.sheets.ids.length) {
     rows.push(`<div class="conn" data-conn="sheets">
   <span class="conn-ic">${SHEETS_LOGO()}</span>
@@ -241,9 +235,8 @@ function connectionsPanel(site: SiteView, conns: AppConnections, opts: { isSiteO
     <strong>Google Sheets ${conns.sheets.connected ? `<span class="chip ok">Connected</span>` : `<span class="chip off">Not connected</span>`}</strong>
     <span>Reads and adds rows to the spreadsheets listed here, with ${e(owner)} Google account, and nothing else in ${opts.isSiteOwner ? "your" : "their"} Drive.</span>
     ${conns.sheets.connected ? "" : `<span class="conn-note">Google Sheets isn't connected, so this app can't reach these spreadsheets. ${opts.isSiteOwner ? `Connect it on <a href="/connected">Connected apps</a>.` : `Ask ${e(site.ownerEmail)} to connect it.`}</span>`}
-    <ul class="sheet-list" data-sheet-list>${conns.sheets.ids.map((id) => sheetItem(id, opts.isSiteOwner)).join("")}</ul>
+    <ul class="sheet-list" data-sheet-list>${conns.sheets.ids.map((id) => sheetItem(id, opts.isSiteOwner, conns.sheets.titles[id])).join("")}</ul>
     <p class="muted sheet-empty" data-sheet-empty${conns.sheets.ids.length ? " hidden" : ""}>No spreadsheets yet.</p>
-    ${opts.isSiteOwner ? sheetAdd("+ Add a spreadsheet") : ""}
   </div>
 </div>`);
   }
