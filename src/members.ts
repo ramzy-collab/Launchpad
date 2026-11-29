@@ -93,7 +93,7 @@ export async function setRole(c: RolesCaller, rawEmail: unknown, rawRole: unknow
   const roles = rolesIn(rules);
   const role = String(rawRole ?? "");
   if (!roles.includes(role)) {
-    throw err(400, "role_unknown", `"${role.slice(0, 40)}" isn't one of this app's roles.`, `Use ${roles.map((r) => `"${r}"`).join(", ") || "a role from formelab.json"}.`);
+    throw err(400, "role_unknown", `"${role.slice(0, 40)}" isn't one of this app's roles${roles.length ? ` (${roles.map((r) => `"${r}"`).join(", ")})` : ""}.`, `Use ${roles.map((r) => `"${r}"`).join(", ") || "a role from formelab.json"}.`);
   }
   // One statement, so two managers adding people at once can't pass the limit.
   const res = await c.env.DB.prepare(
@@ -112,7 +112,7 @@ export async function setRole(c: RolesCaller, rawEmail: unknown, rawRole: unknow
 
 async function deleteMember(env: Env, site: SiteRow, actor: string, email: string) {
   const res = await env.DB.prepare("DELETE FROM app_members WHERE site_id = ? AND email = ?").bind(site.id, email).run();
-  if (!res.meta.changes) throw notFound(`${email} on this app's member list`);
+  if (!res.meta.changes) throw err(404, "not_found", `${email} isn't on this app's member list.`, "Check the email, or call formelab.roles.list() to see who is.");
   await audit(env, actor, "member_remove", target(site), { siteId: site.id, email });
   // Someone the app is also shared with keeps opening it (on default_role), and keeps their AI connection.
   if (!(await isAppMember(env, site, email))) await revokeAppGrants(env, site.id, [email]);

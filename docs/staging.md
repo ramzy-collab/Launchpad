@@ -42,7 +42,7 @@ Everything below is done. It's here so it can be checked or rebuilt.
 
 ## Test accounts
 
-`OWNER_EMAIL` is the staging admin and the **Owner** in every plan. These active accounts were invited from the admin panel (Waitlist, **Invite someone**). An invited account is created the first time it signs in:
+`OWNER_EMAIL` is the staging admin and the **Owner** in every plan. These active accounts were invited from the admin panel (Waitlist, **Invite someone**). An invited account is created the first time it signs in, and until then it can't be made an editor (`needs_account`). Sign each one in once before running a plan that makes it an editor or shares an app with it:
 
 | Address | Used as |
 |---|---|

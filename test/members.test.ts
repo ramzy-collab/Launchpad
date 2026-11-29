@@ -72,8 +72,12 @@ describe("app members and roles", () => {
   });
 
   it("refuses roles the rules don't name, and people who already manage the app", async () => {
-    const { setRole } = await app();
-    expect(await code(await setRole(OWNER, NEW, "intern"))).toBe("role_unknown");
+    const { api, setRole } = await app();
+    const intern = await (await setRole(OWNER, NEW, "intern")).json<Err>();
+    expect(intern.error.code).toBe("role_unknown");
+    expect(intern.error.message).toMatch(/^"intern" isn't one of this app's roles \(".+"\)\.$/);
+    const gone = await (await api(OWNER, `roles/${encodeURIComponent("never-added@example.com")}`, "DELETE")).json<Err>();
+    expect(gone.error.message).toBe("never-added@example.com isn't on this app's member list.");
     expect(await code(await setRole(OWNER, NEW, "guest"))).toBe("role_unknown");
     expect(await code(await setRole(OWNER, "not an email", "rep"))).toBe("bad_request");
     expect(await code(await setRole(OWNER, EDITOR, "rep"))).toBe("manages_app");
