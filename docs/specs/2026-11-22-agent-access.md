@@ -239,8 +239,9 @@ Built in three parts: **A** members and roles, **B** branded sign-in, **C** dele
   editor, and when an app is deleted (`removeSite`). An `app_user` that no app lists any more
   (owner, editor, share list or `app_members`) is deleted at once with `deleteUser`'s own steps
   (`eraseAccount`): sessions, private data (`kv.mine`), waitlist, AI connections and the WorkOS
-  user. Their activity log lines and usage metrics keep a stand-in (`deleted-user-…`) instead of
-  their email. Formelab accounts are never deleted this way. There's no scheduled clean-up job.
+  user. Formelab-wide activity lines and usage metrics keep a stand-in (`deleted-user-…`) instead
+  of their email; each app's own activity keeps their email, for that app's owner (decided after
+  the members test run, Nov 29). Formelab accounts are never deleted this way. There's no scheduled clean-up job.
   Records naming the person (`owner_field` emails, responses) stay as the app's data. Deleting a
   Formelab account in the admin panel now also removes its `app_members` rows.
 - **Deletion requests (C).** Admin panel, Users, "Deletion requests": find an email, see every app

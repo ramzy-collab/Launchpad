@@ -285,8 +285,8 @@ function roleOf(s: SiteView, email: string): Role {
 /** The line under a person on the People list: their invite and account state. */
 function personNote(opts: { pending?: Role; hasAccount: boolean }): string {
   if (opts.pending) return `Sign-up invite sent. Becomes ${aRole(opts.pending)} once they join Formelab.`;
-  if (!opts.hasAccount) return "Invited, no Formelab account yet";
-  return "Invited";
+  // Someone with an account has nothing to wait for: their role on the row says it all.
+  return opts.hasAccount ? "" : "Invited, no Formelab account yet";
 }
 const aRole = (r: Role) => (r === "viewer" ? "a Viewer" : r === "editor" ? "an Editor" : "an Admin");
 

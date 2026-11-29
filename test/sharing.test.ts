@@ -113,7 +113,7 @@ describe("Editors and Admins need an account", () => {
     const { site } = await newApp({ allowed_emails: `${pal}, ${loose}` });
     const page = await (await call(`/app/apps/${site.id}`, { as: OWNER })).text();
     expect(page).toContain(`<span class="pe" title="${loose}">${loose}</span><span class="ps">Invited, no Formelab account yet</span>`);
-    expect(page).toContain(`<span class="pe" title="${pal}">${pal}</span><span class="ps">Invited</span>`);
+    expect(page).toContain(`<span class="pe" title="${pal}">${pal}</span><span class="ps"></span>`);
   });
 });
 

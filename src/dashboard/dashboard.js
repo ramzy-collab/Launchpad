@@ -989,7 +989,7 @@
     function personNote(email) {
       var p = pendingRole(email);
       if (p) return "Sign-up invite sent. Becomes " + aRole(p) + " once they join Formelab.";
-      return hasAccount(email) ? "Invited" : "Invited, no Formelab account yet";
+      return hasAccount(email) ? "" : "Invited, no Formelab account yet";
     }
 
     // The lists that give `email` a role ("remove" takes them off all of them). Only the owner

@@ -48,7 +48,7 @@ Then sign in to each app once as Ada (CRM one), Bo (CRM three) and Cy (CRM three
 | `DL-03` | As Owner, open CRM two and remove Ada with the test app's **Remove** button (`formelab.roles.remove`). | "Removed". Ada is still in Users (CRM four lists her). |
 | `DL-04` | As Owner 2, remove Ada on CRM four's page. Then, as Owner, reload the admin panel's Users. | Ada is gone from Users. |
 | `DL-05` | In Ada's browser, reload CRM four. | Ada is asked to sign in again, on CRM four's sign-in page. Signing in gives "<Ada> hasn't been added to CRM four." |
-| `DL-06` | As Owner, open CRM one's Activity tab. | The lines about Ada read with a stand-in like "deleted-user-…" instead of her email. No line shows Ada's email. |
+| `DL-06` | As Owner, open CRM one's Activity tab. | The lines about Ada still show her email, so the app's owner can see what happened in it. In the admin panel's Activity (Formelab-wide), lines about Ada read with a stand-in like "deleted-user-…". |
 | `DL-07` | As Owner, remove Member under "Added in the app" on CRM one. Check Users. | Member is still in Users with their Formelab account: Formelab accounts are never deleted this way. |
 
 ## 4. Other ways an app stops listing someone
