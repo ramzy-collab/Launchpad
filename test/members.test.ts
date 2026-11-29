@@ -155,6 +155,8 @@ describe("app user accounts go once no app lists them", () => {
     await a.setRole(OWNER, added, "rep");
     expect((await call(`/_api/admin/sites/${a.id}`, { as: OWNER, method: "DELETE" })).status).toBe(200);
     expect(await exists(added)).toBe(false);
+    // A deleted app has no owner to keep their email for: its old lines get the stand-in.
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM audit WHERE site_id = ?1 AND (actor = ?2 OR target = ?2 OR detail LIKE ?3)").bind(a.id, added, `%${added}%`).first("n")).toBe(0);
 
     const b = await app();
     await call(`/_api/admin/sites/${b.id}`, { as: OWNER, method: "PATCH", json: { allowed_emails: [BOSS, REP, shared] } });

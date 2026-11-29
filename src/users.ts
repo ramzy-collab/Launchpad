@@ -167,9 +167,11 @@ export async function dropUnlistedAppUsers(env: Env, emails: string[]) {
     const quoted = JSON.stringify(email);
     await eraseAccount(env, email, user.workos_id, [
       // An app's own lines keep their email, for its owner, who is responsible for that app's data.
-      env.DB.prepare("UPDATE audit SET actor = ? WHERE actor = ? AND site_id IS NULL").bind(standIn, email),
-      env.DB.prepare("UPDATE audit SET target = ? WHERE target = ? AND site_id IS NULL").bind(standIn, email),
-      env.DB.prepare("UPDATE audit SET detail = replace(detail, ?, ?) WHERE detail LIKE ? AND site_id IS NULL").bind(quoted, JSON.stringify(standIn), `%${quoted}%`),
+      // Lines of apps already deleted have no owner to keep them for, so they get the stand-in.
+      // shortcut: an app deleted after this keeps the email in its old lines; scrub on removeSite if that matters.
+      env.DB.prepare("UPDATE audit SET actor = ? WHERE actor = ? AND (site_id IS NULL OR site_id NOT IN (SELECT id FROM sites))").bind(standIn, email),
+      env.DB.prepare("UPDATE audit SET target = ? WHERE target = ? AND (site_id IS NULL OR site_id NOT IN (SELECT id FROM sites))").bind(standIn, email),
+      env.DB.prepare("UPDATE audit SET detail = replace(detail, ?, ?) WHERE detail LIKE ? AND (site_id IS NULL OR site_id NOT IN (SELECT id FROM sites))").bind(quoted, JSON.stringify(standIn), `%${quoted}%`),
     ], standIn);
   }
 }
