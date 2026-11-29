@@ -260,9 +260,17 @@ function connectionsPanel(site: SiteView, conns: AppConnections, opts: { isSiteO
 </div>`);
   }
   return `<h2>Connected to this app</h2>
-  <p class="muted" data-conn-intro${rows.length ? "" : " hidden"}>The services this app was built to use. To add another, ask your AI to use it in the app. Keys and settings are on each connector's page in <a href="/connected">Connected apps</a>.</p>
+  <p class="muted" data-conn-intro${rows.length ? "" : " hidden"}>${
+    opts.isSiteOwner
+      ? `The services this app was built to use. To add another, ask your AI to use it in the app. Keys and settings are on each connector's page in <a href="/connected">Connected apps</a>.`
+      : `The services this app was built to use, with ${e(site.ownerEmail)}'s accounts. To add another, ask your AI to use it in the app. Only ${e(site.ownerEmail)} can remove them.`
+  }</p>
   <div class="conns" data-conns>${rows.join("\n")}</div>
-  <div class="conn-empty" data-conn-empty${rows.length ? " hidden" : ""}><strong>Nothing connected yet.</strong><br>Connect AI, spreadsheets or other services on the <a href="/connected">Connected apps</a> page, then ask your AI to use them in this app.</div>`;
+  <div class="conn-empty" data-conn-empty${rows.length ? " hidden" : ""}><strong>Nothing connected yet.</strong><br>${
+    opts.isSiteOwner
+      ? `Connect AI, spreadsheets or other services on the <a href="/connected">Connected apps</a> page, then ask your AI to use them in this app.`
+      : `${e(site.ownerEmail)} can connect AI, spreadsheets or other services in Formelab, then your AI can use them in this app.`
+  }</div>`;
 }
 
 /** The roles on an app's People list, from its share lists. */
@@ -395,8 +403,9 @@ export async function appSettingsPage(c: Context<AppEnv>, id: string): Promise<R
   // Update with AI: the person's own key rewrites the app (app_builder flag).
   const builderOn = !!c.get("features")?.has("app_builder");
   const keys = builderOn ? await builderKeys(c.env, user.email) : {};
-  // The Connected apps tab is behind the connected_apps flag (admin panel → Features).
-  const conns = c.get("features")?.has("connected_apps") ? await appConnections(c.env, site) : null;
+  // The Connected apps tab is behind the connected_apps flag (admin panel → Features). They're the
+  // owner's connections, so editors see the tab whenever the owner has the feature (read-only).
+  const conns = c.get("features")?.has("connected_apps") || (await flagOnForOwner(c.env, "connected_apps", site.ownerEmail)) ? await appConnections(c.env, site) : null;
   const provider = UPDATE_ORDER.find((b) => keys[b]);
   const access = accessOf(site);
   const isPublic = !!site.publicUrl;

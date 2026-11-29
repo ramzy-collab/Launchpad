@@ -28,6 +28,34 @@ describe("the Connected apps tab, with the feature off", () => {
   });
 });
 
+describe("the Connected apps tab for editors", () => {
+  it("shows the owner's list read-only when only the owner has the feature, and refuses their removals", async () => {
+    await setConnectedApps("off");
+    await env.DB.prepare("INSERT OR REPLACE INTO feature_flag_users (name, email, added_at) VALUES ('connected_apps', ?, 0)").bind(OWNER).run();
+    try {
+      const editor = `ed-${uniq()}@example.com`;
+      await accounts(editor);
+      const { site, settings } = await newApp();
+      expect((await call(`/_api/admin/sites/${site.id}`, { as: OWNER, method: "PATCH", json: { editors: [editor], sheets: [SHEET] } })).status).toBe(200);
+      const mine = await settings();
+      expect(mine).toContain(`data-sheet-remove="${SHEET}"`);
+      const theirs = await settings(editor);
+      expect(theirs).toContain('id="tab-connected"');
+      expect(theirs).toContain('<span class="tab-badge" data-conn-count>1</span>');
+      expect(theirs).toContain(`https://docs.google.com/spreadsheets/d/${SHEET}/edit`);
+      expect(theirs).not.toContain("data-sheet-remove");
+      expect(theirs).not.toContain("data-conn-remove");
+      expect(theirs).toContain(`Only ${OWNER} can remove them.`);
+      // The same call the owner's Remove makes, sent as the editor: refused, and the spreadsheet stays.
+      const rm = await call(`/_api/admin/sites/${site.id}`, { as: editor, method: "PATCH", json: { sheets: [] } });
+      expect(rm.status).toBe(403);
+      expect(await settings(editor)).toContain(`data-sheet="${SHEET}"`);
+    } finally {
+      await env.DB.prepare("DELETE FROM feature_flag_users WHERE name = 'connected_apps' AND email = ?").bind(OWNER).run();
+    }
+  });
+});
+
 describe("the Connected apps tab", () => {
   beforeAll(() => setConnectedApps("on"));
   afterAll(() => setConnectedApps("off"));
