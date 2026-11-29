@@ -15,7 +15,7 @@ import { now } from "./env";
 import { acceptedEmail, sendEmail } from "./email";
 import { addToWaitlist } from "./waitlist";
 import { notFoundPage, plainPage } from "./serve";
-import { adminOrigin, aiOrigin, appsLabelOf, hostKind } from "./hosts";
+import { adminOrigin, aiOrigin, appsLabelOf, hostKind, siteOrigin } from "./hosts";
 import { isAppMember } from "./members";
 import { getSiteByHostLabel, type SiteRow } from "./sites";
 import {
@@ -78,7 +78,13 @@ export async function appOfReturn(env: Env, returnTo: string): Promise<SiteRow |
 }
 
 /** An app's name as its sign-in page shows it: owner-chosen text, so kept short. */
-export const appSignInName = (site: SiteRow) => (site.title || site.mount_path || site.namespace).slice(0, 60);
+export const appSignInName = (site: SiteRow) => {
+  const name = site.title || site.mount_path || site.namespace;
+  return name.length > 60 ? `${name.slice(0, 59).trimEnd()}…` : name;
+};
+
+/** Remembers, for the "No access" page, which email an app just turned away (so a reload still says it). */
+export const NO_ACCESS_COOKIE = "__Host-fl_noaccess";
 
 export const onAdminHost = (c: Context<AppEnv>) => hostKind(new URL(c.req.url).hostname, c.env) === "admin";
 export const homePath = (c: Context<AppEnv>) => (onAdminHost(c) ? "/" : "/app");
@@ -220,7 +226,7 @@ export async function completeSignIn(
   let status: "active" | "waitlisted" | "app_user" = approved ? "active" : "waitlisted";
   if (!approved && forApp) {
     const existing = await getUser(env, email);
-    if (!existing && !(await isAppMember(env, forApp, email))) return notAMember(env, forApp, email, wu.id);
+    if (!existing && !(await isAppMember(env, forApp, email))) return notAMember(env, forApp, email, wu.id, c.req.url);
     // New, or only ever signed in to apps: stays an app user. Anyone else keeps their account as it is.
     if (!existing || existing.appOnly) status = "app_user";
   }
@@ -237,7 +243,7 @@ export async function completeSignIn(
  * Someone new signing in to an app that hasn't added them: no Formelab record is made, and the
  * WorkOS user the sign-in may just have created is deleted, best effort.
  */
-async function notAMember(env: Env, site: SiteRow, email: string, workosId: string): Promise<Response> {
+async function notAMember(env: Env, site: SiteRow, email: string, workosId: string, requestUrl: string): Promise<Response> {
   if (workosId && env.WORKOS_API_KEY) {
     const res = await fetch(`${WORKOS_API}/user_management/users/${encodeURIComponent(workosId)}`, {
       method: "DELETE",
@@ -245,7 +251,11 @@ async function notAMember(env: Env, site: SiteRow, email: string, workosId: stri
     }).catch(() => null);
     if (!res?.ok) console.warn("workos user delete failed", res?.status ?? "network");
   }
-  return plainPage(403, "No access", `${email} hasn't been added to ${appSignInName(site)}. Ask whoever sent you the link to add you, then open it again.`);
+  // Redirect to a page of its own, branded as the app, so a reload shows it again (post/redirect/get).
+  const back = `/auth/app?return=${encodeURIComponent(`${siteOrigin(env, site.host_label, requestUrl)}/`)}`;
+  const headers = new Headers({ location: `${aiOrigin(env, requestUrl)}/login/no-access?return=${encodeURIComponent(back)}`, "cache-control": "no-store" });
+  headers.append("set-cookie", cookieHeader(NO_ACCESS_COOKIE, encodeURIComponent(email), 10 * 60));
+  return new Response(null, { status: 303, headers });
 }
 
 async function isApproved(env: Env, email: string): Promise<boolean> {

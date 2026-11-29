@@ -11,7 +11,7 @@ import { connectedPage, connectorPage } from "./dashboard/connected";
 import { enabledFlags, withFlags } from "./flags";
 import { accountPage, appActivityPage, appResponsesCsv, appSettingsPage, dashboardPage, installPage, keysPage, newAppPage, spacesPage } from "./dashboard/page";
 import { homePage } from "./dashboard/home";
-import { forgotGet, forgotPost, resetGet, resetPost, signInCode, signInGet, signInPost } from "./signin";
+import { codeGet, forgotGet, forgotPost, noAccessGet, resetGet, resetPost, signInCode, signInGet, signInPost } from "./signin";
 import type { AppEnv, Env } from "./env";
 import { forbidden, jsonError, onError, unauthorized } from "./errors";
 import { ASSET_VERSION, CONSENT_JS, DASHBOARD_JS, FORMELAB_CSS, GUIDE_MD, HOME_CSS, INSTALL_JS, VIZ_JS, SDK_JS, SIGNIN_JS, SITE_JS, THEME_JS } from "./generated/assets";
@@ -67,6 +67,8 @@ function signInRoutes(app: Hono<AppEnv>) {
   app.get("/login", signInGet);
   app.post("/login", signInPost);
   app.post("/login/code", signInCode);
+  app.get("/login/code", codeGet);
+  app.get("/login/no-access", noAccessGet);
   app.get("/login/forgot", forgotGet);
   app.post("/login/forgot", forgotPost);
   app.get("/reset-password", resetGet);

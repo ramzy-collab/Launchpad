@@ -43,7 +43,7 @@ Ramzy (or whoever hands this off) prepares these before Cowork starts.
 | `BR-02` | Look over the whole page. | No Formelab menu or logo bar at the top, no "Join the waitlist", no "Welcome back to your Formelab workspace". A small "Powered by Formelab" line at the bottom of the card. |
 | `BR-03` | Click **Powered by Formelab**. | Opens Formelab's home page. |
 | `BR-04` | Back on the sign-in page, enter an email and choose **Continue with email**, then **Email me a code instead**. | The password and code steps keep "Powered by Formelab" and no Formelab menu. |
-| `BR-05` | In a fresh private window, open Long name's address. | The title shows the name as plain text (the `<b>` tags visible as text, not bold), cut to about 60 characters. The app's address shows under it. |
+| `BR-05` | In a fresh private window, open Long name's address. | The title shows the name as plain text (the `<b>` tags visible as text, not bold), cut to 60 characters with an ellipsis (…) at the end. The app's address shows under it. |
 | `BR-06` | In a fresh private window, open Formelab's own login page (`/login`). | The usual "Log in" page with Formelab's menu and "Join the waitlist". |
 
 ## 4. People the app is shared with or added to
@@ -56,14 +56,14 @@ Ramzy (or whoever hands this off) prepares these before Cowork starts.
 | `AU-04` | In Friend's window, close and reopen Acme CRM. | Opens without asking to sign in again. |
 | `AU-05` | Repeat AU-01 as Added, in a fresh private window. | Added lands in Acme CRM with "(role: rep)". |
 | `AU-06` | As Friend, open Long name. | Opens without another sign-in. |
-| `AU-07` | As Friend, choose **Log in** on Formelab's home page and sign in with a code. | Friend now sees Formelab's normal waitlist page ("You're on the waitlist"), the same as any new person. Nothing mentions Acme CRM. |
+| `AU-07` | As Friend, choose **Log in** on Formelab's home page and sign in with a code. | Friend now sees Formelab's normal waitlist page ("You're on the waitlist"), the same as any new person. Its "Shared with you" list shows Acme CRM and Long name, since those apps are shared with Friend. |
 | `AU-08` | As Owner, open the admin panel's Waitlist. | Friend is on it (after AU-07). Added is not. |
 
 ## 5. Someone the app hasn't added
 
 | ID | Steps | Expected |
 |---|---|---|
-| `NM-01` | In a fresh private window, open Acme CRM and sign in as Stranger with a code. | A page "No access": "<Stranger> hasn't been added to Acme CRM. Ask whoever sent you the link to add you, then open it again." |
+| `NM-01` | In a fresh private window, open Acme CRM and sign in as Stranger with a code. | A page "No access", in the same card as the sign-in page and branded as Acme CRM: "<Stranger> hasn't been added to Acme CRM. Ask whoever sent you the link to add you, then open it again.", with a **Use a different email** button. Reload: the same page again, not Formelab's login. **Use a different email** goes back to Acme CRM's sign-in page. |
 | `NM-02` | Reload, then open Formelab's home page in the same window. | Still not signed in anywhere: the home page, and Acme CRM asks to sign in again. |
 | `NM-03` | As Owner, look for Stranger in the admin panel's Users and Waitlist. | Not in either. |
 | `NM-04` | As Owner, add Stranger inside Acme CRM. Then, as Stranger, open it and sign in again. | Stranger lands in the app. |
@@ -74,7 +74,7 @@ Ramzy (or whoever hands this off) prepares these before Cowork starts.
 |---|---|---|
 | `FA-01` | In a fresh private window, open Acme CRM and sign in as Member. | Member lands in the app. |
 | `FA-02` | In Member's window, open the web app. | Member's usual My apps, with Acme CRM under Shared with you. |
-| `FA-03` | In a fresh private window, open Acme CRM and sign in as Waiting. | The app's "You don't have access to this app. Ask its owner to add your email…" page (Waiting isn't on its list). |
+| `FA-03` | In a fresh private window, open Acme CRM and sign in as Waiting. | The app's "You don't have access to this app. Ask whoever sent it to you to add your email." page (Waiting isn't on its list). |
 | `FA-04` | As Waiting, open the web app. | The waitlist page, as before. |
 
 ## 7. Admin panel
@@ -91,14 +91,14 @@ Ramzy (or whoever hands this off) prepares these before Cowork starts.
 |---|---|---|
 | `AX-01` | At 375 px wide, open Acme CRM signed out. | The sign-in card fits, the title wraps, the app's address wraps instead of making the page scroll sideways. |
 | `AX-02` | Sign in with the keyboard only (Tab, Enter). | Every field and button can be reached, focus is visible, and the email field has focus when the page opens. |
-| `AX-03` | With VoiceOver or NVDA, open the sign-in page. | The page title and heading read "Sign in to Acme CRM", the address is read, "Powered by Formelab" is read as a link. |
+| `AX-03` | With VoiceOver or NVDA, open the sign-in page. | The page title and the main heading (level 1) read "Sign in to Acme CRM", the address is read, "Powered by Formelab" is read as one link. |
 
 ## 9. Light and dark mode
 
 | ID | Steps | Expected |
 |---|---|---|
 | `TH-01` | In light mode, look at BR-01's page and NM-01's page. | Readable text, the card and buttons look like Formelab's login. |
-| `TH-02` | Switch the system to dark mode and repeat. | The sign-in card is in dark colors with readable text. Note how NM-01's page looks; a plain light page is a minor issue, not a blocker. |
+| `TH-02` | Switch the system to dark mode and repeat. | Both pages stay light (Formelab's public pages are light only by design), with the same readable text and card as in TH-01. |
 
 ## 10. Regression checks
 

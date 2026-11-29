@@ -16,6 +16,7 @@ import {
   completeSignIn,
   homePath,
   LAST_USED_COOKIE,
+  NO_ACCESS_COOKIE,
   markHasPassword,
   MAX_PASSWORD_LENGTH,
   MIN_PASSWORD_LENGTH,
@@ -198,11 +199,11 @@ ${v.app ? "" : topNav(v.admin, false)}
 <main>
   <div class="container center">
     <div class="card">
-      <h2>${e(title)}</h2>
+      <h1>${e(title)}</h1>
       <p>${intro}</p>
       ${alert}
       ${body}
-      ${v.app ? `<p class="hint center-text">Powered by <a class="tlink" href="${e(v.app.formelab)}">Formelab</a> · <a class="tlink" href="${e(v.app.formelab)}privacy">Privacy</a></p>` : ""}
+      ${v.app ? `<p class="hint center-text"><a class="tlink" href="${e(v.app.formelab)}">Powered by Formelab</a> · <a class="tlink" href="${e(v.app.formelab)}privacy">Privacy</a></p>` : ""}
     </div>
   </div>
 </main>
@@ -333,6 +334,30 @@ const moveOn = (to: string) => (headers: Headers) => {
 };
 
 /** GET /login */
+/**
+ * GET /login/no-access?return=/auth/app?return=<app>: the app turned this email away. Branded as
+ * the app, with a way to try another email; it reads the same on reload.
+ */
+export async function noAccessGet(c: Context<AppEnv>): Promise<Response> {
+  const g = await gate(c);
+  if (g instanceof Response) return g;
+  const { v } = g;
+  if (!v.app) return new Response(null, { status: 302, headers: { location: "/login", "cache-control": "no-store" } });
+  let email = "";
+  try {
+    email = normEmail(decodeURIComponent(readCookie(c.req.raw, NO_ACCESS_COOKIE) ?? ""));
+  } catch {}
+  const who = isEmail(email) ? `<b>${e(email)}</b>` : "That email";
+  const body = `<a class="btn w100" href="${e(withReturn("/login", v))}">Use a different email</a>`;
+  return frame(v, "No access", `${who} hasn't been added to ${e(v.app.name)}. Ask whoever sent you the link to add you, then open it again.`, body, 403);
+}
+
+/** GET /login/code: there's nothing to show without the form that leads here; start again. */
+export function codeGet(c: Context<AppEnv>): Response {
+  const back = safeReturn(c.req.query("return"), "");
+  return new Response(null, { status: 302, headers: { location: back ? `/login?return=${encodeURIComponent(back)}` : "/login", "cache-control": "no-store" } });
+}
+
 export async function signInGet(c: Context<AppEnv>): Promise<Response> {
   const g = await gate(c);
   return g instanceof Response ? g : signInForm(g.v);
