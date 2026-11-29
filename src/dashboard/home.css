@@ -244,7 +244,7 @@ footer a:hover { color: var(--ink); }
 /* ---------- Cards: confirmation and login ---------- */
 .center { min-height: calc(100vh - 192px); display: grid; place-items: center; padding: 40px 0; }
 .card { width: 100%; max-width: 520px; background: var(--surface); border: 1px solid var(--line); border-radius: 20px; box-shadow: var(--shadow); padding: 52px; }
-.card h2 { font-family: "Inter Tight", sans-serif; font-size: 38px; letter-spacing: -.03em; margin: 0 0 6px; }
+.card h1, .card h2 { font-family: "Inter Tight", sans-serif; font-size: 38px; letter-spacing: -.03em; margin: 0 0 6px; }
 .card p { color: var(--soft); margin: 0; }
 .card p b { color: var(--ink); }
 .check { width: 60px; height: 60px; border-radius: 14px; background: var(--green-soft); color: var(--green); display: grid; place-items: center; margin-bottom: 24px; }
@@ -296,7 +296,7 @@ footer a:hover { color: var(--ink); }
   .label { font-size: 13px; margin-bottom: 20px; }
   .step h3 { font-size: 20px; } .step p { font-size: 17px; }
   .card { padding: 32px 24px; }
-  .card h2 { font-size: 30px; }
+  .card h1, .card h2 { font-size: 30px; }
   .steps-grid { grid-template-columns: 1fr; max-width: 300px; gap: 28px; }
   .stage { width: 340px; height: 280px; }
   .stage .shot { left: 20px; top: 24px; transform: scale(.98); }

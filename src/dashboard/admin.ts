@@ -124,7 +124,7 @@ async function overviewBody(c: Context<AppEnv>): Promise<string> {
           .map((w) => `<tr><td>${e(w.email)}</td><td class="nowrap">${e(fmtTime(w.createdAt))}</td><td><button data-action="waitlist-approve" data-email="${e(w.email)}">Let in</button></td></tr>`)
           .join("")}</tbody></table></div>
   <p><a href="/waitlist">See the whole waitlist →</a></p>`
-      : `<p class="muted">Nobody is waiting. Share the home page at <a href="${e(aiOrigin(c.env, c.req.url))}/">${e(aiOrigin(c.env, c.req.url))}/</a>.</p>`
+      : `<p class="muted">No recent sign-ups waiting. ${s.waiting ? `See the <a href="/waitlist">waitlist</a> for everyone waiting.` : ""} Share the home page at <a href="${e(aiOrigin(c.env, c.req.url))}/">${e(aiOrigin(c.env, c.req.url))}/</a>.</p>`
   }
 </section>
 

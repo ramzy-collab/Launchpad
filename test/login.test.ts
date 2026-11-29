@@ -981,19 +981,19 @@ describe("signing in to an app (spec step 4)", () => {
     const { app, returnTo } = await sharedApp(`x-${uniq()}@example.com`);
     const html = await (await w(`/login?return=${encodeURIComponent(returnTo)}`)).text();
     expect(html).toContain("<title>Sign in to Acme CRM</title>");
-    expect(html).toContain("<h2>Sign in to Acme CRM</h2>");
+    expect(html).toContain("<h1>Sign in to Acme CRM</h1>");
     expect(html).toContain(`<b>${new URL(app).host}</b>`);
-    expect(html).toContain('Powered by <a class="tlink" href="https://example.com/">Formelab</a>');
+    expect(html).toContain('<a class="tlink" href="https://example.com/">Powered by Formelab</a>');
     expect(html).not.toContain("Join the waitlist");
     expect(html).not.toContain("Welcome back to your Formelab workspace");
     // The name is the owner's own text: escaped, and kept short.
     const long = await sharedApp(`y-${uniq()}@example.com`, `<b>${"PayPal ".repeat(20)}</b>`);
     const page = await (await w(`/login?return=${encodeURIComponent(long.returnTo)}`)).text();
     expect(page).not.toContain("<b>PayPal");
-    expect(page).toContain(`<h2>Sign in to &lt;b&gt;${"PayPal ".repeat(8)}P</h2>`); // the first 60 characters
+    expect(page).toContain(`<h1>Sign in to &lt;b&gt;${"PayPal ".repeat(7)}PayPal…</h1>`); // cut to 60 characters, with an ellipsis
     // Connecting an AI tool to the app (step 5's consent page on Formelab) signs in to the app too.
     const label = new URL(app).hostname.split(".")[0];
-    expect(await (await w(`/login?return=${encodeURIComponent(`/app-authorize/${label}?client_id=x`)}`)).text()).toContain("<h2>Sign in to Acme CRM</h2>");
+    expect(await (await w(`/login?return=${encodeURIComponent(`/app-authorize/${label}?client_id=x`)}`)).text()).toContain("<h1>Sign in to Acme CRM</h1>");
     // Anywhere else, the usual page.
     expect(await (await w("/login?return=%2Fapp")).text()).toContain("Join the waitlist");
   });
@@ -1029,9 +1029,19 @@ describe("signing in to an app (spec step 4)", () => {
     const stranger = `stranger-${uniq()}@example.com`;
     const { returnTo } = await sharedApp(`someone-${uniq()}@example.com`);
     const res = await signInRaw(stranger, returnTo, "https://example.com");
-    expect(res.status).toBe(403);
-    expect(await res.text()).toContain(`${stranger} hasn&#39;t been added to Acme CRM.`);
+    // Off to a page of its own, branded as the app, that reads the same on reload.
+    expect(res.status).toBe(303);
     expect(res.headers.get("set-cookie") ?? "").not.toContain("__Host-fl_session=");
+    const page = await w(res.headers.get("location")!, { headers: { cookie: cookieFrom(res, "__Host-fl_noaccess")! } });
+    expect(page.status).toBe(403);
+    const html = await page.text();
+    expect(html).toContain(`<b>${stranger}</b> hasn't been added to Acme CRM.`);
+    expect(html).toContain("<h1>No access</h1>");
+    expect(html).toContain(`href="/login?return=${encodeURIComponent(returnTo)}">Use a different email</a>`);
+    expect(html).not.toContain("Join the waitlist");
+    // Without the cookie (it expired) it still makes sense; /login/code on its own starts again.
+    expect(await (await w(res.headers.get("location")!)).text()).toContain("That email hasn't been added to Acme CRM.");
+    expect((await w(`/login/code?return=${encodeURIComponent(returnTo)}`)).headers.get("location")).toBe(`/login?return=${encodeURIComponent(returnTo)}`);
     expect(await statusOf(stranger)).toBe(null);
     expect(await onWaitlist(stranger)).toBe(false);
     expect(workosDeleted).toEqual([`user_${stranger}`]);
