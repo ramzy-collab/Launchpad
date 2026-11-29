@@ -153,8 +153,9 @@ async function appsListing(env: Env, email: string) {
 
 /**
  * Deletes the app user accounts (spec step 4) among `emails` that no app lists any more: called
- * after someone is removed from an app or an app is deleted. Their activity log lines keep a
- * stand-in instead of their email, like their usage metrics. Formelab accounts are never touched.
+ * after someone is removed from an app or an app is deleted. Formelab-wide activity lines and usage
+ * metrics keep a stand-in instead of their email; each app's own activity keeps it, for that app's
+ * owner. Formelab accounts are never touched.
  */
 export async function dropUnlistedAppUsers(env: Env, emails: string[]) {
   for (const email of new Set(emails.map(normEmail))) {
@@ -165,9 +166,10 @@ export async function dropUnlistedAppUsers(env: Env, emails: string[]) {
     const standIn = `${DELETED_USER_PREFIX}${randomId("", 10)}`;
     const quoted = JSON.stringify(email);
     await eraseAccount(env, email, user.workos_id, [
-      env.DB.prepare("UPDATE audit SET actor = ? WHERE actor = ?").bind(standIn, email),
-      env.DB.prepare("UPDATE audit SET target = ? WHERE target = ?").bind(standIn, email),
-      env.DB.prepare("UPDATE audit SET detail = replace(detail, ?, ?) WHERE detail LIKE ?").bind(quoted, JSON.stringify(standIn), `%${quoted}%`),
+      // An app's own lines keep their email, for its owner, who is responsible for that app's data.
+      env.DB.prepare("UPDATE audit SET actor = ? WHERE actor = ? AND site_id IS NULL").bind(standIn, email),
+      env.DB.prepare("UPDATE audit SET target = ? WHERE target = ? AND site_id IS NULL").bind(standIn, email),
+      env.DB.prepare("UPDATE audit SET detail = replace(detail, ?, ?) WHERE detail LIKE ? AND site_id IS NULL").bind(quoted, JSON.stringify(standIn), `%${quoted}%`),
     ], standIn);
   }
 }

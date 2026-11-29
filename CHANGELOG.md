@@ -10,6 +10,8 @@ Everything that has changed in Formelab, newest first. Shown in the admin panel 
   - Long emails on the People list show in full when you point at them.
   - A role an app doesn't have now gets an answer that names the roles it does have.
   - Removing someone who isn't on the list says "… isn't on this app's member list."
+- **An app's activity keeps the names of people it removed.** When someone who only uses apps is removed from the last app that lists them, their account is still deleted, but each app's own activity log keeps their email next to what they did in it, so its owner can see who it was. Formelab-wide records and usage counts still replace it with "deleted-user-…". The privacy page says so.
+- **No "Invited" under people who have joined.** On an app's People list, someone with a Formelab account has no note under their email any more; "Invited, no Formelab account yet" stays for people who haven't joined.
 
 ## 2026-11-28
 

@@ -124,9 +124,11 @@ describe("app user accounts go once no app lists them", () => {
   const exists = async (email: string) => !!(await env.DB.prepare("SELECT 1 FROM users WHERE email = ?").bind(email).first());
   const sessions = async (email: string) => env.DB.prepare("SELECT COUNT(*) AS n FROM sessions WHERE email = ?").bind(email).first("n");
 
-  it("deletes the account when its last app removes them, and takes their email out of the activity log", async () => {
+  it("deletes the account when its last app removes them, keeping their email only in the apps' own activity", async () => {
     const who = `gone-${uniq()}@example.com`;
     await appUser(who);
+    // A Formelab-wide line about them (not any one app's).
+    await env.DB.prepare("INSERT INTO audit (at, actor, action, target, detail, site_id) VALUES (?, ?, 'login', ?, ?, NULL)").bind(Date.now(), who, who, JSON.stringify({ email: who })).run();
     const first = await app();
     const second = await app();
     await first.setRole(OWNER, who, "rep");
@@ -136,10 +138,12 @@ describe("app user accounts go once no app lists them", () => {
     await call(`/_api/admin/sites/${second.id}/members/${encodeURIComponent(who)}`, { as: OWNER, method: "DELETE" });
     expect(await exists(who)).toBe(false);
     expect(await sessions(who)).toBe(0);
-    const left = await env.DB.prepare("SELECT COUNT(*) AS n FROM audit WHERE actor = ?1 OR target = ?1 OR detail LIKE ?2").bind(who, `%${who}%`).first("n");
-    expect(left).toBe(0);
-    // The log keeps the lines, under a stand-in.
-    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM audit WHERE site_id = ? AND detail LIKE '%deleted-user-%'").bind(first.id).first("n")).toBe(2);
+    const mentions = "SELECT COUNT(*) AS n FROM audit WHERE (actor = ?1 OR target = ?1 OR detail LIKE ?2)";
+    expect(await env.DB.prepare(`${mentions} AND site_id IS NULL`).bind(who, `%${who}%`).first("n")).toBe(0);
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM audit WHERE site_id IS NULL AND action = 'login' AND actor LIKE 'deleted-user-%'").first("n")).toBeGreaterThan(0);
+    // Each app's own activity still says who it was, for its owner.
+    expect(await env.DB.prepare(`${mentions} AND site_id = ?3`).bind(who, `%${who}%`, first.id).first("n")).toBe(2);
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM audit WHERE site_id = ? AND detail LIKE '%deleted-user-%'").bind(first.id).first("n")).toBe(0);
   });
 
   it("deletes them with their app, or when the app stops being shared with them", async () => {

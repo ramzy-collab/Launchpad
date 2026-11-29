@@ -3,7 +3,7 @@
 import { homeHead, topNav } from "./dashboard/home";
 import { htmlResponse } from "./dashboard/layout";
 
-const UPDATED = "November 28, 2026";
+const UPDATED = "November 29, 2026";
 const CONTACT = "hello@formelab.ai";
 
 const BODY = `
@@ -28,7 +28,7 @@ const BODY = `
 <ul>
   <li>An app can add you by email so you can open it. If you never sign in, that email is all that's kept, and only on that app's list.</li>
   <li>When you first sign in to an app, we make an account that only opens apps. It isn't added to our waitlist or used to contact you.</li>
-  <li>When the last app that lists you removes you, or is deleted, that account is deleted too.</li>
+  <li>When the last app that lists you removes you, or is deleted, that account is deleted too. Each app's activity log keeps your email next to what you did in it, so its owner can still see what happened.</li>
   <li>To have your data in an app changed or deleted, ask the app's owner. If you ask us instead, we delete what Formelab holds for itself and pass your request on to the owner of every app that lists you. We don't tell anyone else which apps those are.</li>
 </ul>
 
