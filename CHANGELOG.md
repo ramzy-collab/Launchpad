@@ -2,6 +2,15 @@
 
 Everything that has changed in Formelab, newest first. Shown in the admin panel under Changelog.
 
+## 2026-11-29
+
+- **Fixes from the "App members and roles" test run.**
+  - The red **Remove this person** button now uses a darker red, so its white text is readable in light and dark mode.
+  - After removing someone, keyboard focus moves to the next person's Remove button instead of the top of the page.
+  - Long emails on the People list show in full when you point at them.
+  - A role an app doesn't have now gets an answer that names the roles it does have.
+  - Removing someone who isn't on the list says "… isn't on this app's member list."
+
 ## 2026-11-28
 
 - **Guests who sign in become themselves.** Someone who opened an app through its public link stayed a guest there even after signing in to Formelab. Now, when a guest opens one of the app's pages, Formelab checks quietly whether they're signed in, and if the app is shared with them they're themselves, with their own role. Anyone else stays a guest, with no error. Logging out of Formelab ends their session in the app too.

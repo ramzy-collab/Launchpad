@@ -265,8 +265,8 @@ describe("app browser and app settings page", () => {
     expect(html).toContain('<div class="lp" data-preview="private">');
     expect(html).toContain('<div class="lp" data-preview="full" hidden>');
     // People: the owner first, then each person with a role picker the owner can use.
-    expect(html.indexOf(`<span class="pe">${OWNER} (you)</span><span class="ps">Owner</span>`)).toBeGreaterThan(-1);
-    expect(html.indexOf(`<span class="pe">${OWNER} (you)`)).toBeLessThan(html.indexOf('<span class="pe">viewer@example.com'));
+    expect(html.indexOf(`<span class="pe" title="${OWNER}">${OWNER} (you)</span><span class="ps">Owner</span>`)).toBeGreaterThan(-1);
+    expect(html.indexOf(`<span class="pe" title="${OWNER}">${OWNER} (you)`)).toBeLessThan(html.indexOf('<span class="pe" title="viewer@example.com">viewer@example.com'));
     expect(html).toContain('data-person="viewer@example.com" data-role="viewer" data-roles="viewer,editor,admin"');
     expect(html).toContain(`data-person="${editor}" data-role="editor"`);
     expect(html).toContain('id="dlg-delete"');

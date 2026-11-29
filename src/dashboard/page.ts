@@ -292,7 +292,7 @@ const aRole = (r: Role) => (r === "viewer" ? "a Viewer" : r === "editor" ? "an E
 
 /** The People list: the owner first, then everyone the app is shared with by name. */
 function peopleRows(s: SiteView, me: string, isOwner: boolean, canShare: boolean, accounts: Set<string>, pending: Map<string, Role>): string {
-  const owner = `<li class="person"><span class="avatar" aria-hidden="true">${e(s.ownerEmail.slice(0, 1).toUpperCase())}</span><span class="pi"><span class="pe">${e(s.ownerEmail)}${s.ownerEmail === me ? " (you)" : ""}</span><span class="ps">Owner</span></span><span class="role-label">Owner</span></li>`;
+  const owner = `<li class="person"><span class="avatar" aria-hidden="true">${e(s.ownerEmail.slice(0, 1).toUpperCase())}</span><span class="pi"><span class="pe" title="${e(s.ownerEmail)}">${e(s.ownerEmail)}${s.ownerEmail === me ? " (you)" : ""}</span><span class="ps">Owner</span></span><span class="role-label">Owner</span></li>`;
   const rows = sharedWith(s).map((email) => {
     const role = roleOf(s, email);
     // The owner changes every role; Admins only Viewers (the backend lets only the owner choose editors).
@@ -301,7 +301,7 @@ function peopleRows(s: SiteView, me: string, isOwner: boolean, canShare: boolean
       ? `<button type="button" class="rp-btn" data-person="${e(email)}" data-role="${role}" data-roles="${roles}" aria-haspopup="listbox" aria-expanded="false" aria-label="Role for ${e(email)}"><span>${ROLE_NAME[role]}</span>${ICON.chevron()}</button>`
       : `<span class="role-label">${ROLE_NAME[role]}</span>`;
     const note = personNote({ pending: pending.get(email), hasAccount: accounts.has(email) });
-    return `<li class="person"><span class="avatar soft" aria-hidden="true">${e(email.slice(0, 1).toUpperCase())}</span><span class="pi"><span class="pe">${e(email)}${email === me ? " (you)" : ""}</span><span class="ps${pending.has(email) ? " pending" : ""}">${e(note)}</span></span>${control}</li>`;
+    return `<li class="person"><span class="avatar soft" aria-hidden="true">${e(email.slice(0, 1).toUpperCase())}</span><span class="pi"><span class="pe" title="${e(email)}">${e(email)}${email === me ? " (you)" : ""}</span><span class="ps${pending.has(email) ? " pending" : ""}">${e(note)}</span></span>${control}</li>`;
   });
   return owner + rows.join("");
 }
@@ -370,7 +370,7 @@ function memberList(members: { email: string; role: string }[], canShare: boolea
       const control = canShare
         ? `<button type="button" class="secondary" data-member-remove="${e(m.email)}" aria-haspopup="dialog" aria-label="Remove ${e(m.email)}">Remove</button>`
         : "";
-      return `<li class="person" data-member="${e(m.email)}"><span class="avatar soft" aria-hidden="true">${e(m.email.slice(0, 1).toUpperCase())}</span><span class="pi"><span class="pe">${e(m.email)}</span><span class="ps">${e(m.role)}</span></span>${control}</li>`;
+      return `<li class="person" data-member="${e(m.email)}"><span class="avatar soft" aria-hidden="true">${e(m.email.slice(0, 1).toUpperCase())}</span><span class="pi"><span class="pe" title="${e(m.email)}">${e(m.email)}</span><span class="ps">${e(m.role)}</span></span>${control}</li>`;
     })
     .join("");
   return `<h3 id="members-title">Added in the app</h3>

@@ -1278,8 +1278,12 @@
           removingMember = null;
           var row = document.querySelector('[data-member="' + CSS.escape(email) + '"]');
           var list = row && row.parentNode;
+          // Keep keyboard focus on the list: the next person's Remove, or the one before.
+          var next = row && (row.nextElementSibling || row.previousElementSibling);
           if (row) row.remove();
           if (list && !list.children.length) { list.previousElementSibling.remove(); list.previousElementSibling.remove(); list.remove(); }
+          var focusTo = next ? next.querySelector("[data-member-remove]") : document.querySelector("#panel-sharing h2");
+          if (focusTo) { if (!next) focusTo.setAttribute("tabindex", "-1"); focusTo.focus(); }
           toast(email + " was removed from the app");
         }, function (e) { toast(e.message, true); });
       });

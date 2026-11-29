@@ -3,7 +3,7 @@
 :root {
   --fl-canvas: #FBFAF7; --fl-surface: #FFFFFF; --fl-ink: #1C1B19; --fl-ink-soft: #6B6862;
   --fl-line: #E8E5DE; --fl-accent: #5B4CF5; --fl-accent-ink: #FFFFFF;
-  --fl-pop-1: #FF6B4A; --fl-pop-2: #FFC93C; --fl-pop-3: #2BC48A; --fl-danger: #E5484D;
+  --fl-pop-1: #FF6B4A; --fl-pop-2: #FFC93C; --fl-pop-3: #2BC48A; --fl-danger: #E5484D; --fl-danger-strong: #CD2B31;
   --fl-ok-bg: #E3F7EE; --fl-ok-ink: #11643F; --fl-err-bg: #FDECEC; --fl-err-ink: #9B1C1F;
   --fl-surface-2: #F5F3EE; --fl-accent-soft: rgba(91,76,245,.1);
   --fl-warn-bg: rgba(255,201,60,.14); --fl-warn-ink: #8A5A00; --fl-warn-line: rgba(202,138,4,.35);
@@ -534,7 +534,7 @@ button.cta { border: 0; cursor: pointer; font: inherit; font-weight: 600; }
 .howto-dialog h2 { font-size: 1.25rem; margin: 0 0 8px; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; margin-top: 16px; }
 .confirm-label { display: flex; flex-direction: column; gap: 6px; font-size: .875rem; color: var(--fl-ink-soft); }
-.dash main button.danger-solid { background: var(--fl-danger); border-color: var(--fl-danger); color: #fff; }
+.dash main button.danger-solid { background: var(--fl-danger-strong); border-color: var(--fl-danger-strong); color: #fff; }
 .dash main button.danger-solid:disabled { opacity: .45; cursor: not-allowed; }
 .toast { position: fixed; left: 50%; bottom: 24px; transform: translate(-50%, 20px); background: var(--fl-ink); color: var(--fl-canvas); padding: 10px 18px; border-radius: 999px; font-weight: 600; font-size: .875rem; opacity: 0; transition: opacity .25s, transform .25s; z-index: 120; max-width: calc(100% - 32px); text-align: center; box-shadow: var(--fl-shadow); }
 .toast.on { opacity: 1; transform: translate(-50%, 0); }
