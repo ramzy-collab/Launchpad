@@ -301,8 +301,8 @@ export async function logout(c: Context<AppEnv>): Promise<Response> {
 }
 
 /**
- * POST /_platform/sign-out on an app's own host: logs the person out of Formelab everywhere (the
- * same as Log out in Formelab), for people who only use apps and have no Formelab page to do it
+ * POST /_platform/sign-out on an app's own host: logs the person out of Formelab in this browser,
+ * every app included (the same as Log out in Formelab; other devices stay signed in), for people who only use apps and have no Formelab page to do it
  * from. formelab.signOut() calls it, and the app's "Access denied" page posts it as a form.
  */
 export async function appSignOut(c: Context<AppEnv>): Promise<Response> {

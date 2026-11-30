@@ -67,7 +67,7 @@
     signIn: function () {
       location.assign("/_platform/sign-in?return=" + enc(location.pathname + location.search + location.hash));
     },
-    // Logs out of Formelab everywhere, then reopens the app.
+    // Logs out of Formelab in this browser (every app), then reopens the app.
     signOut: function () {
       return fetch("/_platform/sign-out", { method: "POST", headers: { "x-formelab-request": "1" } }).then(function () { location.assign("/"); });
     },
