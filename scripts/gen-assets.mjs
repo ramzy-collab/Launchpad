@@ -41,8 +41,9 @@ export function generateAssets() {
   for (const [name, rel] of Object.entries(assets)) {
     let body = readFileSync(join(root, rel), "utf8");
     hash.update(body);
-    // Every app loads the SDK: it's sent without its comment lines (it's ES5, with no multi-line strings).
-    if (name === "SDK_JS") body = body.replace(/^[ \t]*\/\/.*\n/gm, "");
+    // Every app loads the SDK: it's sent without its comment lines or indentation (it's ES5, with no
+    // multi-line strings, so neither changes what it does).
+    if (name === "SDK_JS") body = body.replace(/^[ \t]*\/\/.*\n/gm, "").replace(/^[ \t]+/gm, "");
     out += `export const ${name} = ${JSON.stringify(body)};\n`;
   }
   for (const [name, rel] of Object.entries(binaryAssets)) {

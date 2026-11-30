@@ -67,6 +67,10 @@
     signIn: function () {
       location.assign("/_platform/sign-in?return=" + enc(location.pathname + location.search + location.hash));
     },
+    // Logs out of Formelab everywhere, then reopens the app.
+    signOut: function () {
+      return fetch("/_platform/sign-out", { method: "POST", headers: { "x-formelab-request": "1" } }).then(function () { location.assign("/"); });
+    },
     // Shared data (kv) and each person's private data (kv.mine) have the same calls.
     kv: (function () {
       function store(base) {

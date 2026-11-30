@@ -85,6 +85,15 @@ Ramzy (or whoever hands this off) prepares these before Cowork starts.
 | `AD-02` | Open **Users**. | Added shows the tag "uses apps". Friend shows "waitlist" after AU-07. |
 | `AD-03` | On the Waitlist, let Added in (if they're listed), or invite Added's email. As Added, open the web app and log in. | Added becomes a normal active account and sees My apps. |
 
+## 7b. Logging out from an app
+
+| ID | Steps | Expected |
+|---|---|---|
+| `LO-01` | As Friend, signed in to Acme CRM, open the developer console and run `await formelab.signOut()`. | The app opens again and asks to sign in, on Acme CRM's sign-in page. Opening Long name now asks to sign in too: the whole Formelab sign-in ended. |
+| `LO-02` | As Member, signed in, open an app that isn't shared with Member (ask Owner for one in `qa`). | "Access denied", with "You're signed in as <Member>." and a **Not you? Log out** button. |
+| `LO-03` | Press **Not you? Log out**. | The app asks to sign in again (its sign-in page, or Formelab's), and signing in as Friend opens it if it's shared with Friend. |
+| `LO-04` | Open `/_platform/guide.md` as Owner. | The `formelab.me()` part mentions `formelab.signOut()` and a **Log out** link for signed-in people. |
+
 ## 8. Phone width, keyboard and screen reader
 
 | ID | Steps | Expected |

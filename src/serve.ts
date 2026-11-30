@@ -19,8 +19,9 @@ const BASE_HEADERS = {
   "referrer-policy": "strict-origin-when-cross-origin",
 };
 
-export function plainPage(status: number, title: string, message: string): Response {
-  const body = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)}</title></head><body style="font-family:system-ui,sans-serif;max-width:40rem;margin:4rem auto;padding:0 1rem;color:#222"><h1>${escapeHtml(title)}</h1><p>${escapeHtml(message)}</p></body></html>`;
+/** `extra` is HTML (already escaped) after the message. */
+export function plainPage(status: number, title: string, message: string, extra = ""): Response {
+  const body = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)}</title></head><body style="font-family:system-ui,sans-serif;max-width:40rem;margin:4rem auto;padding:0 1rem;color:#222"><h1>${escapeHtml(title)}</h1><p>${escapeHtml(message)}</p>${extra}</body></html>`;
   return new Response(body, {
     status,
     headers: { ...BASE_HEADERS, "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },
@@ -67,10 +68,12 @@ function candidatesFor(rel: string, spa: boolean): string[] {
 
 /** The page for someone who signed in but may not open the app. */
 export function noAccessPage(site: SiteRow, user: User): Response {
+  // Someone else's sign-in on a shared computer: a way out, to sign in as themselves.
+  const notYou = `<form method="post" action="/_platform/sign-out"><p>You're signed in as <b>${escapeHtml(user.email)}</b>. <button>Not you? Log out</button></p></form>`;
   if (site.visibility === "all" && !user.active) {
-    return plainPage(403, "Not yet", "This app is open to Formelab members, and your account is still on the waitlist. You'll be able to open it once you're let in, or if its owner shares it with you.");
+    return plainPage(403, "Not yet", "This app is open to Formelab members, and your account is still on the waitlist. You'll be able to open it once you're let in, or if its owner shares it with you.", notYou);
   }
-  return plainPage(403, "Access denied", "You don't have access to this app. Ask whoever sent it to you to add your email.");
+  return plainPage(403, "Access denied", "You don't have access to this app. Ask whoever sent it to you to add your email.", notYou);
 }
 
 /**

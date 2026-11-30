@@ -21,7 +21,7 @@ import { appAccess } from "./members";
 import { oidcDiscovery, oidcJwks } from "./supabaseid";
 import { privacyPage } from "./privacy";
 import { appAuthorizeGet, appAuthorizePost, appMcpRules, appOAuth, consentUrl, isAppOAuthPath } from "./appmcp";
-import { appCallback, appHandoff, handoffStart, handoffTarget, loginCallback, loginStart, logout, safeReturn, silentBack, workosEnabled } from "./login";
+import { appCallback, appHandoff, appSignOut, handoffStart, handoffTarget, loginCallback, loginStart, logout, safeReturn, silentBack, workosEnabled } from "./login";
 import { legacyAppRedirect, noAccessPage, notFoundPage, plainPage, serveAppFile } from "./serve";
 import { cookieHeader, hasSignIn, readCookie } from "./session";
 import { adminOrigin, aiOrigin, appOrigin, appsLabelOf, hostKind, legacyNamespaceOf } from "./hosts";
@@ -322,6 +322,9 @@ siteApp.get(`${PUBLIC_LINK_PATH}:token`, (c) => {
   headers.append("set-cookie", cookieHeader(PUBLIC_LINK_COOKIE, token, PUBLIC_LINK_TTL_S));
   return new Response(null, { status: 302, headers });
 });
+
+// Logging out of Formelab from an app (formelab.signOut(), or the Access denied page's button).
+siteApp.post("/_platform/sign-out", appSignOut);
 
 // Guests who want to be themselves in the app (formelab.signIn()): sign in on the apex, then back.
 siteApp.get("/_platform/sign-in", (c) => {

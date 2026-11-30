@@ -597,27 +597,74 @@
     if (btn) copyText(btn.dataset.copyText, btn.dataset.copied || "Address copied");
   });
 
+  // An in-page question instead of the browser's confirm() and prompt(): keyboard friendly, and
+  // focus goes back to the button that asked. `match` asks the person to type a word first.
+  // Resolves true for the confirm button, false for Cancel or Escape.
+  function ask(opts) {
+    return new Promise(function (resolve) {
+      var back = document.activeElement;
+      var dlg = document.createElement("dialog");
+      dlg.className = "howto-dialog confirm";
+      dlg.setAttribute("aria-labelledby", "ask-title");
+      dlg.innerHTML = '<div class="howto"><h2 id="ask-title"></h2><p data-ask-text></p>' +
+        (opts.match ? '<label class="field">' + "<span data-ask-label></span>" + '<input data-ask-input autocomplete="off" spellcheck="false"></label>' : "") +
+        '<div class="dialog-actions"><button type="button" class="secondary" data-ask-no>Cancel</button><button type="button" data-ask-yes></button></div></div>';
+      dlg.querySelector("#ask-title").textContent = opts.title;
+      dlg.querySelector("[data-ask-text]").textContent = opts.text || "";
+      var yes = dlg.querySelector("[data-ask-yes]");
+      yes.textContent = opts.yes;
+      if (opts.danger) yes.className = "danger-solid";
+      var input = dlg.querySelector("[data-ask-input]");
+      if (input) {
+        dlg.querySelector("[data-ask-label]").textContent = opts.matchLabel;
+        yes.disabled = true;
+        input.addEventListener("input", function () { yes.disabled = input.value.trim().toLowerCase() !== opts.match.toLowerCase(); });
+        // preventDefault: otherwise the same Enter also presses the button that focus returns to.
+        input.addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); if (!yes.disabled) yes.click(); } });
+      }
+      var answer = false;
+      yes.addEventListener("click", function () { answer = true; dlg.close(); });
+      dlg.querySelector("[data-ask-no]").addEventListener("click", function () { dlg.close(); });
+      dlg.addEventListener("close", function () {
+        dlg.remove();
+        if (back && back.focus) back.focus();
+        resolve(answer);
+      });
+      (document.querySelector("main") || document.body).appendChild(dlg);
+      dlg.showModal();
+      (input || yes).focus();
+    });
+  }
+
   // "Send each person's identity" on a Supabase connector's page: saved, then the page shows the setup.
   document.addEventListener("change", function (ev) {
     var box = ev.target.closest("[data-connector-identity]");
     if (!box) return;
-    if (box.checked && !confirm("This gives Formelab full access to the Supabase project: anyone who got this connector's signing key could read and change everything in it, the same as with its service key. Turn it on?")) { box.checked = false; return; }
-    api("PATCH", "/connectors/" + encodeURIComponent(box.dataset.name), { identity: box.checked }).then(function () {
+    var sure = box.checked
+      ? ask({ title: "Give Formelab full access to the project?", text: "Anyone who got this connector's signing key could read and change everything in the Supabase project, the same as with its service key.", yes: "Turn it on" })
+      : Promise.resolve(true);
+    sure.then(function (ok) {
+      if (!ok) { box.checked = false; return; }
+      save();
+    });
+    function save() { api("PATCH", "/connectors/" + encodeURIComponent(box.dataset.name), { identity: box.checked }).then(function () {
       flashNext(box.checked ? "On. Now add the issuer URL in Supabase." : "Off. Calls no longer say who's asking.");
       location.reload();
-    }, function (e) { box.checked = !box.checked; toast(e.message, true); });
+    }, function (e) { box.checked = !box.checked; toast(e.message, true); }); }
   });
 
   // "Replace signing key" on a Supabase connector's page.
   document.addEventListener("click", function (ev) {
     var btn = ev.target.closest("[data-identity-rotate]");
     if (!btn) return;
-    if (!confirm("Replace the signing key? Calls through this connector can fail for up to 30 minutes, until Supabase reads the new key.")) return;
-    btn.disabled = true;
-    api("POST", "/connectors/" + encodeURIComponent(btn.dataset.name) + "/identity-key").then(function () {
-      flashNext("Signing key replaced. Supabase picks up the new one within about 30 minutes.");
-      location.reload();
-    }, function (e) { btn.disabled = false; toast(e.message, true); });
+    ask({ title: "Replace the signing key?", text: "Calls through this connector can fail for up to 30 minutes, until Supabase reads the new key.", yes: "Replace key" }).then(function (ok) {
+      if (!ok) return;
+      btn.disabled = true;
+      api("POST", "/connectors/" + encodeURIComponent(btn.dataset.name) + "/identity-key").then(function () {
+        flashNext("Signing key replaced. Supabase picks up the new one within about 30 minutes.");
+        location.reload();
+      }, function (e) { btn.disabled = false; toast(e.message, true); });
+    });
   });
 
   // The left menu on narrow screens.
@@ -632,7 +679,6 @@
     var btn = ev.target.closest("button");
     if (!btn) return;
     var action = btn.dataset.action;
-    var p = null;
     if (btn.dataset.copy) {
       var src = document.querySelector(btn.dataset.copy);
       navigator.clipboard.writeText(src.textContent.replace(/\\\n\s*/g, "")).then(function () {
@@ -641,34 +687,63 @@
       });
       return;
     }
+    var q = question(action, btn);
+    if (q) ask(q).then(function (ok) { if (ok) act(action, btn); });
+    else act(action, btn);
+  });
+
+  // What to ask before an action, or null to go straight ahead.
+  function question(action, btn) {
+    var email = btn.dataset.email;
+    switch (action) {
+      case "ns-delete":
+        return { title: "Delete the space " + btn.dataset.label + "?", text: "This permanently deletes the space and every app in it.", yes: "Delete space", danger: true, match: btn.dataset.label, matchLabel: "Type the space name to confirm" };
+      case "user-delete":
+        return { title: "Delete " + email + "?", text: "This permanently deletes them and everything they own: " + btn.dataset.apps + " app(s), their spaces, data and secrets. It can't be undone.", yes: "Delete account", danger: true, match: email, matchLabel: "Type their email to confirm" };
+      case "deletion-notify":
+        return { title: "Email the owners?", text: "Each app that lists " + email + " has its owner emailed that the person asked for their data to be deleted.", yes: "Email the owners" };
+      case "user-admin":
+        return btn.dataset.admin === "true"
+          ? { title: "Make " + email + " an admin?", text: "They'll be able to manage everyone on Formelab.", yes: "Make admin" }
+          : { title: "Remove admin access from " + email + "?", yes: "Remove admin access", danger: true };
+      case "feature-user-remove":
+        return { title: "Stop turning this feature on for " + email + "?", text: "They keep it if it's on for everyone (or for admins, and they're one).", yes: "Stop" };
+      case "connection-revoke":
+        return { title: "Disconnect this app?", text: "It will need to sign in again to use Formelab.", yes: "Disconnect", danger: true };
+      case "builder-disconnect":
+        return { title: btn.dataset.provider === "gemini" ? "Remove your Gemini key?" : "Remove your API key?", text: btn.dataset.provider === "gemini" ? "It's also the key under Connected apps, so your apps stop using Gemini until you add one again." : "Make it will ask for a key again.", yes: "Remove key", danger: true };
+      case "service-disconnect":
+        return { title: "Disconnect?", text: "Your apps that use it will stop working until you connect it again.", yes: "Disconnect", danger: true };
+      case "connector-delete":
+        var apps = Number(btn.dataset.apps) || 0;
+        return { title: "Delete " + btn.dataset.label + "?", text: (apps ? apps + (apps === 1 ? " app stops" : " apps stop") + " being able to use it. " : "") + "The key is deleted and can't be brought back.", yes: "Delete", danger: true };
+      case "token-revoke":
+        return { title: "Revoke this key?", text: "Anything using it will stop working.", yes: "Revoke key", danger: true };
+    }
+    return null;
+  }
+
+  function act(action, btn) {
+    var p = null;
     if (action === "ns-delete") {
-      var typedNs = prompt("This permanently deletes the space " + btn.dataset.label + " and EVERY app in it.\nType the space name to confirm:");
-      if (typedNs === null) return;
-      if (typedNs.trim() !== btn.dataset.label) { show("The name did not match; nothing was deleted.", true); return; }
       p = api("DELETE", "/namespaces/" + encodeURIComponent(btn.dataset.label)).then(function () { show("Space deleted."); reloadSoon(); });
     } else if (action === "user-delete") {
       var who = btn.dataset.email;
-      var typedUser = prompt("This permanently deletes " + who + " and everything they own: " + btn.dataset.apps + " app(s), their namespaces, data and secrets. It can't be undone.\nType their email to confirm:");
-      if (typedUser === null) return;
-      if (typedUser.trim().toLowerCase() !== who) { show("The email did not match; nothing was deleted.", true); return; }
       p = api("DELETE", "/users/" + encodeURIComponent(who)).then(function (r) {
         show("Deleted " + who + (r.deletedSites ? " and " + r.deletedSites + " app(s)." : "."));
         reloadSoon();
       });
     } else if (action === "deletion-notify") {
-      if (!confirm("Email the owner of each app that lists " + btn.dataset.email + "? They're told the person asked for their data to be deleted.")) return;
       p = api("POST", "/users/" + encodeURIComponent(btn.dataset.email) + "/notify-owners").then(function (r) {
         show(r.owners === 1 ? "Emailed 1 owner." : "Emailed " + r.owners + " owners.");
       });
     } else if (action === "user-admin") {
       var grant = btn.dataset.admin === "true";
-      if (!confirm(grant ? "Make " + btn.dataset.email + " an admin? They'll be able to manage everyone on Formelab." : "Remove admin access from " + btn.dataset.email + "?")) return;
       p = api("POST", "/users/" + encodeURIComponent(btn.dataset.email) + "/admin", { admin: grant }).then(function () {
         show(grant ? btn.dataset.email + " is now an admin." : btn.dataset.email + " is no longer an admin.");
         reloadSoon();
       });
     } else if (action === "feature-user-remove") {
-      if (!confirm("Stop turning this feature on for " + btn.dataset.email + "? They keep it if it's on for everyone (or for admins, and they're one).")) return;
       p = api("DELETE", "/features/" + encodeURIComponent(btn.dataset.name) + "/users/" + encodeURIComponent(btn.dataset.email)).then(function () {
         show("Removed " + btn.dataset.email + ".");
         reloadSoon();
@@ -676,19 +751,12 @@
     } else if (action === "waitlist-approve") {
       p = api("POST", "/waitlist/approve", { email: btn.dataset.email }).then(function () { show("Let in. They can create apps now."); reloadSoon(); });
     } else if (action === "connection-revoke") {
-      if (!confirm("Disconnect this app? It will need to sign in again to use Formelab.")) return;
       p = api("DELETE", "/connections/" + encodeURIComponent(btn.dataset.id)).then(function () { show("Disconnected."); reloadSoon(); });
     } else if (action === "builder-disconnect") {
-      if (!confirm(btn.dataset.provider === "gemini"
-        ? "Remove your Gemini key? It's also the key under Connected apps, so your apps stop using Gemini until you add one again."
-        : "Remove your API key? Make it will ask for a key again.")) return;
       p = api("DELETE", "/builders/" + encodeURIComponent(btn.dataset.provider)).then(function () { show("Key removed."); reloadSoon(); });
     } else if (action === "service-disconnect") {
-      if (!confirm("Disconnect? Your apps that use it will stop working until you connect it again.")) return;
       p = api("DELETE", "/services/" + encodeURIComponent(btn.dataset.service)).then(function () { show("Disconnected."); reloadSoon(); });
     } else if (action === "connector-delete") {
-      var apps = Number(btn.dataset.apps) || 0;
-      if (!confirm("Delete " + btn.dataset.label + "? " + (apps ? apps + (apps === 1 ? " app stops" : " apps stop") + " being able to use it. " : "") + "The key is deleted and can't be brought back.")) return;
       p = api("DELETE", "/connectors/" + encodeURIComponent(btn.dataset.name)).then(function () {
         flashNext(btn.dataset.label + " deleted");
         location.href = "/connected";
@@ -700,14 +768,17 @@
         location.reload();
       });
     } else if (action === "token-revoke") {
-      if (!confirm("Revoke this key? Anything using it will stop working.")) return;
       p = api("DELETE", "/tokens/" + encodeURIComponent(btn.dataset.id)).then(function () { show("Key revoked."); reloadSoon(); });
     }
     if (p) {
       btn.disabled = true;
-      p.catch(function (e) { show(e.message, true); }).then(function () { btn.disabled = false; });
+      // Disabling the button drops keyboard focus; give it back once it's usable again.
+      p.catch(function (e) { show(e.message, true); }).then(function () {
+        btn.disabled = false;
+        if (document.activeElement === document.body && btn.isConnected) btn.focus();
+      });
     }
-  });
+  }
 
   // Custom connectors: the name apps use follows the name typed; the header or parameter field shows
   // only when the key goes in one; on a connector's page, settings save as they change.
@@ -1204,13 +1275,15 @@
         if (rmConn) {
           var cname = rmConn.dataset.connRemove;
           var clabel = rmConn.closest(".conn").querySelector("strong").firstChild.textContent.trim();
-          if (!confirm("Stop " + name() + " using " + clabel + "? To use it again, ask your AI to add it back.")) return;
-          rmConn.disabled = true;
-          api("DELETE", "/sites/" + encodeURIComponent(S.id) + "/connectors/" + encodeURIComponent(cname)).then(function () {
-            rmConn.closest(".conn").remove();
-            refresh();
-            toast(clabel + " removed from this app");
-          }, function (e) { rmConn.disabled = false; toast(e.message, true); });
+          ask({ title: "Stop " + name() + " using " + clabel + "?", text: "To use it again, ask your AI to add it back.", yes: "Remove", danger: true }).then(function (ok) {
+            if (!ok) return;
+            rmConn.disabled = true;
+            api("DELETE", "/sites/" + encodeURIComponent(S.id) + "/connectors/" + encodeURIComponent(cname)).then(function () {
+              rmConn.closest(".conn").remove();
+              refresh();
+              toast(clabel + " removed from this app");
+            }, function (e) { rmConn.disabled = false; toast(e.message, true); });
+          });
           return;
         }
         var row = ev.target.closest("[data-key]");
