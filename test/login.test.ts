@@ -1041,6 +1041,9 @@ describe("signing in to an app (spec step 4)", () => {
     expect(html).not.toContain("Join the waitlist");
     // Without the cookie (it expired) it still makes sense; /login/code on its own starts again.
     expect(await (await w(res.headers.get("location")!)).text()).toContain("That email hasn't been added to Acme CRM.");
+    // Use a different email (a new sign-in) forgets it, for whoever uses this browser next.
+    const again = await w(`/login?return=${encodeURIComponent(returnTo)}`, { headers: { cookie: cookieFrom(res, "__Host-fl_noaccess")! } });
+    expect(again.headers.getSetCookie().some((c) => c.startsWith("__Host-fl_noaccess=;") && /Max-Age=0/i.test(c))).toBe(true);
     expect((await w(`/login/code?return=${encodeURIComponent(returnTo)}`)).headers.get("location")).toBe(`/login?return=${encodeURIComponent(returnTo)}`);
     expect(await statusOf(stranger)).toBe(null);
     expect(await onWaitlist(stranger)).toBe(false);
