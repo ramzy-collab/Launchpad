@@ -2,6 +2,12 @@
 
 Everything that has changed in Formelab, newest first. Shown in the admin panel under Changelog.
 
+## 2026-11-30
+
+- **People who only use apps can log out.** `formelab.signOut()` logs the person out of Formelab everywhere and opens the app again; the guide suggests a small Log out link in apps used on shared computers. An app's "Access denied" page says who is signed in, with **Not you? Log out**.
+- **Questions in the page, not browser pop-ups.** Deleting a user or a space, emailing owners about a deletion request, admin access, disconnecting and deleting keys and connectors now ask in a dialog on the page. It works with the keyboard, returns focus to the button that asked, and deleting asks you to type the name or email first.
+- **Test plans:** [Signing in to an app](/test-plans/2026-11-24-app-sign-in), now 39 browser test cases, and [Deleting people who use apps](/test-plans/2026-11-24-app-user-deletion), 31, to hand to Claude Cowork.
+
 ## 2026-11-29
 
 - **Fixes from the "Signing in to an app" test run.**

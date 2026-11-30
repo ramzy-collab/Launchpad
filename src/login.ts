@@ -8,7 +8,7 @@
 import type { Context } from "hono";
 import { decodeJwt } from "jose";
 import { audit } from "./audit";
-import { getUser, isOwnerEmail, upsertUser } from "./auth";
+import { getUser, identifyBrowser, isOwnerEmail, upsertUser } from "./auth";
 import type { AppEnv, Env, User } from "./env";
 import { err } from "./errors";
 import { now } from "./env";
@@ -298,6 +298,25 @@ export async function logout(c: Context<AppEnv>): Promise<Response> {
       : movingOnPage("Logged out", "Logging you out…", to);
   page.headers.append("set-cookie", cookieHeader(SESSION_COOKIE, "", 0));
   return page;
+}
+
+/**
+ * POST /_platform/sign-out on an app's own host: logs the person out of Formelab everywhere (the
+ * same as Log out in Formelab), for people who only use apps and have no Formelab page to do it
+ * from. formelab.signOut() calls it, and the app's "Access denied" page posts it as a form.
+ */
+export async function appSignOut(c: Context<AppEnv>): Promise<Response> {
+  const here = new URL(c.req.url).origin;
+  if (c.req.header("origin") !== here) return plainPage(403, "Not allowed", "Log out from the app itself.");
+  const who = await identifyBrowser(c.req.raw, c.env);
+  const { workosSid } = who?.sessionId ? await destroySession(c.env, who.sessionId) : { workosSid: null };
+  if (workosSid && workosEnabled(c.env)) await revokeWorkosSession(c.env, workosSid);
+  const res =
+    c.req.header("x-formelab-request") === "1"
+      ? new Response(JSON.stringify({ ok: true }), { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } })
+      : new Response(null, { status: 303, headers: { location: "/", "cache-control": "no-store" } });
+  res.headers.append("set-cookie", cookieHeader(SESSION_COOKIE, "", 0));
+  return res;
 }
 
 /**

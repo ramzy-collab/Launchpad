@@ -1025,6 +1025,31 @@ describe("signing in to an app (spec step 4)", () => {
     expect(await onWaitlist(friend)).toBe(true);
   });
 
+  it("lets people log out of Formelab from an app, and from its Access denied page", async () => {
+    const friend = `out-${uniq()}@example.com`;
+    const { app, returnTo } = await sharedApp(friend);
+    const { cookie } = await signIn(friend, returnTo);
+    const appCookie = await hostCookie(cookie, app);
+    // Another site can't log them out.
+    expect((await w(`${app}/_platform/sign-out`, { method: "POST", headers: { cookie: appCookie, origin: "https://evil.test" } })).status).toBe(403);
+    expect((await w(`${app}/`, { headers: { cookie: appCookie } })).status).toBe(200);
+    // formelab.signOut(): the whole sign-in ends, on the app and on Formelab.
+    const out = await w(`${app}/_platform/sign-out`, { method: "POST", headers: { cookie: appCookie, origin: app, "x-formelab-request": "1" } });
+    expect(out.status).toBe(200);
+    expect(out.headers.getSetCookie().some((c) => c.startsWith("__Host-fl_session=;"))).toBe(true);
+    expect((await w(`${app}/`, { headers: { cookie: appCookie } })).status).toBe(302);
+    expect((await w(`/auth/app?return=${encodeURIComponent(`${app}/`)}`, { headers: { cookie } })).headers.get("location")).toMatch(/^\/login\?/);
+
+    // Someone signed in who may not open an app gets a way out on its Access denied page.
+    const other = `other-${uniq()}@example.com`;
+    const { cookie: theirs } = await signIn(other, "/app");
+    const denied = await w(`${app}/`, { headers: { cookie: await hostCookie(theirs, app) } });
+    expect(denied.status).toBe(403);
+    const html = await denied.text();
+    expect(html).toContain(`You're signed in as <b>${other}</b>.`);
+    expect(html).toContain('<form method="post" action="/_platform/sign-out">');
+  });
+
   it("keeps no record of someone the app hasn't added", async () => {
     const stranger = `stranger-${uniq()}@example.com`;
     const { returnTo } = await sharedApp(`someone-${uniq()}@example.com`);

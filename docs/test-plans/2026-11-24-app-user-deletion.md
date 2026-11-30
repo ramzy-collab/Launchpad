@@ -71,7 +71,7 @@ Set up again first: add Ada inside CRM one and CRM four, and sign in to CRM one 
 | `DR-03` | Find an email no app lists. | "No Formelab account. No app lists <email>." No Notify owners button. |
 | `DR-04` | Type `not an email` and Find (bypass the browser check by editing the address bar: `?find=not+an+email`). | "That email address is not valid." |
 | `DR-05` | Find Owner 2's email. | CRM four shows "Owns it". Notify owners only appears if other apps list them. |
-| `DR-06` | Find Ada again and press **Notify owners**, then confirm. | A confirm question first, then "Emailed 2 owners." |
+| `DR-06` | Find Ada again and press **Notify owners**, then confirm. | A question in the page (not the browser's pop-up), "Email the owners?", with **Cancel** and **Email the owners**. Confirming gives "Emailed 2 owners." |
 | `DR-07` | Open Owner's and Owner 2's inboxes. | One email each: "<Ada> asked to have their data deleted", naming only their own app with a link to its page, and "We didn't tell them which apps use their email." |
 | `DR-08` | Follow the link in Owner 2's email. | CRM four's page in Formelab, where Ada can be removed. |
 | `DR-09` | Open Ada's inbox. | Nothing from this. Formelab never emails the person who asked. |
@@ -83,7 +83,7 @@ Set up again first: add Ada inside CRM one and CRM four, and sign in to CRM one 
 | ID | Steps | Expected |
 |---|---|---|
 | `AX-01` | At 375 px wide, open the Deletion requests section with DR-02's results. | The form and table fit; the table scrolls inside its box, the page doesn't scroll sideways. |
-| `AX-02` | With the keyboard only, type an email, press Enter, Tab to **Notify owners** and press Enter. | Focus is visible, the confirm question appears, Enter confirms. |
+| `AX-02` | With the keyboard only, type an email, press Enter, Tab to **Notify owners** and press Enter. | Focus is visible, the question opens with focus on **Email the owners**, Enter confirms, and focus is back on **Notify owners** afterwards. Escape instead closes it without emailing anyone, focus back on **Notify owners**. |
 | `AX-03` | With VoiceOver or NVDA, read the section. | The email field reads "Their email", the table's headings are read, the result message is announced. |
 
 ## 7. Light and dark mode
@@ -97,7 +97,7 @@ Set up again first: add Ada inside CRM one and CRM four, and sign in to CRM one 
 
 | ID | Steps | Expected |
 |---|---|---|
-| `RG-01` | As Owner, delete a Formelab test account in Users with **Delete**. | Works as before: its spaces and apps are deleted, it leaves share lists. |
+| `RG-01` | As Owner, delete a Formelab test account in Users with **Delete**. | A question in the page asks you to type their email; **Delete account** stays greyed out until it matches (any capitals). Then it works as before: its spaces and apps are deleted, it leaves share lists. |
 | `RG-02` | Run [App members and roles](/test-plans/2026-11-24-app-members-roles) cases SP-01 to SP-04. | Same results. |
 | `RG-03` | Run [Signing in to an app](/test-plans/2026-11-24-app-sign-in) cases AU-01 and NM-01. | Same results. |
 | `RG-04` | As Owner, stop sharing an app with an active Formelab account. | They lose access to that app and keep their account. |
