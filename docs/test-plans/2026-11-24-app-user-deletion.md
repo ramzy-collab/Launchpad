@@ -48,7 +48,7 @@ Then sign in to each app once as Ada (CRM one), Bo (CRM three) and Cy (CRM three
 | `DL-03` | As Owner, open CRM two and remove Ada with the test app's **Remove** button (`formelab.roles.remove`). | "Removed". Ada is still in Users (CRM four lists her). |
 | `DL-04` | As Owner 2, remove Ada on CRM four's page. Then, as Owner, reload the admin panel's Users. | Ada is gone from Users. |
 | `DL-05` | In Ada's browser, reload CRM four. | Ada is asked to sign in again, on CRM four's sign-in page. Signing in gives "<Ada> hasn't been added to CRM four." |
-| `DL-06` | As Owner, open CRM one's Activity tab. | The lines about Ada still show her email, so the app's owner can see what happened in it. In the admin panel's Activity (Formelab-wide), lines about Ada read with a stand-in like "deleted-user-…". |
+| `DL-06` | As Owner, open CRM one's Activity tab. | The lines about Ada still show her email, so the app's owner can see what happened in it. In the admin panel's Activity (Formelab-wide), a line by "Formelab": "Deleted an account that no app lists any more (deleted-user-…)", and no line there shows Ada's email. |
 | `DL-07` | As Owner, remove Member under "Added in the app" on CRM one. Check Users. | Member is still in Users with their Formelab account: Formelab accounts are never deleted this way. |
 
 ## 4. Other ways an app stops listing someone
@@ -97,7 +97,7 @@ Set up again first: add Ada inside CRM one and CRM four, and sign in to CRM one 
 
 | ID | Steps | Expected |
 |---|---|---|
-| `RG-01` | As Owner, delete a Formelab test account in Users with **Delete**. | A question in the page asks you to type their email; **Delete account** stays greyed out until it matches (any capitals). Then it works as before: its spaces and apps are deleted, it leaves share lists. |
+| `RG-01` | As Owner, delete a Formelab test account in Users with **Delete**. | A question in the page asks you to type their email; **Delete account** stays greyed out until it matches (any capitals). Then it works as before: its spaces and apps are deleted, it leaves share lists. In the admin panel's Activity, "Deleted the account deleted-user-…", and the lines that named the account (like "Invited …") now show that stand-in too. |
 | `RG-02` | Run [App members and roles](/test-plans/2026-11-24-app-members-roles) cases SP-01 to SP-04. | Same results. |
 | `RG-03` | Run [Signing in to an app](/test-plans/2026-11-24-app-sign-in) cases AU-01 and NM-01. | Same results. |
 | `RG-04` | As Owner, stop sharing an app with an active Formelab account. | They lose access to that app and keep their account. |

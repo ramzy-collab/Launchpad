@@ -231,6 +231,8 @@ export function describeActivity(row: AuditRow): string {
       return `Deleted the space ${t} and ${plural(d.sites, "app")}`;
     case "user_delete":
       return `Deleted the account ${t}`;
+    case "app_user_drop":
+      return `Deleted an account that no app lists any more (${t})`;
     case "admin_grant":
       return `Made ${t} an admin`;
     case "admin_revoke":

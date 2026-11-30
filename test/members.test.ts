@@ -140,7 +140,11 @@ describe("app user accounts go once no app lists them", () => {
     expect(await sessions(who)).toBe(0);
     const mentions = "SELECT COUNT(*) AS n FROM audit WHERE (actor = ?1 OR target = ?1 OR detail LIKE ?2)";
     expect(await env.DB.prepare(`${mentions} AND site_id IS NULL`).bind(who, `%${who}%`).first("n")).toBe(0);
-    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM audit WHERE site_id IS NULL AND action = 'login' AND actor LIKE 'deleted-user-%'").first("n")).toBeGreaterThan(0);
+    const login = await env.DB.prepare("SELECT actor FROM audit WHERE site_id IS NULL AND action = 'login' ORDER BY id DESC LIMIT 1").first<{ actor: string }>();
+    expect(login!.actor).toMatch(/^deleted-user-/);
+    // Admins see that it happened, under the same stand-in, without who it was.
+    const drop = await env.DB.prepare("SELECT actor, target FROM audit WHERE action = 'app_user_drop' AND target = ?").bind(login!.actor).first<{ actor: string; target: string }>();
+    expect(drop).toMatchObject({ actor: "Formelab" });
     // Each app's own activity still says who it was, for its owner.
     expect(await env.DB.prepare(`${mentions} AND site_id = ?3`).bind(who, `%${who}%`, first.id).first("n")).toBe(2);
     expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM audit WHERE site_id = ? AND detail LIKE '%deleted-user-%'").bind(first.id).first("n")).toBe(0);
