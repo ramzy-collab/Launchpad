@@ -360,7 +360,11 @@ export function codeGet(c: Context<AppEnv>): Response {
 
 export async function signInGet(c: Context<AppEnv>): Promise<Response> {
   const g = await gate(c);
-  return g instanceof Response ? g : signInForm(g.v);
+  if (g instanceof Response) return g;
+  const res = signInForm(g.v);
+  // A new sign-in forgets the email an app last turned away, so the next person here doesn't see it.
+  if (readCookie(c.req.raw, NO_ACCESS_COOKIE)) res.headers.append("set-cookie", cookieHeader(NO_ACCESS_COOKIE, "", 0));
+  return res;
 }
 
 /** POST /login: email and password, or "Email me a code". */

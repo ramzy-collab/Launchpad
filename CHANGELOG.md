@@ -5,7 +5,7 @@ Everything that has changed in Formelab, newest first. Shown in the admin panel 
 ## 2026-11-29
 
 - **Fixes from the "Signing in to an app" test run.**
-  - Someone an app hasn't added now gets a "No access" page in the same card as the app's sign-in page, branded as the app, with **Use a different email**. Reloading it shows it again, instead of Formelab's own login.
+  - Someone an app hasn't added now gets a "No access" page in the same card as the app's sign-in page, branded as the app, with **Use a different email**. Reloading it shows it again, instead of Formelab's own login. Starting a new sign-in forgets the email it turned away, so the next person on a shared computer doesn't see it.
   - The sign-in page's title is now the page's main heading, and "Powered by Formelab" is one link.
   - A long app name is cut at 60 characters with an ellipsis, not in the middle of a word.
   - The admin panel's Latest sign-ups no longer says "Nobody is waiting" when there are older sign-ups on the waitlist.
