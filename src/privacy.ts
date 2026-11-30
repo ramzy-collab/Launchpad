@@ -51,7 +51,7 @@ const BODY = `
 <h2>Keeping and deleting</h2>
 <ul>
   <li>Your apps and their data stay until you delete them. Deleting an app deletes its files, saved data, keys and form answers.</li>
-  <li>To delete your account, email us at <a href="mailto:${CONTACT}">${CONTACT}</a>. We delete it with your spaces and apps, take you off other people's sharing lists, and disconnect your AI tools. The activity log can keep a record of changes you made in other people's apps, so their owners can still see what happened.</li>
+  <li>To delete your account, email us at <a href="mailto:${CONTACT}">${CONTACT}</a>. We delete it with your spaces and apps, take you off other people's sharing lists, and disconnect your AI tools. Formelab's own records replace your email with an anonymous stand-in. Each app's activity log can keep a record of changes you made in other people's apps, so their owners can still see what happened.</li>
 </ul>
 
 <h2>Keeping it safe</h2>

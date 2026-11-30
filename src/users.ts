@@ -92,9 +92,17 @@ export async function deleteUser(env: Env, admin: User, rawEmail: string) {
   ];
 
   // Only here: an app user's clean-up must keep a member row added while it ran (dropUnlistedAppUsers).
-  const disconnected = await eraseAccount(env, email, user.workos_id, [...updates, env.DB.prepare("DELETE FROM app_members WHERE email = ?").bind(email)]);
+  const standIn = newStandIn();
+  const disconnected = await eraseAccount(
+    env,
+    email,
+    user.workos_id,
+    [...updates, env.DB.prepare("DELETE FROM app_members WHERE email = ?").bind(email), ...scrubFormelabWide(env, email, standIn)],
+    standIn,
+  );
   const result = { ok: true, email, deletedNamespaces: owned.length, deletedSites, removedFromShares: sites.length + namespaces.length, disconnected };
-  await audit(env, admin.email, "user_delete", email, result);
+  // Formelab's own log names them by the stand-in from here on, this line included.
+  await audit(env, admin.email, "user_delete", standIn, { ...result, email: standIn });
   return result;
 }
 
@@ -157,22 +165,34 @@ async function appsListing(env: Env, email: string) {
  * metrics keep a stand-in instead of their email; each app's own activity keeps it, for that app's
  * owner. Formelab accounts are never touched.
  */
+const newStandIn = () => `${DELETED_USER_PREFIX}${randomId("", 10)}`;
+
+/**
+ * Replaces `email` with `standIn` in Formelab-wide activity lines, and in the lines of apps that no
+ * longer exist (no owner to keep them for). Each existing app's own lines keep the email, for its
+ * owner, who is responsible for that app's data (decided Nov 29).
+ */
+// shortcut: an app deleted after this keeps the email in its old lines; scrub on removeSite if that matters.
+function scrubFormelabWide(env: Env, email: string, standIn: string): D1PreparedStatement[] {
+  const quoted = JSON.stringify(email);
+  const notAnApp = "(site_id IS NULL OR site_id NOT IN (SELECT id FROM sites))";
+  return [
+    env.DB.prepare(`UPDATE audit SET actor = ? WHERE actor = ? AND ${notAnApp}`).bind(standIn, email),
+    env.DB.prepare(`UPDATE audit SET target = ? WHERE target = ? AND ${notAnApp}`).bind(standIn, email),
+    env.DB.prepare(`UPDATE audit SET detail = replace(detail, ?, ?) WHERE detail LIKE ? AND ${notAnApp}`).bind(quoted, JSON.stringify(standIn), `%${quoted}%`),
+  ];
+}
+
 export async function dropUnlistedAppUsers(env: Env, emails: string[]) {
   for (const email of new Set(emails.map(normEmail))) {
     const user = await env.DB.prepare("SELECT workos_id FROM users WHERE email = ? AND status = 'app_user'").bind(email).first<{ workos_id: string | null }>();
     if (!user || (await appsListing(env, email)).length) continue;
     // A space's editors count too: its apps are theirs to change.
     if (await env.DB.prepare(`SELECT 1 FROM namespaces WHERE owner_email = ?1 OR ${listHas("editors")}`).bind(email).first()) continue;
-    const standIn = `${DELETED_USER_PREFIX}${randomId("", 10)}`;
-    const quoted = JSON.stringify(email);
-    await eraseAccount(env, email, user.workos_id, [
-      // An app's own lines keep their email, for its owner, who is responsible for that app's data.
-      // Lines of apps already deleted have no owner to keep them for, so they get the stand-in.
-      // shortcut: an app deleted after this keeps the email in its old lines; scrub on removeSite if that matters.
-      env.DB.prepare("UPDATE audit SET actor = ? WHERE actor = ? AND (site_id IS NULL OR site_id NOT IN (SELECT id FROM sites))").bind(standIn, email),
-      env.DB.prepare("UPDATE audit SET target = ? WHERE target = ? AND (site_id IS NULL OR site_id NOT IN (SELECT id FROM sites))").bind(standIn, email),
-      env.DB.prepare("UPDATE audit SET detail = replace(detail, ?, ?) WHERE detail LIKE ? AND (site_id IS NULL OR site_id NOT IN (SELECT id FROM sites))").bind(quoted, JSON.stringify(standIn), `%${quoted}%`),
-    ], standIn);
+    const standIn = newStandIn();
+    await eraseAccount(env, email, user.workos_id, scrubFormelabWide(env, email, standIn), standIn);
+    // So admins can see it happened, without saying who.
+    await audit(env, "Formelab", "app_user_drop", standIn);
   }
 }
 

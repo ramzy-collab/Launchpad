@@ -50,7 +50,10 @@ describe("admin: users", () => {
     const nsRow = await env.DB.prepare("SELECT editors FROM namespaces WHERE label = ?").bind(ownerNs).first<{ editors: string }>();
     expect(JSON.parse(nsRow!.editors)).toEqual(["keep@example.com"]);
 
-    expect(await count("SELECT COUNT(*) AS n FROM audit WHERE action = 'user_delete' AND target = ?", gone)).toBe(1);
+    // Formelab's own log names them by a stand-in from now on, the deletion line included.
+    const mentions = "SELECT COUNT(*) AS n FROM audit WHERE (actor = ?1 OR target = ?1 OR detail LIKE '%' || ?1 || '%')";
+    expect(await count(`${mentions} AND site_id IS NULL`, gone)).toBe(0);
+    expect(await count("SELECT COUNT(*) AS n FROM audit WHERE action = 'user_delete' AND target LIKE 'deleted-user-%' AND site_id IS NULL AND at >= ?", Date.now() - 60_000)).toBeGreaterThan(0);
   });
 
   it("keeps a deleted user's usage in the metrics under a stand-in instead of their email", async () => {
