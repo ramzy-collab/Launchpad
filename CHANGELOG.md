@@ -2,6 +2,17 @@
 
 Everything that has changed in Formelab, newest first. Shown in the admin panel under Changelog.
 
+## 2026-12-01
+
+- **Fixes from the "Each app's address for AI tools" test run.**
+  - Claude refused to connect to an app's address as a "safety check": the consent page told it the sign-in came from Formelab's address, while the app's own sign-in details named the app. Both now name the app's address.
+  - "Connected Claude to this app" is logged once the AI tool finishes connecting, not when Allow is pressed, so abandoned attempts leave no line.
+  - The consent page has **Use a different email**, for when the browser is signed in as someone else, and keeps the connection request.
+  - Someone an app turns away while connecting an AI tool can choose **Use a different email** and carry on with the same connection.
+  - The consent page is light only, like the app's sign-in page.
+  - The admin panel's AI numbers (Metrics) no longer count connections to apps' own addresses.
+- **Test plan:** [Each app's address for AI tools](/test-plans/2026-11-25-app-ai-address), now 44 browser test cases to hand to Claude Cowork.
+
 ## 2026-11-30
 
 - **Formelab's short pages look like its sign-in card.** "Access denied", "Not yet", "Not found" and the other one-message pages, on apps' own addresses too, are now a white card on Formelab's dotted background instead of plain text.

@@ -153,6 +153,16 @@ describe("metrics", () => {
     expect(withTeam.tiles.apps.total).toBeGreaterThan(m.tiles.apps.total);
   });
 
+  it("leaves connections to an app's own address for AI tools out of Formelab's AI numbers", async () => {
+    const appOnly = `apponly-${uniq()}@example.com`;
+    await call("/_api/admin/whoami", { as: appOnly });
+    await env.DB.prepare("INSERT INTO audit (at, actor, action, target, detail, site_id) VALUES (?, ?, 'oauth_connect', 'qa/leads', '{\"client\":\"Claude\"}', 's_test')").bind(Date.now(), appOnly).run();
+    const m = await computeMetrics(env, "30d", true);
+    const before = m.mcp.connectedPeople;
+    await env.DB.prepare("INSERT INTO audit (at, actor, action, target, detail, site_id) VALUES (?, ?, 'oauth_connect', NULL, '{\"client\":\"Claude\"}', NULL)").bind(Date.now(), appOnly).run();
+    expect((await computeMetrics(env, "30d", true)).mcp.connectedPeople).toBe(before + 1); // only Formelab's own connection counts
+  });
+
   it("is a page in the admin panel, for admins only, with a strict CSP", async () => {
     const someone = `nosy-${uniq()}@example.com`;
     expect((await call("/admin/metrics", { as: someone })).status).toBe(404);

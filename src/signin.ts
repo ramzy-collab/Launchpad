@@ -395,7 +395,7 @@ export async function signInPost(c: Context<AppEnv>): Promise<Response> {
   const password = String(f.get("password") ?? "");
   if (!password) return passwordForm({ ...v, error: "Enter your password, or choose Email me a code." }, email, false, 400);
   const res = await authenticate(c, { grant_type: "password", email, password });
-  if (res.ok) return completeSignIn(c, res.data, moveOn(v.returnTo), v.app?.site ?? null);
+  if (res.ok) return completeSignIn(c, res.data, moveOn(v.returnTo), v.app?.site ?? null, v.returnTo);
   return authProblem(c, v, email, toPublicAuthError(res, "password"));
 }
 
@@ -412,7 +412,7 @@ export async function signInCode(c: Context<AppEnv>): Promise<Response> {
   const res = verifying
     ? await authenticate(c, { grant_type: "urn:workos:oauth:grant-type:email-verification:code", pending_authentication_token: pending.token, code })
     : await authenticate(c, { grant_type: "urn:workos:oauth:grant-type:magic-auth:code", email: pending.email, code });
-  if (res.ok) return completeSignIn(c, res.data, moveOn(v.returnTo), v.app?.site ?? null);
+  if (res.ok) return completeSignIn(c, res.data, moveOn(v.returnTo), v.app?.site ?? null, v.returnTo);
   const problem = toPublicAuthError(res, "code");
   if (problem.kind !== "message") return authProblem(c, { ...v, email: pending.email }, pending.email, problem);
   return codeForm({ ...v, error: problem.message }, pending.email, verifying, problem.status);

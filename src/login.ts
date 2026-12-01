@@ -161,7 +161,7 @@ export async function loginCallback(c: Context<AppEnv>): Promise<Response> {
   const done = await completeSignIn(c, signedIn, (headers) => {
     headers.set("location", returnTo);
     return new Response(null, { status: 302, headers });
-  }, forApp);
+  }, forApp, returnTo);
   done.headers.append("set-cookie", cookieHeader(STATE_COOKIE, "", 0));
   return done;
 }
@@ -196,6 +196,8 @@ export async function completeSignIn(
   { user: wu, access_token, authentication_method }: WorkosAuthentication,
   respond: (headers: Headers) => Response,
   forApp: SiteRow | null = null,
+  /** Where signing in was headed; an app's "No access" page offers to start it again with another email. */
+  returnTo?: string,
 ): Promise<Response> {
   const env = c.env;
   if (!wu?.email || wu.email_verified === false) {
@@ -226,7 +228,7 @@ export async function completeSignIn(
   let status: "active" | "waitlisted" | "app_user" = approved ? "active" : "waitlisted";
   if (!approved && forApp) {
     const existing = await getUser(env, email);
-    if (!existing && !(await isAppMember(env, forApp, email))) return notAMember(env, forApp, email, wu.id, c.req.url);
+    if (!existing && !(await isAppMember(env, forApp, email))) return notAMember(env, forApp, email, wu.id, c.req.url, returnTo);
     // New, or only ever signed in to apps: stays an app user. Anyone else keeps their account as it is.
     if (!existing || existing.appOnly) status = "app_user";
   }
@@ -243,7 +245,7 @@ export async function completeSignIn(
  * Someone new signing in to an app that hasn't added them: no Formelab record is made, and the
  * WorkOS user the sign-in may just have created is deleted, best effort.
  */
-async function notAMember(env: Env, site: SiteRow, email: string, workosId: string, requestUrl: string): Promise<Response> {
+async function notAMember(env: Env, site: SiteRow, email: string, workosId: string, requestUrl: string, returnTo?: string): Promise<Response> {
   if (workosId && env.WORKOS_API_KEY) {
     const res = await fetch(`${WORKOS_API}/user_management/users/${encodeURIComponent(workosId)}`, {
       method: "DELETE",
@@ -252,7 +254,8 @@ async function notAMember(env: Env, site: SiteRow, email: string, workosId: stri
     if (!res?.ok) console.warn("workos user delete failed", res?.status ?? "network");
   }
   // Redirect to a page of its own, branded as the app, so a reload shows it again (post/redirect/get).
-  const back = `/auth/app?return=${encodeURIComponent(`${siteOrigin(env, site.host_label, requestUrl)}/`)}`;
+  // Back to where the sign-in was headed (an AI tool's connection request keeps its place), else the app.
+  const back = returnTo ?? `/auth/app?return=${encodeURIComponent(`${siteOrigin(env, site.host_label, requestUrl)}/`)}`;
   const headers = new Headers({ location: `${aiOrigin(env, requestUrl)}/login/no-access?return=${encodeURIComponent(back)}`, "cache-control": "no-store" });
   headers.append("set-cookie", cookieHeader(NO_ACCESS_COOKIE, encodeURIComponent(email), 10 * 60));
   return new Response(null, { status: 303, headers });
@@ -289,7 +292,10 @@ export async function logout(c: Context<AppEnv>): Promise<Response> {
   const id = c.get("sessionId");
   const { workosSid } = id ? await destroySession(c.env, id) : { workosSid: null };
   if (workosSid && workosEnabled(c.env)) await revokeWorkosSession(c.env, workosSid);
-  const to = `${onAdminHost(c) ? adminOrigin(c.env, c.req.url) : aiOrigin(c.env, c.req.url)}/login`;
+  // "Use a different email" on an AI tool's consent page: back to signing in, then to the same request.
+  const form = (c.req.header("content-type") ?? "").includes("form") ? await c.req.formData().catch(() => null) : null;
+  const back = safeReturn(String(form?.get("return") ?? ""), "");
+  const to = `${onAdminHost(c) ? adminOrigin(c.env, c.req.url) : aiOrigin(c.env, c.req.url)}/login${back ? `?return=${encodeURIComponent(back)}` : ""}`;
   // The web app and admin panel log out in the background and then go to `to` themselves, so
   // nobody sees a page in between; the page is for browsers without JavaScript.
   const page =

@@ -61,14 +61,16 @@ Write down each app's address (`https://….formelab.app`). The AI address is th
 |---|---|---|
 | `CN-01` | As Rep A, in Claude, add a custom connector with Leads' address plus `/mcp` and choose Connect. | A browser window opens on Leads' own sign-in page ("Sign in to Leads"), not Formelab's. |
 | `CN-02` | Sign in as Rep A. | The address bar shows Formelab's own address (`…/app-authorize/<leads label>`), not the app's. A page "Connect Claude to Leads?" with "The app at <leads host>", Rep A's email, "See and change what you can" (chosen) and "Only look", **Allow** as the main button and **Deny**, and "Powered by Formelab". |
-| `CN-03` | Press **Allow**. | Back in Claude, the connector shows as connected, with tools named list_lead, get_lead, save_lead, delete_lead. |
-| `CN-04` | As Owner, open Leads' Activity tab in Formelab. | "<Rep A> connected Claude to this app". |
+| `CN-03` | Press **Allow**. | Back in Claude, the connector shows as connected, with tools named list_lead, get_lead, save_lead, delete_lead. No "safety check" or identity warning from Claude. |
+| `CN-04` | As Owner, open Leads' Activity tab in Formelab. | "<Rep A> connected Claude to this app", once. It's logged when Claude finishes connecting, so an attempt Claude abandoned after **Allow** leaves no line. |
 | `CN-05` | As Rep A, open Formelab's Connect your AI page (if Rep A has a Formelab account) or the admin panel's view of their connections. | The Leads connection isn't listed with Formelab's own connections. |
 | `CN-06` | As Rep B, repeat CN-01 to CN-03 in ChatGPT. | The same, with "Connect ChatGPT to Leads?". |
 | `CN-07` | Start connecting again as Rep A, and press **Deny**. | Claude says the connection was refused or cancelled. Nothing new in Activity. |
-| `CN-08` | As Stranger, add Leads' address in Claude and sign in as Stranger. | Stranger is refused before the consent page ("hasn't been added to Leads" or "You don't have access"). |
+| `CN-08` | As Stranger, add Leads' address in Claude and sign in as Stranger. | Stranger is refused before the consent page ("hasn't been added to Leads" or "You don't have access"). **Use a different email** goes back to signing in for the same connection (the address bar still has `return=/app-authorize/…`), and signing in as Rep A then reaches "Connect Claude to Leads?". |
 | `CN-09` | Add Plain's address plus `/mcp` in Claude. | Claude can't connect: the address answers "not found". |
 | `CN-10` | Add the other owner's app's address plus `/mcp`. | Claude can't connect: "not found", since the feature is off for that owner. |
+| `CN-11` | Signed in to Formelab as Owner in the browser, start connecting Leads from Claude. On the consent page (it opens as Owner), press **Use a different email** under the choices. | The page says "Not <Owner's email>?". Formelab logs out and shows "Sign in to Leads"; signing in as Rep A reaches "Connect Claude to Leads?" for Rep A, and Allow connects Claude. |
+| `CN-12` | In a terminal or the browser, open Leads' `/.well-known/oauth-authorization-server`. Then start a connection and press **Deny**, and look at the address Formelab sends back to Claude (or a test client). | The metadata's `issuer` is Leads' own address (`https://<leads host>`, no trailing slash), and the `iss` in the address sent back is exactly the same. |
 
 ## 4. Tools follow the person's role
 
@@ -118,7 +120,7 @@ Write down each app's address (`https://….formelab.app`). The AI address is th
 | `AX-02` | On the consent page, use only the keyboard: Tab to the choices, pick **Only look** with the arrow keys, Tab to **Allow** and press Enter. | Focus is visible on each control, and the choice is kept. |
 | `AX-03` | With VoiceOver or NVDA, read the consent page. | The heading "Connect Claude to Leads?", the choices with their explanations, and the buttons are read. The choice group is read with its label "What it can do". |
 | `TH-01` | Look at the consent page in light mode. | Readable text, purple Allow button, plain Deny button. |
-| `TH-02` | Switch the system to dark mode and reload the consent page. | Dark background, readable text, nothing white or invisible. |
+| `TH-02` | Switch the system to dark mode and reload the consent page. | It stays light, like "Sign in to Leads" (Formelab's sign-in pages are light only), with the same readable text. |
 
 ## 9. Errors and regressions
 

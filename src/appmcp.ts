@@ -45,8 +45,11 @@ function appOptions(origin: string, authorizeUrl: string): OAuthProviderOptions<
     apiHandler: appMcpHandler as never,
     defaultHandler: notServed as never,
     authorizeEndpoint: authorizeUrl,
-    tokenEndpoint: TOKEN_PATH,
-    clientRegistrationEndpoint: REGISTER_PATH,
+    // Full URLs on the app's host: the library takes the issuer from the token endpoint's origin, and
+    // the consent page runs on Formelab's own host, so a bare path would make it send iss=<Formelab>
+    // there while the app's metadata says <app> (RFC 9207; Claude refuses the mismatch).
+    tokenEndpoint: `${origin}${TOKEN_PATH}`,
+    clientRegistrationEndpoint: `${origin}${REGISTER_PATH}`,
     clientIdMetadataDocumentEnabled: true,
     allowPrivateUseRedirectUris: true,
     scopesSupported: [MCP_SCOPE, "offline_access"],
@@ -55,6 +58,16 @@ function appOptions(origin: string, authorizeUrl: string): OAuthProviderOptions<
     resourceMetadata: { resource: `${origin}/mcp`, authorization_servers: [origin] },
     onError: ({ code, internal }) => {
       console.warn("app oauth error", code, internal?.category, internal?.reason);
+    },
+    // "Connected Claude to this app" once the AI tool actually has a token, not when Allow is
+    // pressed: a tool that never finishes connecting (or refuses the answer) leaves no line.
+    tokenExchangeCallback: async ({ grantType, props, env }) => {
+      if (grantType !== "authorization_code") return;
+      const p = props as McpProps;
+      if (!p?.siteId) return;
+      const site = await env.DB.prepare("SELECT namespace, mount_path FROM sites WHERE id = ?").bind(p.siteId).first<{ namespace: string; mount_path: string }>();
+      if (!site) return;
+      await audit(env, p.email, "oauth_connect", `${site.namespace}/${site.mount_path}`, { siteId: p.siteId, client: p.client, ...(p.access === "read" ? { access: "read" } : {}) });
     },
   };
 }
@@ -334,7 +347,6 @@ export const consentUrl = (env: Env, requestUrl: string, hostLabel: string) => `
 const appOAuthHelpers = (env: Env, origin: string, authorizeUrl: string) => getOAuthApi(appOptions(origin, authorizeUrl), env);
 
 const CONSENT_STYLE = `:root{--fl-canvas:#FBFAF7;--fl-surface:#FFFFFF;--fl-ink:#1C1B19;--fl-ink-soft:#6B6862;--fl-line:#E8E5DE;--fl-accent:#5B4CF5;--fl-accent-ink:#FFFFFF;--fl-warn-bg:rgba(255,201,60,.14);--fl-warn-ink:#8A5A00;--fl-warn-line:rgba(202,138,4,.35);color-scheme:light}
-@media (prefers-color-scheme:dark){:root{--fl-canvas:#161514;--fl-surface:#1F1E1C;--fl-ink:#F3F1EC;--fl-ink-soft:#A39F97;--fl-line:#2E2C29;--fl-accent:#8A7EFF;--fl-accent-ink:#161514;--fl-warn-bg:rgba(255,214,102,.08);--fl-warn-ink:#FFD666;--fl-warn-line:rgba(255,214,102,.35);color-scheme:dark}}
 *{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--fl-canvas);color:var(--fl-ink);font:16px/1.55 Inter,system-ui,-apple-system,"Segoe UI",sans-serif;padding:24px 16px}
 main{width:100%;max-width:520px;background:var(--fl-surface);border:1px solid var(--fl-line);border-radius:22px;padding:28px}
 h1{font-size:1.5rem;line-height:1.25;margin:0 0 6px;overflow-wrap:anywhere}p{margin:0 0 14px}.soft{color:var(--fl-ink-soft)}b{overflow-wrap:anywhere}
@@ -343,7 +355,7 @@ fieldset{border:0;margin:0 0 14px;padding:0}label{display:block;padding:12px 14p
 input[type=radio]{accent-color:var(--fl-accent);margin-right:6px}.row{display:flex;gap:10px;flex-wrap:wrap;margin-top:18px}
 button{font:inherit;font-weight:600;border-radius:12px;padding:11px 20px;cursor:pointer;border:1px solid var(--fl-line);background:transparent;color:var(--fl-ink)}
 button.primary{background:var(--fl-accent);border-color:var(--fl-accent);color:var(--fl-accent-ink)}button:focus-visible,label:focus-within,a:focus-visible{outline:3px solid var(--fl-accent);outline-offset:2px}
-a{color:var(--fl-accent)}.powered{margin:22px 0 0;text-align:center;font-size:.875rem;color:var(--fl-ink-soft)}`;
+a{color:var(--fl-accent)}button.link{border:0;padding:0;color:var(--fl-accent);font-weight:500}.powered{margin:22px 0 0;text-align:center;font-size:.875rem;color:var(--fl-ink-soft)}`;
 
 function consentPage(c: Context<AppEnv>, site: SiteRow, d: ConsentDescription, handle: string, nonce: string): string {
   const app = appSignInName(site);
@@ -369,6 +381,7 @@ ${local}
 <input type="hidden" name="handle" value="${e(handle)}">
 <div class="row"><button class="primary" name="decision" value="approve">Allow</button><button name="decision" value="deny">Deny</button></div>
 </form>
+<form method="post" action="/auth/logout"><input type="hidden" name="return" value="${e(new URL(c.req.url).pathname + new URL(c.req.url).search)}"><p class="soft">Not ${e(c.get("user").email)}? <button class="link">Use a different email</button></p></form>
 <p class="powered">Powered by <a href="/">Formelab</a> · <a href="/privacy">Privacy</a></p>
 </main></body></html>`;
 }
@@ -437,7 +450,6 @@ export async function appAuthorizePost(c: Context<AppEnv>): Promise<Response> {
       scope,
       props: { email: user.email, via: "oauth", client: clientName, siteId: site.id, ...(readOnly ? { access: "read" as const } : {}) } satisfies McpProps,
     });
-    await audit(c.env, user.email, "oauth_connect", `${site.namespace}/${site.mount_path}`, { siteId: site.id, client: clientName, ...(readOnly ? { access: "read" } : {}) });
     approved.headers.set("location", redirectTo);
     return new Response(null, { status: 302, headers: approved.headers });
   } catch (err) {
