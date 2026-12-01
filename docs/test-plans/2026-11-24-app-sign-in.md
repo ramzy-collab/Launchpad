@@ -90,7 +90,7 @@ Ramzy (or whoever hands this off) prepares these before Cowork starts.
 | ID | Steps | Expected |
 |---|---|---|
 | `LO-01` | As Friend, signed in to Acme CRM, open the developer console and run `await formelab.signOut()`. | The app opens again and asks to sign in, on Acme CRM's sign-in page. Opening Long name now asks to sign in too: the whole Formelab sign-in ended. |
-| `LO-02` | As Member, signed in, open an app that isn't shared with Member (ask Owner for one in `qa`). | "Access denied", with "You're signed in as <Member>." and a **Not you? Log out** button. |
+| `LO-02` | As Member, signed in, open an app that isn't shared with Member (ask Owner for one in `qa`). | "Access denied" in a white card like the sign-in page's, with "You're signed in as <Member>." and a **Not you? Log out** button. At 375 px the card fits with no sideways scroll. |
 | `LO-03` | Press **Not you? Log out**. | The app asks to sign in again (its sign-in page, or Formelab's), and signing in as Friend opens it if it's shared with Friend. |
 | `LO-04` | Open `/_platform/guide.md` as Owner. | The `formelab.me()` part mentions `formelab.signOut()`, says it logs out in this browser (other devices stay signed in), and suggests a **Log out** link for signed-in people. |
 

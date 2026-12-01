@@ -19,9 +19,18 @@ const BASE_HEADERS = {
   "referrer-policy": "strict-origin-when-cross-origin",
 };
 
+// The look of Formelab's sign-in card (home.css), inline: these pages are served on app hosts too,
+// where Formelab's stylesheets aren't. Light only, like the sign-in pages.
+const PLAIN_CSS =
+  "body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px 16px;box-sizing:border-box;background:#FAFAF8;background-image:radial-gradient(#E8E5DE 1px,transparent 1px);background-size:24px 24px;color:#111110;font:17px/1.55 system-ui,-apple-system,sans-serif}" +
+  "main{box-sizing:border-box;width:100%;max-width:520px;background:#fff;border:1px solid #ECEAE4;border-radius:20px;box-shadow:0 1px 2px rgba(17,17,16,.05),0 12px 32px -16px rgba(17,17,16,.22);padding:clamp(28px,6vw,48px)}" +
+  "h1{font-size:30px;line-height:1.15;letter-spacing:-.02em;margin:0 0 10px}p{color:#6E6D68;margin:0 0 14px}b{color:#111110}" +
+  "button{font:inherit;font-weight:600;color:#5B4CF5;background:none;border:1.5px solid #ECEAE4;border-radius:12px;padding:10px 16px;margin-top:6px;cursor:pointer}" +
+  "button:hover{border-color:#5B4CF5}button:focus-visible{outline:3px solid #5B4CF5;outline-offset:2px}";
+
 /** `extra` is HTML (already escaped) after the message. */
 export function plainPage(status: number, title: string, message: string, extra = ""): Response {
-  const body = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)}</title></head><body style="font-family:system-ui,sans-serif;max-width:40rem;margin:4rem auto;padding:0 1rem;color:#222"><h1>${escapeHtml(title)}</h1><p>${escapeHtml(message)}</p>${extra}</body></html>`;
+  const body = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)}</title><style>${PLAIN_CSS}</style></head><body><main><h1>${escapeHtml(title)}</h1><p>${escapeHtml(message)}</p>${extra}</main></body></html>`;
   return new Response(body, {
     status,
     headers: { ...BASE_HEADERS, "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },
@@ -69,7 +78,7 @@ function candidatesFor(rel: string, spa: boolean): string[] {
 /** The page for someone who signed in but may not open the app. */
 export function noAccessPage(site: SiteRow, user: User): Response {
   // Someone else's sign-in on a shared computer: a way out, to sign in as themselves.
-  const notYou = `<form method="post" action="/_platform/sign-out"><p>You're signed in as <b>${escapeHtml(user.email)}</b>. <button>Not you? Log out</button></p></form>`;
+  const notYou = `<form method="post" action="/_platform/sign-out"><p>You're signed in as <b>${escapeHtml(user.email)}</b>.</p><button>Not you? Log out</button></form>`;
   if (site.visibility === "all" && !user.active) {
     return plainPage(403, "Not yet", "This app is open to Formelab members, and your account is still on the waitlist. You'll be able to open it once you're let in, or if its owner shares it with you.", notYou);
   }

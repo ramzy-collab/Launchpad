@@ -4,6 +4,7 @@ Everything that has changed in Formelab, newest first. Shown in the admin panel 
 
 ## 2026-11-30
 
+- **Formelab's short pages look like its sign-in card.** "Access denied", "Not yet", "Not found" and the other one-message pages, on apps' own addresses too, are now a white card on Formelab's dotted background instead of plain text.
 - **People who only use apps can log out.** `formelab.signOut()` logs the person out of Formelab in this browser (every app included; other devices stay signed in) and opens the app again; the guide suggests a small Log out link in apps used on shared computers. An app's "Access denied" page says who is signed in, with **Not you? Log out**.
 - **Questions in the page, not browser pop-ups.** Deleting a user or a space, emailing owners about a deletion request, admin access, disconnecting and deleting keys and connectors now ask in a dialog on the page. It works with the keyboard, returns focus to the button that asked, and deleting asks you to type the name or email first.
 - **Deleted people are anonymous in Formelab's own records.** When an account is deleted, by an admin or because no app lists them any more, the admin panel's Activity names them by a stand-in ("deleted-user-…") instead of their email, the deletion line included. Automatic deletions now show there too: "Deleted an account that no app lists any more". Each app's own activity keeps the email for its owner, as before. The privacy page says so.
