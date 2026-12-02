@@ -1,7 +1,7 @@
 <!-- /founder:pricing-strategy · 2026-12-02 · input: freemium with limited usage, paid pro for individuals, paid for teams, paid for enterprise -->
 # Formelab pricing strategy
 
-Assumption: the product is Formelab as the repo describes it: a host where people and their AI tools publish small web apps, with sign-in, per-app storage, form responses and secrets.
+Assumption: the product is Formelab as the repo describes it: a host where people and their AI tools publish small web apps, with sign-in, per-app storage, form responses, secrets, MCP access (publishing from AI tools, and each app's own address for AI tools), connected apps (Gemini, Google Sheets, custom connectors) and custom domains.
 Assumption: Gemini calls run on each owner's own API key (the code stores a key per owner), so AI costs are not Formelab's.
 Assumption: your fixed monthly costs (salaries, tools) are unknown. They are a placeholder below.
 
@@ -24,32 +24,37 @@ Your idea is mostly right. Two changes: limit **apps and storage**, not "usage" 
 
 ### Free: $0
 - 3 live apps
+- Publish from Claude and other AI tools through the Formelab MCP connector
+- AI access (MCP) on 1 app, so people can use it from Claude
+- Connected apps: Gemini and Google Sheets only, Gemini on your own key, 1,000 calls a day
 - 500 form responses per app (code limit today is 5,000)
-- 1,000 storage keys per app (current code limit)
 - 10 members per app
-- Apps on `name.formelab.app`
-- Bring your own Gemini key, 1,000 calls a day
+- Apps on `name.formelab.app` only
 
-**Upgrade trigger:** the 4th app. Builders who use AI make apps fast, so this limit is hit in week one or two by anyone getting value.
+Publishing through MCP stays free on every plan, because it is how apps get made. Charging for it would stop the free plan from working.
+
+**Upgrade trigger:** the 4th app, or a second app people want to reach from Claude.
 
 ### Pro: $12/mo or $120/yr (17% off), for individuals
 - 50 live apps
+- AI access (MCP) on every app
+- 10 custom connectors for your own APIs (code allows 50 per person, 20 per app)
+- 1 custom domain
 - 5,000 form responses per app
 - 200 members per app
 - Gemini up to 100,000 calls a day (the code maximum)
-- Remove the "Made with Formelab" badge [needs building]
-- Custom domain, 1 per account [needs building]
 - Email support, 2 business-day reply
 
-**Upgrade trigger:** a second person needs to edit the same apps, because Pro is one editor.
+**Upgrade trigger:** a second person needs to edit the same apps, because Pro is one editor, or a second custom domain.
 
 ### Team: $20 per editor/mo or $200/yr per editor (17% off), minimum 2 editors
-- Unlimited apps
+- Unlimited apps, AI access (MCP) on all of them
 - Shared team space with roles (owner, editor)
 - Unlimited viewers, free, up to 2,000 members per app (current code limit)
-- 25,000 form responses per app
+- 50 custom connectors per editor
 - 5 custom domains
-- Audit log of who published what, 90 days [needs building]
+- 25,000 form responses per app
+- Activity log per app, kept 1 year
 - Email support, 1 business-day reply
 
 **Upgrade trigger:** IT asks for SSO, an invoice, or a security review.
@@ -57,7 +62,8 @@ Your idea is mostly right. Two changes: limit **apps and storage**, not "usage" 
 ### Enterprise: from $1,500/mo billed yearly, sales-led
 - Everything in Team
 - SSO and directory sync (SAML through WorkOS)
-- Audit log export and 1-year retention
+- Unlimited custom domains
+- Activity log export
 - Contract, invoices, security questionnaire
 - Named contact, 4-hour reply
 
@@ -93,6 +99,8 @@ Cost per user per month:
 | Support (Estimate: 5 / 15 / 20 min a month at $60/hr) | $0 | $1.00 | $1.50 |
 | **Total** | **$0.02** | **$1.97** | **$3.01** |
 | **Gross margin** | | **84%** | **85%** |
+
+Custom domains: Cloudflare includes 100 custom hostnames, then $0.10 each a month ([Cloudflare for SaaS plans](https://developers.cloudflare.com/cloudflare-for-platforms/cloudflare-for-saas/plans/)), so even 5 per Team editor adds $0.50 at most. They belong in paid plans because they signal a serious project, not because they cost much.
 
 Enterprise: SSO $125 + support Estimate $300 = $425 against $1,500, so 72% margin. Below $500/mo the SSO cost eats the deal, which is why there is a floor.
 
