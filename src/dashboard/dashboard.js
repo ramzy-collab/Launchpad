@@ -642,13 +642,13 @@
     if (!box) return;
     var sure = box.checked
       ? ask({ title: "Give Formelab full access to the project?", text: "Anyone who got this connector's signing key could read and change everything in the Supabase project, the same as with its service key.", yes: "Turn it on" })
-      : Promise.resolve(true);
+      : ask({ title: "Stop sending each person's identity?", text: "Calls stop saying who's asking. Turning it on again makes a new signing key, and you'll then have to remove the issuer URL in Supabase and add it again.", yes: "Turn it off", danger: true });
     sure.then(function (ok) {
-      if (!ok) { box.checked = false; return; }
+      if (!ok) { box.checked = !box.checked; return; }
       save();
     });
     function save() { api("PATCH", "/connectors/" + encodeURIComponent(box.dataset.name), { identity: box.checked }).then(function () {
-      flashNext(box.checked ? "On. Now add the issuer URL in Supabase." : "Off. Calls no longer say who's asking.");
+      flashNext(box.checked ? "On. Now add the issuer URL in Supabase. If it's there from before, remove it and add it again." : "Off. Calls no longer say who's asking.");
       location.reload();
     }, function (e) { box.checked = !box.checked; toast(e.message, true); }); }
   });
@@ -657,11 +657,11 @@
   document.addEventListener("click", function (ev) {
     var btn = ev.target.closest("[data-identity-rotate]");
     if (!btn) return;
-    ask({ title: "Replace the signing key?", text: "Calls through this connector can fail for up to 30 minutes, until Supabase reads the new key.", yes: "Replace key" }).then(function (ok) {
+    ask({ title: "Replace the signing key?", text: "Supabase keeps the old key until you remove the issuer URL under Third-Party Auth and add it again, so calls through this connector fail until you do.", yes: "Replace key" }).then(function (ok) {
       if (!ok) return;
       btn.disabled = true;
       api("POST", "/connectors/" + encodeURIComponent(btn.dataset.name) + "/identity-key").then(function () {
-        flashNext("Signing key replaced. Supabase picks up the new one within about 30 minutes.");
+        flashNext("Signing key replaced. Now in Supabase, Third-Party Auth: remove the issuer URL and add it again. Calls fail until you do.");
         location.reload();
       }, function (e) { btn.disabled = false; toast(e.message, true); });
     });

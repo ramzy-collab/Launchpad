@@ -185,6 +185,9 @@ describe("each person's identity sent to Supabase", () => {
     const page = await (await call("/app/connected/db", { as: owner })).text();
     expect(page).toContain("This gives Formelab full access to the project.");
     expect(page).toContain("Replace signing key");
+    // Supabase doesn't fetch a new key by itself: the page says to re-add the issuer.
+    expect(page).toContain("remove the issuer URL in Supabase and add it again");
+    expect(page).not.toContain("30 minutes");
     expect(page).toContain("You replaced the signing key for each person&#39;s identity");
   });
 });
