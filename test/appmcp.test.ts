@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
-import { appAt, call, OWNER, PAGE, publishZip, uniq } from "./helpers";
+import { appAt, awayFromMinuteEdge, call, OWNER, PAGE, publishZip, TIMED, uniq } from "./helpers";
 
 // Each app's own address for AI tools, <app-host>/mcp (spec step 5).
 const REP = "rep@example.com";
@@ -138,7 +138,11 @@ describe("an app's own address for AI tools", () => {
 
     const list = await tools(origin, token);
     expect(list.map((t) => t.name).sort()).toEqual(["delete_lead", "get_lead", "list_lead", "save_lead"]);
-    expect(list.find((t) => t.name === "list_lead")!.title).toBe("List my lead records");
+    expect(list.find((t) => t.name === "list_lead")!.title).toBe("List lead records");
+    // AI tools keep this list after a role change, so it says what the role allowed and that it follows the role.
+    const desc = (list.find((t) => t.name === "list_lead") as { description?: string }).description!;
+    expect(desc).toContain(`When you connected, your role let you reach only lead records whose "assignedTo" is your email (${REP}).`);
+    expect(desc).toContain("if it changes, so does what you can reach");
     const leads = await tool(origin, token, "list_lead");
     expect((leads.data.records as { id: string }[]).map((r) => r.id)).toEqual(["1"]);
     expect((await tool(origin, token, "get_lead", { id: "2" })).data).toMatchObject({ error: { code: "not_found" } });
@@ -164,7 +168,7 @@ describe("an app's own address for AI tools", () => {
     const rep = await connect(origin, REP);
     expect(((await tool(origin, rep.token, "list_lead")).data.records as unknown[]).length).toBe(1);
     await call(`${origin}/_api/roles/${encodeURIComponent(REP)}`, { as: OWNER, mount: "/", method: "DELETE" });
-    expect((await tools(origin, rep.token)).find((t) => t.name === "list_lead")!.title).toBe("List my lead records");
+    expect(((await tools(origin, rep.token)).find((t) => t.name === "list_lead") as { description?: string }).description).toContain("your role let you reach only lead records");
   });
 
   it("keeps tokens to their own address", async () => {
@@ -187,6 +191,16 @@ describe("an app's own address for AI tools", () => {
     const { origin } = await app();
     const { token } = await connect(origin, REP, { access: "read" });
     expect((await tools(origin, token)).map((t) => t.name).sort()).toEqual(["get_lead", "list_lead"]);
+  });
+
+  it("holds each person to exactly 60 calls a minute, even when they all arrive at once", TIMED, async () => {
+    const { origin } = await app();
+    const { token } = await connect(origin, REP, { access: "read" });
+    await awayFromMinuteEdge();
+    const answers = await Promise.all(Array.from({ length: 70 }, () => rpc(origin, token, "tools/call", { name: "list_lead", arguments: {} })));
+    const codes = await Promise.all(answers.map(async (r) => (r.status === 429 ? 429 : (await r.json<{ error?: unknown }>()).error ? "error" : 200)));
+    expect(codes.filter((c) => c === 200)).toHaveLength(60);
+    expect(codes.filter((c) => c === 429)).toHaveLength(10);
   });
 
   it("gives apps open to everyone general data tools", async () => {

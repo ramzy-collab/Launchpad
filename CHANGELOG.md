@@ -11,7 +11,10 @@ Everything that has changed in Formelab, newest first. Shown in the admin panel 
   - Someone an app turns away while connecting an AI tool can choose **Use a different email** and carry on with the same connection.
   - The consent page is light only, like the app's sign-in page.
   - The admin panel's AI numbers (Metrics) no longer count connections to apps' own addresses.
-- **Test plan:** [Each app's address for AI tools](/test-plans/2026-11-25-app-ai-address), now 44 browser test cases to hand to Claude Cowork.
+  - **Use a different email** on the consent page logs out and goes back to signing in for the same connection (it was refused).
+  - An app's address for AI tools holds each person to exactly 60 calls a minute; before, a few extra could get through and some were refused early.
+  - Tool names and descriptions no longer say "my" records: AI tools keep the list from when they connected, while what a person can reach follows their role at each call.
+- **Test plan:** [Each app's address for AI tools](/test-plans/2026-11-25-app-ai-address), now 45 browser test cases to hand to Claude Cowork.
 
 ## 2026-11-30
 

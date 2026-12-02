@@ -380,6 +380,14 @@ describe("accounts and the waitlist, continued", () => {
     const back = "/app-authorize/crm-abc?client_id=x&state=s1";
     const sw = await w("/auth/logout", { method: "POST", headers: { cookie: again, origin: "https://example.com", "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ return: back }).toString() });
     expect(refreshTarget(await sw.text())).toBe(`https://example.com/login?return=${encodeURIComponent(back)}`);
+    // The consent page has Referrer-Policy: no-referrer, so its form arrives with Origin: null;
+    // Sec-Fetch-Site says it's from this site. Without that, a null origin is still refused.
+    const { cookie: fourth } = await signIn(`out5-${uniq()}@example.com`);
+    const form = { "content-type": "application/x-www-form-urlencoded", origin: "null" };
+    const body = new URLSearchParams({ return: back }).toString();
+    expect((await w("/auth/logout", { method: "POST", headers: { cookie: fourth, ...form }, body })).status).toBe(403);
+    const fromConsent = await w("/auth/logout", { method: "POST", headers: { cookie: fourth, ...form, "sec-fetch-site": "same-origin" }, body });
+    expect(refreshTarget(await fromConsent.text())).toBe(`https://example.com/login?return=${encodeURIComponent(back)}`);
     // Only Formelab's own paths.
     const { cookie: third } = await signIn(`out4-${uniq()}@example.com`);
     const evil = await w("/auth/logout", { method: "POST", headers: { cookie: third, origin: "https://example.com", "content-type": "application/x-www-form-urlencoded" }, body: "return=%2F%2Fevil.test%2F" });

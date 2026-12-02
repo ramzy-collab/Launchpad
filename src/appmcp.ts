@@ -106,7 +106,9 @@ const appMcpHandler = {
     const access = await appAccess(env, site, ns, user);
     if (!access.allowed) return fail(403, "no_access", "You can't open this app any more.", "Ask the app's owner to add you again.");
     try {
-      if (req.method === "POST") await rateLimit(env, `appmcp:${site.id}:${user.email}`, PROXY_RATE_PER_MINUTE, `You made more than ${PROXY_RATE_PER_MINUTE} calls to this app in a minute.`, undefined, "Wait a minute and try again.");
+      // Counted exactly in D1 (one atomic increment per call): the rate limiter binding is approximate
+      // and per Cloudflare location, so it let a few extra calls through and refused some early.
+      if (req.method === "POST") await rateLimit(env, `appmcp:${site.id}:${user.email}`, PROXY_RATE_PER_MINUTE, `You made more than ${PROXY_RATE_PER_MINUTE} calls to this app in a minute.`, null, "Wait a minute and try again.");
     } catch (err) {
       if (err instanceof ApiError) return Response.json(errorBody(err), { status: err.status });
       throw err;
@@ -173,15 +175,20 @@ const logged = (a: AppCall, action: "kv_set" | "kv_delete", key: string) =>
 
 const valueSchema = z.record(z.string(), z.any());
 
-/** The tools for one record type, as the caller's role allows. "own" is said in titles and descriptions. */
+/**
+ * The tools for one record type, as the caller's role allows. AI tools keep the list they got when
+ * they connected, but a role can change afterwards (each call is checked anew), so titles don't say
+ * "my", and descriptions say what the role allows *now*.
+ */
 function recordTools(server: McpServer, a: AppCall, type: string, rule: RecordRule) {
   const read = levelFor(a.rules, a.who, rule.prefix, "read").level;
   const write = levelFor(a.rules, a.who, rule.prefix, "write").level;
   const scope = { siteId: a.site.id };
   const fields = rule.fields?.length ? ` Fields: ${rule.fields.join(", ")}.` : "";
   const ownNote = (level: string) =>
-    level === "own" && rule.owner_field ? ` Only ${type} records whose "${rule.owner_field}" is your email (${a.user.email}).` : "";
-  const mine = (level: string) => (level === "own" ? "my " : "");
+    level === "own" && rule.owner_field
+      ? ` When you connected, your role let you reach only ${type} records whose "${rule.owner_field}" is your email (${a.user.email}). Every call follows your role at that moment, so if it changes, so does what you can reach.`
+      : "";
   const idArg = z.string().optional().describe(`The record's id: its key after "${rule.prefix}". Leave it out for the record saved as "${rule.prefix}" itself.`);
   const keyOf = (id?: string) => rule.prefix + (id ?? "");
   const shape = rule.fields?.length
@@ -192,7 +199,7 @@ function recordTools(server: McpServer, a: AppCall, type: string, rule: RecordRu
     server.registerTool(
       `list_${type}`,
       {
-        title: `List ${mine(read)}${type} records`,
+        title: `List ${type} records`,
         description: `List the ${type} records in ${appSignInName(a.site)} you can see, sorted by id. Long lists come in pages: pass the result's next as after.${ownNote(read)}${fields}`,
         inputSchema: { after: z.string().optional().describe("Continue after this id (the previous call's next)") },
         annotations: { readOnlyHint: true },
