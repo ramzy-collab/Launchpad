@@ -141,8 +141,10 @@ describe("an app's own address for AI tools", () => {
     expect(list.find((t) => t.name === "list_lead")!.title).toBe("List lead records");
     // AI tools keep this list after a role change, so it says what the role allowed and that it follows the role.
     const desc = (list.find((t) => t.name === "list_lead") as { description?: string }).description!;
-    expect(desc).toContain(`When you connected, your role let you reach only lead records whose "assignedTo" is your email (${REP}).`);
-    expect(desc).toContain("if it changes, so does what you can reach");
+    expect(desc).toMatch(/^List the lead records .* Every call follows your role in the app at that moment\. When you connected, your role \(rep\) let you see lead records whose "assignedTo" is your email/);
+    expect(desc).not.toContain("only lead records");
+    const save = (list.find((t) => t.name === "save_lead") as { description?: string }).description!;
+    expect(save).toContain("Every call follows your role in the app at that moment. When you connected, your role (rep) let you save lead records");
     const leads = await tool(origin, token, "list_lead");
     expect((leads.data.records as { id: string }[]).map((r) => r.id)).toEqual(["1"]);
     expect((await tool(origin, token, "get_lead", { id: "2" })).data).toMatchObject({ error: { code: "not_found" } });
@@ -168,7 +170,7 @@ describe("an app's own address for AI tools", () => {
     const rep = await connect(origin, REP);
     expect(((await tool(origin, rep.token, "list_lead")).data.records as unknown[]).length).toBe(1);
     await call(`${origin}/_api/roles/${encodeURIComponent(REP)}`, { as: OWNER, mount: "/", method: "DELETE" });
-    expect(((await tools(origin, rep.token)).find((t) => t.name === "list_lead") as { description?: string }).description).toContain("your role let you reach only lead records");
+    expect(((await tools(origin, rep.token)).find((t) => t.name === "list_lead") as { description?: string }).description).toContain("let you see lead records whose");
   });
 
   it("keeps tokens to their own address", async () => {

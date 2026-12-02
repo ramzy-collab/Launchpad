@@ -14,6 +14,7 @@ Everything that has changed in Formelab, newest first. Shown in the admin panel 
   - **Use a different email** on the consent page logs out and goes back to signing in for the same connection (it was refused).
   - An app's address for AI tools holds each person to exactly 60 calls a minute; before, a few extra could get through and some were refused early.
   - Tool names and descriptions no longer say "my" records: AI tools keep the list from when they connected, while what a person can reach follows their role at each call.
+  - Tool descriptions start with "Every call follows your role in the app at that moment", then say what the role allowed when connecting, saving included, so AI tools don't doubt correct results after a role change.
 - **Test plan:** [Each app's address for AI tools](/test-plans/2026-11-25-app-ai-address), now 45 browser test cases to hand to Claude Cowork.
 
 ## 2026-11-30

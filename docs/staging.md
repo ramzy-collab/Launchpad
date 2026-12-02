@@ -50,7 +50,7 @@ Everything below is done. It's here so it can be checked or rebuilt.
 | `other@formelab-staging.com` | Other owner. Keep `app_mcp` and `supabase_identity` off for it |
 | `admin@formelab-staging.com` | Admin (app members and roles) |
 | `editor@formelab-staging.com` | Editor |
-| `rep-a@formelab-staging.com` | Rep A |
+| `rep-a2@formelab-staging.com` | Rep A. Use this one: WorkOS stopped delivering codes to `rep-a@` after a bounce on Nov 27, before the catch-all existed |
 | `rep-b@formelab-staging.com` | Rep B |
 | `boss@formelab-staging.com` | Boss (app members and roles) |
 | `rep@formelab-staging.com` | Rep (app members and roles) |
