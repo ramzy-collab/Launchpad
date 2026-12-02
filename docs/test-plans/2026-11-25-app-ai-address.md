@@ -85,8 +85,8 @@ Write down each app's address (`https://….formelab.app`). The AI address is th
 | `TL-07` | As Rep B in ChatGPT: "List my leads." | Bo only. |
 | `TL-08` | As Boss in Claude (connect first, as in CN-01 to CN-03): "List all leads." | Ada, Bo and Cy. The tool's title reads "List lead records", without "my". |
 | `TL-09` | As Boss: "Reassign Cy to <Rep B's email>." Then as Rep B: "List my leads." | Boss's change works. Rep B now sees Bo and Cy. |
-| `TL-10` | As Rep A, in Claude's connector settings, look at the description of `list_lead`. Then, as Owner, make Rep A a manager inside Leads, and ask Claude (as Rep A, same connection) to list leads. | The title is "List lead records" (no "my"), and the description says what Rep A's role allowed when connecting and that every call follows the role at that moment. After the change, Rep A sees every lead without reconnecting. |
-| `TL-10` | Ask Claude, as Rep A, what tools the Leads connector has, with their descriptions. | Descriptions name the fields (name, assignedTo) and say Rep A only sees records whose "assignedTo" is their email. |
+| `TL-10` | As Rep A, in Claude's connector settings, look at the description of `list_lead`. Then, as Owner, make Rep A a manager inside Leads, and ask Claude (as Rep A, same connection) to list leads. | The title is "List lead records" (no "my"), and the description first says every call follows the role at that moment, then what Rep A's role allowed when connecting. After the change, Rep A sees every lead without reconnecting, and Claude doesn't call the results wrong. |
+| `TL-11` | Ask Claude, as Rep A, what tools the Leads connector has, with their descriptions. | Descriptions name the fields (name, assignedTo). Each starts its role part with "Every call follows your role in the app at that moment", then says Rep A's role (rep) let them see, save and delete records whose "assignedTo" is their email. |
 
 ## 5. Changes to people take effect straight away
 

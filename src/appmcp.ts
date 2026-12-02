@@ -185,9 +185,12 @@ function recordTools(server: McpServer, a: AppCall, type: string, rule: RecordRu
   const write = levelFor(a.rules, a.who, rule.prefix, "write").level;
   const scope = { siteId: a.site.id };
   const fields = rule.fields?.length ? ` Fields: ${rule.fields.join(", ")}.` : "";
-  const ownNote = (level: string) =>
+  // The role-follows-each-call sentence comes first, so an AI tool doesn't doubt correct results
+  // after the person's role changes (it keeps this text from when it connected).
+  const role = a.who.role ? ` (${a.who.role})` : "";
+  const ownNote = (level: string, verb: string) =>
     level === "own" && rule.owner_field
-      ? ` When you connected, your role let you reach only ${type} records whose "${rule.owner_field}" is your email (${a.user.email}). Every call follows your role at that moment, so if it changes, so does what you can reach.`
+      ? ` Every call follows your role in the app at that moment. When you connected, your role${role} let you ${verb} ${type} records whose "${rule.owner_field}" is your email (${a.user.email}).`
       : "";
   const idArg = z.string().optional().describe(`The record's id: its key after "${rule.prefix}". Leave it out for the record saved as "${rule.prefix}" itself.`);
   const keyOf = (id?: string) => rule.prefix + (id ?? "");
@@ -200,7 +203,7 @@ function recordTools(server: McpServer, a: AppCall, type: string, rule: RecordRu
       `list_${type}`,
       {
         title: `List ${type} records`,
-        description: `List the ${type} records in ${appSignInName(a.site)} you can see, sorted by id. Long lists come in pages: pass the result's next as after.${ownNote(read)}${fields}`,
+        description: `List the ${type} records in ${appSignInName(a.site)} you can see, sorted by id. Long lists come in pages: pass the result's next as after.${ownNote(read, "see")}${fields}`,
         inputSchema: { after: z.string().optional().describe("Continue after this id (the previous call's next)") },
         annotations: { readOnlyHint: true },
       },
@@ -214,7 +217,7 @@ function recordTools(server: McpServer, a: AppCall, type: string, rule: RecordRu
       `get_${type}`,
       {
         title: `Get a ${type} record`,
-        description: `Read one ${type} record.${ownNote(read)}${fields}`,
+        description: `Read one ${type} record.${ownNote(read, "see")}${fields}`,
         inputSchema: { id: idArg },
         annotations: { readOnlyHint: true },
       },
@@ -235,7 +238,7 @@ function recordTools(server: McpServer, a: AppCall, type: string, rule: RecordRu
         title: `Save a ${type} record`,
         description:
           `Save one ${type} record, replacing what's there. The app and everyone using it see the change right away, so read it first and keep the shape the app expects. ` +
-          `Only save when the user asked.${write === "own" && rule.owner_field ? ` "${rule.owner_field}" must be your email (${a.user.email}), and you can only replace records that already have it.` : ""}${fields}`,
+          `Only save when the user asked.${ownNote(write, "save")}${write === "own" && rule.owner_field ? ` At that level, a record must keep your email in "${rule.owner_field}", and only records that already have it can be replaced.` : ""}${fields}`,
         inputSchema: { id: idArg, value: shape.describe("The whole record, as a JSON object (at most 64 KB).") },
         annotations: { idempotentHint: true },
       },
@@ -251,7 +254,7 @@ function recordTools(server: McpServer, a: AppCall, type: string, rule: RecordRu
       `delete_${type}`,
       {
         title: `Delete a ${type} record`,
-        description: `Delete one ${type} record. It can't be undone, and the app and everyone using it lose it right away. Only call this when the user asked to delete this exact record.${ownNote(write)}`,
+        description: `Delete one ${type} record. It can't be undone, and the app and everyone using it lose it right away. Only call this when the user asked to delete this exact record.${ownNote(write, "delete")}`,
         inputSchema: { id: idArg },
         annotations: { destructiveHint: true },
       },
