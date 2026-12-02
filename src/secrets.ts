@@ -330,7 +330,8 @@ export async function rateLimit(
   key: string,
   perMinute: number,
   message: string,
-  limiter: RateLimit | undefined = env.PROXY_LIMITER,
+  /** null: count exactly in D1 instead of with a rate limiter binding (approximate, per location). */
+  limiter: RateLimit | null | undefined = env.PROXY_LIMITER,
   hint = "Wait a minute, and cache results in KV or localStorage instead of refetching.",
 ) {
   let ok: boolean;

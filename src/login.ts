@@ -288,7 +288,10 @@ function sessionIdOf(accessToken: string | undefined): string | null {
  */
 export async function logout(c: Context<AppEnv>): Promise<Response> {
   const origin = c.req.header("origin");
-  if (origin && origin !== new URL(c.req.url).origin) return plainPage(403, "Not allowed", "Log out from Formelab itself.");
+  // A form on a page with Referrer-Policy: no-referrer (the AI consent page) sends Origin: null;
+  // the browser's own Sec-Fetch-Site still says it came from this site.
+  const sameSite = c.req.header("sec-fetch-site") === "same-origin";
+  if (origin && origin !== new URL(c.req.url).origin && !sameSite) return plainPage(403, "Not allowed", "Log out from Formelab itself.");
   const id = c.get("sessionId");
   const { workosSid } = id ? await destroySession(c.env, id) : { workosSid: null };
   if (workosSid && workosEnabled(c.env)) await revokeWorkosSession(c.env, workosSid);

@@ -85,6 +85,7 @@ Write down each app's address (`https://….formelab.app`). The AI address is th
 | `TL-07` | As Rep B in ChatGPT: "List my leads." | Bo only. |
 | `TL-08` | As Boss in Claude (connect first, as in CN-01 to CN-03): "List all leads." | Ada, Bo and Cy. The tool's title reads "List lead records", without "my". |
 | `TL-09` | As Boss: "Reassign Cy to <Rep B's email>." Then as Rep B: "List my leads." | Boss's change works. Rep B now sees Bo and Cy. |
+| `TL-10` | As Rep A, in Claude's connector settings, look at the description of `list_lead`. Then, as Owner, make Rep A a manager inside Leads, and ask Claude (as Rep A, same connection) to list leads. | The title is "List lead records" (no "my"), and the description says what Rep A's role allowed when connecting and that every call follows the role at that moment. After the change, Rep A sees every lead without reconnecting. |
 | `TL-10` | Ask Claude, as Rep A, what tools the Leads connector has, with their descriptions. | Descriptions name the fields (name, assignedTo) and say Rep A only sees records whose "assignedTo" is their email. |
 
 ## 5. Changes to people take effect straight away
@@ -128,7 +129,7 @@ Write down each app's address (`https://….formelab.app`). The AI address is th
 |---|---|---|
 | `ER-01` | As Owner (with `app_mcp`), upload a new version of Leads that includes a file named `mcp`. | Refused: ""mcp" is reserved for the app's address for AI tools." |
 | `ER-03` | Open `<leads address>/_platform/authorize` in the browser as Rep A. | Not found: the app's own address has no consent page, so nothing the app runs can reach one. |
-| `ER-02` | As Rep A, ask Claude to list leads 70 times in a minute (or have it loop). | After 60, "You made more than 60 calls to this app in a minute." A minute later it works again. |
+| `ER-02` | As Rep A, ask Claude to list leads 70 times in a minute (or have it loop). | Exactly 60 succeed within one clock minute, and every call after that in the same minute is refused with "You made more than 60 calls to this app in a minute." No call is refused before the 61st, also when the 70 are sent at once. The next minute it works again. |
 | `RG-01` | Run [Connector data tools](/test-plans/2026-11-22-connector-data-tools) cases KV-01, KV-05 and KV-08 with Formelab's own connector. | Same results as that plan. |
 | `RG-02` | As Owner, connect Formelab's own connector in Claude right after using Leads' address (CN-03). | Connects normally. |
 | `RG-03` | Open Leads in the browser as Rep A and use it. | Works as before. Opening `<leads address>/mcp` directly in the browser shows an error, not an app page. |
