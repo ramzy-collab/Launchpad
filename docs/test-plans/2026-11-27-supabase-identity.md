@@ -77,7 +77,7 @@ As Owner, under Connected apps, **+ Custom connector**: name `db`, the publishab
 | `RW-02` | As Rep B, press **Load leads**. | Only "Bo". |
 | `RW-03` | As Owner, press **Load leads**. | Both, since the policy lets managers see everything. |
 | `RW-04` | As Rep A, press **Load vault**. | Nothing (an empty list): no policy lets anyone read it. |
-| `RW-05` | As Owner, open Leads DB's Activity. | Lines for the calls through `db`, under each person. |
+| `RW-05` | As Owner, open Leads DB's page, Activity tab. Then open the full activity (**See all**). | On the tab, lines like "The app called <ref>.supabase.co with the connector db (HTTP 200), for <Rep A's email>" (and "for you" for your own calls). On the full page, the same calls with each person in the **Who** column. |
 | `RW-07` | As Owner, make a second app, "Side app", with the same `formelab.json`, let it use `db`, and make Rep A its Editor. In Supabase, add the "Only my apps" policy from the connector's page with only Leads DB's id. As Rep A, press **Load leads** in Side app. | Nothing: Side app isn't on the policy's list, even though Rep A manages it. Without that policy, Rep A would see Bo too. |
 | `RW-06` | In Supabase, change the policy to `using (false)`. As Owner, press **Load leads**. Put the policy back afterwards. | Nothing: Supabase's policies decide, not Formelab. |
 

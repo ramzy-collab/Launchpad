@@ -2,6 +2,7 @@ import type { Context } from "hono";
 import { appMcpRules } from "../appmcp";
 import { membersOf } from "../members";
 import { describeActivity, HIGH_VOLUME_ACTIONS, siteActivity, type AuditRow } from "../audit";
+import { GUEST } from "../usage";
 import { canPublishTo, listTokens } from "../auth";
 import type { AppEnv, User } from "../env";
 import { accessOfSite, getManageableSite, listNamespaces, listOwnSites, listSharedSites, type SiteView } from "../sites";
@@ -336,8 +337,12 @@ const ACCESS_DIALOGS = `<dialog id="dlg-rules" class="howto-dialog" aria-labelle
 export function activitySentence(row: AuditRow, me: string): string {
   const s = describeActivity(row);
   const rest = s.slice(0, 1).toLowerCase() + s.slice(1);
-  // Calls the app makes (Gemini, Sheets, keys) are the app's doing, whoever was using it.
-  if ((HIGH_VOLUME_ACTIONS as readonly string[]).includes(row.action)) return `The app ${rest}`;
+  // Calls the app makes (Gemini, Sheets, connectors) are the app's doing, made for whoever was using
+  // it (with "Each person's identity" on, made as them), so the owner sees for whom.
+  if ((HIGH_VOLUME_ACTIONS as readonly string[]).includes(row.action)) {
+    const forWhom = row.actor === me ? "you" : row.actor && row.actor !== GUEST ? row.actor : "a guest";
+    return `The app ${rest}, for ${forWhom}`;
+  }
   return `${row.actor === me ? "You" : row.actor} ${rest}`;
 }
 

@@ -2,6 +2,11 @@
 
 Everything that has changed in Formelab, newest first. Shown in the admin panel under Changelog.
 
+## 2026-12-02
+
+- **An app's Activity tab says whom each call was for.** Lines for calls the app makes to connected services, Gemini and Google Sheets now end with the person using the app, like "The app called … with the connector db (HTTP 200), for ada@example.com" ("for you" for your own, "for a guest" for public-link visitors). With "Each person's identity" on, those calls are made as that person. The full activity page already showed them under **Who**.
+- **Test plan:** [Supabase person by person](/test-plans/2026-11-27-supabase-identity), RW-05 updated.
+
 ## 2026-12-01
 
 - **Fixes from the "Each app's address for AI tools" test run.**
