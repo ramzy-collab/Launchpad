@@ -185,12 +185,13 @@ function identityBlock(k: { name: string; identity: boolean }, issuer: string, a
   const setup = k.identity
     ? `<p class="muted">In Supabase: Authentication, Sign In / Providers, <strong>Third-Party Auth</strong>, Add provider, <strong>Custom OIDC</strong>. Paste this as the Issuer URL:</p>
     <div class="linkbox"><code>${e(issuer)}</code><button type="button" class="small" data-copy-text="${e(issuer)}" data-copied="Issuer URL copied" aria-label="Copy the issuer URL">Copy</button></div>
+    <p class="muted"><strong>After a new signing key</strong> (turning this off and on again, or Replace signing key below), remove the issuer URL in Supabase and add it again. Supabase doesn't pick up a new key by itself, and calls fail until you do.</p>
     <p class="muted">Then write row-level security policies that read the person from the token: <code>auth.jwt() -&gt;&gt; 'email'</code>, <code>'formelab_role'</code> (their role in the app's rules), <code>'formelab_manages'</code> (true for the app's owner and editors) and <code>'formelab_app'</code> (which app is calling). <code>auth.uid()</code> doesn't work here.</p>
     <p class="muted"><strong>Check the app too.</strong> Any of your apps you let use ${e(k.name)} sends tokens to this project, and a role or manager status only counts in the app it came from: an editor of one app would otherwise get what managers of another get. The first policy below lets in only the apps that use it now.</p>
     ${apps.length ? `<p class="muted">The apps in it: ${apps.map((a) => `${e(a.name)} (<code>${e(a.id)}</code>)`).join(", ")}.</p>` : ""}
     <pre class="cx-code">${e(identitySql(apps))}</pre>
     <h3 class="subhead">If the signing key may have leaked</h3>
-    <p class="muted">Replace it: Formelab signs with a new key from now on and stops publishing the old one. Calls can fail for up to 30 minutes, until Supabase reads the new key.</p>
+    <p class="muted">Replace it: Formelab signs with a new key from now on and stops publishing the old one. Supabase doesn't pick up a new key by itself, so calls fail until you remove the issuer URL under Third-Party Auth and add it again.</p>
     <button type="button" class="secondary" data-identity-rotate data-name="${e(k.name)}">Replace signing key</button>`
     : "";
   return `<h2>Each person's identity</h2>

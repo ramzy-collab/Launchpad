@@ -303,7 +303,8 @@ export async function updateConnector(ctx: Ctx, name: string, input: ConnectorIn
  * "Replace signing key" (spec step 6b): a new key pair for the connector's identity tokens, used from
  * now on, and the only one its JWKS publishes. Supabase accepts any role from a trusted issuer, so a
  * leaked signing key is a full-access credential for the project: this is how to cut it off. Calls
- * can fail until Supabase reads the new key (up to about 30 minutes).
+ * fail until the owner removes the issuer in Supabase and adds it again: tested Dec 2, Supabase
+ * didn't pick up a new key by itself after an hour, despite its docs' "up to 30 minutes".
  */
 export async function replaceIdentityKey(ctx: Ctx, name: string): Promise<ConnectorView> {
   const row = await ownConnector(ctx, name);
