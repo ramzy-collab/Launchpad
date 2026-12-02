@@ -4,6 +4,7 @@ Everything that has changed in Formelab, newest first. Shown in the admin panel 
 
 ## 2026-12-02
 
+- **Messages that survive the reload.** In the admin panel, messages like "Saved 2 changes" on the Features page were shown for a moment and then lost when the page reloaded. They now show again after the reload.
 - **Supabase: re-add the issuer after a new signing key.** Testing showed Supabase doesn't pick up a new signing key by itself (still refused after an hour); removing the issuer URL under Third-Party Auth and adding it again fixes it at once. A Supabase connector's page now says so next to the issuer URL and under **Replace signing key**, the messages after replacing the key or turning identity back on tell you to do it, and turning identity off now asks first, since turning it on again makes a new key.
 - **Test plan:** [Supabase person by person](/test-plans/2026-11-27-supabase-identity), GR-03, GR-04, GR-08 and GR-09 updated.
 - **An app's Activity tab says whom each call was for.** Lines for calls the app makes to connected services, Gemini and Google Sheets now end with the person using the app, like "The app called … with the connector db (HTTP 200), for ada@example.com" ("for you" for your own, "for a guest" for public-link visitors). With "Each person's identity" on, those calls are made as that person. The full activity page already showed them under **Who**.

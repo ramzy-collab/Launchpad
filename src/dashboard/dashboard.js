@@ -108,7 +108,11 @@
     return el;
   }
 
-  function reloadSoon() { setTimeout(function () { location.reload(); }, 900); }
+  // The message just shown ("Saved 2 changes") is shown again after the reload, so it isn't lost.
+  function reloadSoon() {
+    if (flash && !flash.hidden && flash.className !== "error" && flash.textContent) flashNext(flash.textContent);
+    setTimeout(function () { location.reload(); }, 900);
+  }
 
   var handlers = {
     upload: function (form) {
