@@ -53,6 +53,11 @@ async function connect(origin: string, as: string, opts: { access?: "read" | "wr
   const authorize = opts.authorize ?? `https://example.com/app-authorize/${new URL(origin).hostname.split(".")[0]}`;
   const u = new URL(authorize);
   u.search = new URLSearchParams({ response_type: "code", client_id: clientId, redirect_uri: REDIRECT, code_challenge: challenge, code_challenge_method: "S256", scope: "mcp", state: "s1", resource: `${origin}/mcp` }).toString();
+  const countFor = () =>
+    env.DB.prepare("SELECT COUNT(*) AS n FROM audit a JOIN sites s ON s.id = a.site_id WHERE a.action = 'oauth_connect' AND a.actor = ? AND s.host_label = ?")
+      .bind(as, new URL(origin).hostname.split(".")[0])
+      .first<number>("n");
+  const preAllow = origin.includes(".example.app") ? await countFor() : 0;
   const page = await call(u.toString(), { as, headers: NAVIGATE });
   expect(page.status, `${page.headers.get("location")} ${await page.clone().text()}`).toBe(200);
   const html = await page.text();
@@ -64,13 +69,21 @@ async function connect(origin: string, as: string, opts: { access?: "read" | "wr
     body: new URLSearchParams({ handle, decision: "approve", ...(opts.access ? { access: opts.access } : {}) }).toString(),
   });
   expect(res.status, await res.clone().text()).toBe(302);
+  // RFC 9207: the iss the consent page sends back is exactly the issuer the address's metadata names
+  // (Claude refuses the connection otherwise), though the page itself is on Formelab's own host.
+  const meta = await (await call(`${origin}/.well-known/oauth-authorization-server`)).json<{ issuer: string }>();
+  expect(meta.issuer).toBe(origin);
+  expect(new URL(res.headers.get("location")!).searchParams.get("iss")).toBe(meta.issuer);
   const code = new URL(res.headers.get("location")!).searchParams.get("code")!;
+  // The app's activity says it's connected only once the tool has its token: Allow alone logs nothing.
+  if (origin.includes(".example.app")) expect(await countFor()).toBe(preAllow);
   const tok = await call(`${origin}${origin.includes(".example.app") ? "/_platform/oauth/token" : "/oauth/token"}`, {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({ grant_type: "authorization_code", code, redirect_uri: REDIRECT, client_id: clientId, code_verifier: verifier, resource: `${origin}/mcp` }).toString(),
   });
   expect(tok.status, await tok.clone().text()).toBe(200);
+  if (origin.includes(".example.app")) expect(await countFor()).toBe(Number(preAllow) + 1);
   return { token: (await tok.json<{ access_token: string }>()).access_token, html };
 }
 
@@ -119,6 +132,9 @@ describe("an app's own address for AI tools", () => {
     expect(html).toContain("<h1>Connect Claude to Acme CRM?</h1>");
     expect(html).toContain(`uses Acme CRM as <b>${REP}</b>`);
     expect(html).toContain("Powered by <a");
+    // Someone else's sign-in in this browser: a way to switch, keeping the request.
+    expect(html).toContain('<form method="post" action="/auth/logout"><input type="hidden" name="return" value="/app-authorize/');
+    expect(html).toContain(`Not ${REP}? <button class="link">Use a different email</button>`);
 
     const list = await tools(origin, token);
     expect(list.map((t) => t.name).sort()).toEqual(["delete_lead", "get_lead", "list_lead", "save_lead"]);

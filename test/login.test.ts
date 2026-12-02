@@ -374,6 +374,16 @@ describe("accounts and the waitlist, continued", () => {
     expect(res.headers.getSetCookie().join("\n")).toContain("Max-Age=0");
     expect((await w("/auth/app?return=" + encodeURIComponent(APP + "/"), { headers: { cookie } })).status).toBe(302);
     expect((await w("/auth/app?return=" + encodeURIComponent(APP + "/"), { headers: { cookie } })).headers.get("location")).toMatch(/^\/login/);
+
+    // "Use a different email" on an AI tool's consent page: log out, then sign in again for the same request.
+    const { cookie: again } = await signIn(`out3-${uniq()}@example.com`);
+    const back = "/app-authorize/crm-abc?client_id=x&state=s1";
+    const sw = await w("/auth/logout", { method: "POST", headers: { cookie: again, origin: "https://example.com", "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ return: back }).toString() });
+    expect(refreshTarget(await sw.text())).toBe(`https://example.com/login?return=${encodeURIComponent(back)}`);
+    // Only Formelab's own paths.
+    const { cookie: third } = await signIn(`out4-${uniq()}@example.com`);
+    const evil = await w("/auth/logout", { method: "POST", headers: { cookie: third, origin: "https://example.com", "content-type": "application/x-www-form-urlencoded" }, body: "return=%2F%2Fevil.test%2F" });
+    expect(refreshTarget(await evil.text())).toBe("https://example.com/login");
   });
 
   it("logging out on the web app ends the sign-in everywhere, WorkOS included", async () => {
@@ -1070,9 +1080,14 @@ describe("signing in to an app (spec step 4)", () => {
     const again = await w(`/login?return=${encodeURIComponent(returnTo)}`, { headers: { cookie: cookieFrom(res, "__Host-fl_noaccess")! } });
     expect(again.headers.getSetCookie().some((c) => c.startsWith("__Host-fl_noaccess=;") && /Max-Age=0/i.test(c))).toBe(true);
     expect((await w(`/login/code?return=${encodeURIComponent(returnTo)}`)).headers.get("location")).toBe(`/login?return=${encodeURIComponent(returnTo)}`);
+    // Turned away while connecting an AI tool to the app: "Use a different email" goes back to that request.
+    const label = new URL((await sharedApp(`s2-${uniq()}@example.com`)).app).hostname.split(".")[0];
+    const authorize = `/app-authorize/${label}?client_id=x&state=s1`;
+    const ai = await signInRaw(`stranger2-${uniq()}@example.com`, authorize, "https://example.com");
+    expect(new URL(ai.headers.get("location")!).searchParams.get("return")).toBe(authorize);
     expect(await statusOf(stranger)).toBe(null);
     expect(await onWaitlist(stranger)).toBe(false);
-    expect(workosDeleted).toEqual([`user_${stranger}`]);
+    expect(workosDeleted).toContain(`user_${stranger}`);
   });
 
   it("leaves Formelab accounts as they are", async () => {

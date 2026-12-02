@@ -223,7 +223,8 @@ async function load(env: Env) {
     q<SiteRowLite>("SELECT id, title, namespace, mount_path, host_label, owner_email, editors, visibility, allowed_emails, sheets, public_link, created_at FROM sites"),
     q<AuditGroup>(`SELECT actor, action, CAST(at / ${DAY} AS INTEGER) AS d, COUNT(*) AS n FROM audit GROUP BY actor, action, d`),
     q<{ site_id: string; action: string; n: number }>("SELECT site_id, action, COUNT(*) AS n FROM audit WHERE site_id IS NOT NULL GROUP BY site_id, action"),
-    q<{ actor: string; detail: string | null }>("SELECT actor, detail FROM audit WHERE action = 'oauth_connect'"),
+    // An app's own address for AI tools is the app's business, not Formelab's AI usage (spec step 5).
+    q<{ actor: string; detail: string | null }>("SELECT actor, detail FROM audit WHERE action = 'oauth_connect' AND site_id IS NULL"),
     q<{ email: string; client: string | null; tool: string; d: number; n: number; errors: number; first: number }>(
       `SELECT email, client, tool, CAST(at / ${DAY} AS INTEGER) AS d, COUNT(*) AS n, SUM(1 - ok) AS errors, MIN(at) AS first FROM mcp_calls WHERE site_id IS NULL GROUP BY email, client, tool, d`,
     ),
