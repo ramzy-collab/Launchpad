@@ -101,6 +101,8 @@ describe("custom connectors", () => {
     const log = await (await call(`/app/apps/${site.id}/activity`, { as: OWNER })).text();
     expect(log).toContain(`Called api.quo.test with the connector ${name} (HTTP 200)`);
     const tab = await (await call(`/app/apps/${site.id}`, { as: OWNER })).text();
+    // The app page's Activity tab says for whom the app made the call (here the owner, so "you").
+    expect(tab).toContain(`The app called api.quo.test with the connector ${name} (HTTP 200), for you`);
     expect(tab).toContain(`data-conn="${name}"`);
     expect(tab).toContain(`href="/connected/${name}"`);
     expect(tab).toContain(`data-conn-remove="${name}"`);
