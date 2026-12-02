@@ -1,0 +1,2 @@
+- 2026-12-02 · pricing-strategy · Pricing idea: freemium with limited usage, paid Pro for individuals, paid Team plan, paid Enterprise plan.
+- 2026-12-02 · pricing-strategy · Buyers: individuals (Pro), teams (Team), enterprises (Enterprise).
