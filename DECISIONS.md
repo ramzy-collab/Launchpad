@@ -957,5 +957,6 @@ Choices made while building v1, including where the build differs from the spec 
 - **iPhone:** web push needs iOS 16.4+ and the app opened from the Home Screen. `status()` reports
   `needsInstall` and `subscribe()` fails with `install_required` in Safari tabs. Every push shows a
   notification, since iOS revokes push for workers that receive one silently.
-- **Not verified here:** delivery through real push services to a closed app on a physical iPhone.
-  Tests use a simulated push service. See the test plan's "Closed-app delivery on iPhone".
+- **Verified on a physical iPhone (2026-12-03):** a notification sent from a computer arrived on
+  the lock screen with Push Lab closed, on staging and then on production. Automated tests still
+  use a simulated push service; the test plan's "Closed-app delivery on iPhone" repeats the check.

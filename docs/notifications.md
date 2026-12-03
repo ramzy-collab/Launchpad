@@ -249,6 +249,7 @@ script.
 ## Validating real background delivery
 
 Automated tests cover subscribing, encryption (the test decrypts each push with the browser's
-key), VAPID signing, permissions and clean-up against a simulated push service. **Background
-delivery to a closed app has to be confirmed on a physical iPhone**: see the test plan's section
+key), VAPID signing, permissions and clean-up against a simulated push service. Background delivery to
+a closed app was confirmed on a physical iPhone on 2026-12-03, on staging and production. Repeat
+that check after changes to the service worker or delivery: see the test plan's section
 "Closed-app delivery on iPhone" and the Push Lab instructions in `docs/examples/push-lab/`.

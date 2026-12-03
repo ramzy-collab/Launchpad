@@ -20,7 +20,7 @@ The settings are `[env.staging]` in `wrangler.toml`.
 ## Deploying
 
 ```bash
-npx wrangler d1 migrations apply launchpad-staging --remote --env staging
+npm run db:migrate:remote -- --env staging
 npx wrangler deploy --env staging
 ```
 
