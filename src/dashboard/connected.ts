@@ -5,6 +5,8 @@
 import { issuerOf } from "../supabaseid";
 import type { Context } from "hono";
 import { ctxOf } from "../api";
+import { gmailOverview, listOutbox, listRuns } from "../automations";
+import { gmailConfigured, gmailEligible, MAILBOXES_PER_PERSON } from "../gmail";
 import { appsUsing, connectorActivity, getConnector, listConnectors, planKeyMove, useCounts, type AppUse, type ConnectorView } from "../connectors";
 import type { AppEnv } from "../env";
 import { GEMINI_DAILY_DEFAULT, GEMINI_DAILY_MAX, GEMINI_MODEL_NAME, GEMINI_VIEWER_PER_DAY, geminiStatus } from "../gemini";
@@ -80,6 +82,9 @@ export async function connectedPage(c: Context<AppEnv>): Promise<Response> {
   else more.push(geminiTile(connect));
   if (sheets.connected) connected.push(sheetsTile(CONNECTED, usedBy(sheetsUse?.n ?? 0)));
   else more.push(sheetsTile(sheetsConfigured(c.env) ? connect : `<span class="chip">Not set up yet</span>`));
+  if (c.get("features")?.has("gmail")) {
+    more.push(tile({ href: "/connected/gmail", logo: GMAIL_LOGO, name: "Gmail", about: "Let apps handle new emails in the background.", chip: `<span class="chip link">Open</span>` }));
+  }
   for (const k of custom) {
     connected.push(
       tile({ href: `/connected/${encodeURIComponent(k.name)}`, logo: connectorLogo(k.label), name: k.label, about: k.description || `Sent only to ${k.hosts.join(", ")}.`, chip: CUSTOM, foot: usedBy(counts.get(k.name) ?? 0), side: k.hosts[0] }),
@@ -409,3 +414,142 @@ ${
   return shell(c, user, "connected", body, "Google Sheets", { pageHead: false });
 }
 
+
+// ---------------------------------------------------------------------------
+// Gmail (behind the gmail flag): mailboxes, what each app may do with them, emails and runs.
+// ---------------------------------------------------------------------------
+
+const GMAIL_LOGO = `<svg viewBox="0 0 24 24" width="28" height="28" aria-hidden="true"><path fill="#4285F4" d="M2 6.5 12 13l10-6.5V18a2 2 0 0 1-2 2h-2V9.8l-6 3.9-6-3.9V20H4a2 2 0 0 1-2-2z"/><path fill="#EA4335" d="M2 6.5V6a2 2 0 0 1 3.1-1.7L12 9l6.9-4.7A2 2 0 0 1 22 6v.5L12 13z"/></svg>`;
+const GMAIL_OUTCOME: Record<string, [boolean, string]> = {
+  connected: [true, "Gmail is connected. Choose which apps may use it below."],
+  reconnected: [true, "Gmail is reconnected."],
+  send_allowed: [true, "Sending is allowed for this mailbox. Apps still need your OK to send."],
+  not_allowed: [false, "Only accounts at an allowed company domain can connect Gmail here."],
+  wrong_account: [false, "That was a different Google account. Choose the mailbox you're allowing to send."],
+  too_many: [false, "You can connect up to 3 mailboxes. Disconnect one first."],
+  denied: [false, "Google didn't connect. Nothing changed."],
+  scope: [false, "Google didn't give the access needed. Try again and leave the boxes ticked."],
+  expired: [false, "That sign-in expired. Try again."],
+  failed: [false, "Google didn't answer. Try again in a minute."],
+};
+const EMAIL_STATUS: Record<string, string> = {
+  dry_run: "Dry run, not sent",
+  pending: "Waiting to send",
+  sending: "Sending",
+  sent: "Sent",
+  failed: "Failed",
+  uncertain: "Checking if it went out",
+  needs_review: "Check needed",
+  cancelled: "Not sent",
+};
+
+const apiBtn = (label: string, method: string, path: string, o: { body?: unknown; done: string; cls?: string; confirm?: [string, string, string]; pressed?: boolean; danger?: boolean }) =>
+  `<button type="button" class="${o.cls ?? "secondary"}" data-action="api-call" data-method="${method}" data-path="${e(path)}"${o.body !== undefined ? ` data-body="${e(JSON.stringify(o.body))}"` : ""} data-done="${e(o.done)}"${
+    o.confirm ? ` data-confirm-title="${e(o.confirm[0])}" data-confirm-text="${e(o.confirm[1])}" data-confirm-yes="${e(o.confirm[2])}"${o.danger ? ' data-danger="true"' : ""}` : ""
+  }${o.pressed !== undefined ? ` aria-pressed="${o.pressed}"` : ""}>${e(label)}</button>`;
+
+/** /connected/gmail */
+export async function gmailPage(c: Context<AppEnv>): Promise<Response> {
+  const user = c.get("user");
+  const ready = gmailConfigured(c.env);
+  const eligible = gmailEligible(c.env, user.email);
+  const [o, { emails }, { runs }] = await Promise.all([gmailOverview(c.env, user), listOutbox(c.env, user), listRuns(c.env, user)]);
+  const outcome = GMAIL_OUTCOME[c.req.query("gmail") ?? ""];
+  const appName = (id: string) => o.apps.find((a) => a.id === id)?.title ?? "An app";
+
+  const mailboxes = o.mailboxes
+    .map((m) => {
+      const state =
+        m.status === "needs_reconnect" ? `<span class="chip shared">Reconnect needed</span>` : `<span class="chip ok">Connected</span>`;
+      const grantRows = o.apps
+        .map((a) => {
+          const g = m.grants.find((x) => x.siteId === a.id) ?? { read: false, send: false, background: false, hash: null };
+          const path = `/gmail/mailboxes/${encodeURIComponent(m.id)}/apps/${encodeURIComponent(a.id)}`;
+          const use = g.read && g.background;
+          const changed = use && g.hash !== a.hash;
+          return `<li><span class="cx-app">${e((a.title[0] ?? "?").toUpperCase())}</span><span class="cx-app-txt"><strong>${e(a.title)}</strong><span>${
+            changed ? "Its automations changed since you allowed them. Nothing runs until you approve." : use ? (g.send ? "Reads new mail and may send replies" : "Reads new mail in the background") : "Not using this mailbox"
+          }</span></span>
+          ${changed ? apiBtn("Approve changes", "PUT", path, { cls: "cta", body: { approve: a.hash }, done: "Approved. New mail is handled again.", confirm: [`Approve ${a.title}'s new automations?`, "Check them in its formelab.json first: they decide what is saved and who replies go to.", "Approve"] }) : ""}
+          ${
+            use
+              ? apiBtn("Stop", "PUT", path, { body: { read: false, send: false, background: false }, done: "The app no longer uses this mailbox." })
+              : apiBtn("Use this mailbox", "PUT", path, { body: { read: true, background: true, approve: a.hash }, done: "The app now handles new mail.", confirm: [`Let ${a.title} read new mail?`, `It runs its automations on new emails in ${m.account}, also when nobody has it open. Emails already there are left alone.`, "Allow"] })
+          }
+          ${
+            use && m.canSend
+              ? g.send
+                ? apiBtn("Stop sending", "PUT", path, { body: { send: false }, done: "The app can't send from this mailbox now." })
+                : apiBtn("Allow replies", "PUT", path, { body: { send: true }, done: "The app may send replies. They stay dry runs until you turn one live.", confirm: [`Let ${a.title} send from ${m.account}?`, "Its replies go out from this mailbox. Each automation starts as a dry run: you see the email, nothing is sent.", "Allow replies"] })
+              : ""
+          }</li>`;
+        })
+        .join("");
+      return `<section class="cx-panel" aria-labelledby="mb-${e(m.id)}">
+  <div class="cx-panel-head"><h2 id="mb-${e(m.id)}">${e(m.account)}</h2>${state}</div>
+  <dl class="cx-facts"><dt>Last checked</dt><dd>${e(fmtTime(m.lastPollAt))}</dd><dt>Sending</dt><dd>${m.canSend ? "Allowed by Google" : "Not allowed"}</dd>${m.lastError ? `<dt>Problem</dt><dd>${e(m.lastError)}</dd>` : ""}</dl>
+  ${o.apps.length ? `<h3>Apps</h3><ul class="cx-apps">${grantRows}</ul>` : `<div class="conn-empty">None of your apps has automations yet. Ask your AI for an app that handles new emails.</div>`}
+  <p class="cx-actions">
+    ${m.status === "needs_reconnect" ? `<a class="cta" href="/connections/gmail/connect?reconnect=1">Reconnect</a>` : ""}
+    ${!m.canSend ? `<a class="ghost" href="/connections/gmail/connect?send=${e(encodeURIComponent(m.id))}">Allow sending</a>` : ""}
+    ${apiBtn("Disconnect", "DELETE", `/gmail/mailboxes/${encodeURIComponent(m.id)}`, { cls: "danger", done: "Mailbox disconnected.", danger: true, confirm: [`Disconnect ${m.account}?`, "Formelab's access is removed at Google, and emails waiting to go out are dropped. Records your apps saved stay.", "Disconnect"] })}
+  </p>
+</section>`;
+    })
+    .join("\n");
+
+  const automations = o.apps
+    .map((a) =>
+      a.automations
+        .map((x) => {
+          const path = `/gmail/apps/${encodeURIComponent(a.id)}/automations/${encodeURIComponent(x.name)}`;
+          return `<li><span class="cx-app-txt"><strong>${e(a.title)}: ${e(x.name)}</strong><span>${x.on === "gmail.reply" ? "On replies" : "On new emails"}${x.replies ? `, replies ${x.mode === "live" ? "for real" : "as a dry run"}` : ""}${x.paused ? ", paused" : ""}${x.failures ? `, ${x.failures} failed in a row` : ""}</span></span>
+          ${x.replies && o.liveSending ? apiBtn(x.mode === "live" ? "Back to dry run" : "Send for real", "PATCH", path, { body: { mode: x.mode === "live" ? "dry_run" : "live" }, done: "Saved.", ...(x.mode === "live" ? {} : { confirm: [`Send real emails from ${x.name}?`, "Its replies go out from your mailbox from now on.", "Send for real"] as [string, string, string] }) }) : ""}
+          ${apiBtn(x.paused ? "Resume" : "Pause", "PATCH", path, { body: { paused: !x.paused }, done: x.paused ? "Resumed." : "Paused." })}</li>`;
+        })
+        .join(""),
+    )
+    .join("");
+
+  const emailRows = emails
+    .map((m) => {
+      const r = m as { id: string; title: string | null; mount_path: string; automation: string; to_email: string; subject: string; body: string | null; status: string; error: string | null; created_at: number };
+      return `<li><details><summary><strong>${e(r.subject)}</strong> to ${e(r.to_email)} <span class="chip">${e(EMAIL_STATUS[r.status] ?? r.status)}</span> <span class="muted">${e(fmtTime(r.created_at))}</span></summary>
+        <p class="muted">${e(r.title || r.mount_path)}, ${e(r.automation)}${r.error ? `. ${e(r.error)}` : ""}</p>
+        ${r.body ? `<pre class="cx-code">${e(r.body)}</pre>` : ""}
+        ${
+          r.status === "needs_review"
+            ? `<p class="cx-actions">${apiBtn("Don't send", "POST", `/gmail/emails/${encodeURIComponent(r.id)}`, { body: { action: "cancel" }, done: "It won't be sent." })}${
+                o.liveSending ? apiBtn("Send anyway", "POST", `/gmail/emails/${encodeURIComponent(r.id)}`, { body: { action: "send" }, done: "It will be sent on the next check.", confirm: ["Send it anyway?", "Formelab couldn't tell if it went out. Check your Sent folder first: sending again may make a duplicate.", "Send anyway"] }) : ""
+              }</p>`
+            : ""
+        }</details></li>`;
+    })
+    .join("");
+
+  const runRows = runs
+    .slice(0, 20)
+    .map((x) => {
+      const r = x as { site_id: string; trigger: string; status: string; automation: string | null; error: string | null; created_at: number };
+      return `<li><span>${e(appName(r.site_id))}${r.automation ? `: ${e(r.automation)}` : ""} <span class="chip">${e(r.status)}</span>${r.error ? ` <span class="muted">${e(r.error)}</span>` : ""}</span><time>${e(fmtTime(r.created_at))}</time></li>`;
+    })
+    .join("");
+
+  const connect =
+    !ready
+      ? `<p class="note">Gmail isn't set up on this Formelab yet.</p>`
+      : !eligible
+        ? `<p class="note">Gmail can only be connected by accounts at an allowed company domain.</p>`
+        : o.mailboxes.length < MAILBOXES_PER_PERSON
+          ? `<a class="cta" href="/connections/gmail/connect">Connect Gmail</a>`
+          : "";
+  const body = `${pageTop(GMAIL_LOGO, "Gmail", "Let your apps handle new emails in the background: save leads, reply in the thread, notify you.", connect)}
+${outcome ? `<p class="cx-flash ${outcome[0] ? "ok" : "error"}" role="status">${e(outcome[1])}</p>` : ""}
+${o.liveSending ? "" : `<p class="note">Replies are dry runs: you see each email here, and nothing is sent.</p>`}
+${mailboxes || `<div class="conn-empty"><strong>No mailbox connected.</strong><br>Google asks you to allow reading your email. Sending is asked for separately, only if you want replies.</div>`}
+${automations ? `<section class="cx-panel" aria-labelledby="gm-auto"><h2 id="gm-auto">Automations</h2><ul class="cx-apps">${automations}</ul></section>` : ""}
+<section class="cx-panel" aria-labelledby="gm-emails"><h2 id="gm-emails">Emails</h2>${emailRows ? `<ul class="cx-apps">${emailRows}</ul>` : `<p class="muted">No replies yet.</p>`}</section>
+<section class="cx-panel" aria-labelledby="gm-runs"><h2 id="gm-runs">Recent runs</h2>${runRows ? `<ul class="cx-log">${runRows}</ul>` : `<p class="muted">Nothing has run yet.</p>`}</section>
+<p class="muted">Formelab keeps message ids, not your emails. Records your apps save from email are kept apart: AI tools connected to Formelab can't read them. Your Google sign-in is encrypted and never shown to apps or people.</p>`;
+  return shell(c, user, "connected", body, "Gmail", { pageHead: false });
+}

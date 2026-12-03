@@ -1,6 +1,7 @@
 // An app's access rules (formelab.json) and the fixed scan publish uses to tell whether an app
 // needs them: does its code save shared data, use Google Sheets or call connectors. No AI is
 // involved. See docs/specs/2026-11-22-agent-access.md, step 2.
+import { parseAutomations, type Automations } from "./automationspec";
 import { err, notAllowed } from "./errors";
 import { KV_MAX_KEY, type OwnedBy } from "./kv";
 import type { FileMap } from "./upload";
@@ -35,7 +36,7 @@ export interface Sources {
 /** Either the one-line open rule (everyone may read and write everything) or rules per record type. */
 export type Rules =
   | { everyone: "all" }
-  | { default_role?: string; manage_roles?: string[]; records: Record<string, RecordRule>; sources?: Sources };
+  | { default_role?: string; manage_roles?: string[]; records: Record<string, RecordRule>; sources?: Sources; automations?: Automations };
 
 const HINT = "Fix formelab.json and publish again. The guide's Access rules section shows the format.";
 const bad = (message: string) => err(400, "rules_invalid", `formelab.json: ${message}`, HINT);
@@ -128,7 +129,8 @@ export function parseRules(bytes: Uint8Array): Rules {
     return { everyone: "all" };
   }
 
-  onlyKeys(raw, "", ["default_role", "manage_roles", "records", "sources"]);
+  onlyKeys(raw, "", ["default_role", "manage_roles", "records", "sources", "automations"]);
+  if (raw.automations !== undefined) parseAutomations(raw.automations);
   if (!isObject(raw.records)) throw bad(`it needs "records" (each kind of record and who may see and change it), or {"everyone": "all"}.`);
   const used = new Set<string>();
   const prefixes: [string, string][] = [];

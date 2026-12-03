@@ -3,6 +3,15 @@ import { now } from "./env";
 import { badRequest, err, notAllowed, notFound } from "./errors";
 
 export const KV_MAX_KEY = 256;
+
+/**
+ * Records automations made from Gmail (keys starting "gmail:") are never read or written through
+ * MCP (the Formelab connector or an app's address for AI tools) until a policy review allows it.
+ */
+export const isGmailKey = (key: string) => key.startsWith("gmail:");
+export function refuseGmailKey(key: string) {
+  if (isGmailKey(key)) throw notFound(`Key "${key.slice(0, 80)}"`);
+}
 export const KV_MAX_VALUE_BYTES = 64 * 1024;
 export const KV_MAX_KEYS = 1000;
 /** Keys each person may keep in their private space (formelab.kv.mine) per app. */

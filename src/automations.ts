@@ -1,0 +1,607 @@
+// Background automations (docs/specs/2026-12-03-background-automation.md): a cron tick every minute
+// polls each eligible Gmail mailbox (history cursor), records one run per new message and app, runs
+// the app's first matching automation (extract, save, reply, notify), and drives the outbox state
+// machine. All state is in D1: runs retry with backoff and end "dead" after 3 attempts (the dead
+// letters), so no queue is needed at this scale. Email content is never logged or stored by the
+// platform, except a reply's own body in the outbox (purged 30 days after it settles).
+import { type Automation, type Automations, automationsHash, render, renderValue } from "./automationspec";
+import { audit } from "./audit";
+import type { Env, User } from "./env";
+import { now } from "./env";
+import { ApiError, err } from "./errors";
+import { flagOnForOwner } from "./flags";
+import { sendEmail } from "./email";
+import {
+  buildRaw,
+  canSend,
+  type ConnRow,
+  currentHistoryId,
+  findSent,
+  getMessage,
+  GmailError,
+  gmailConfigured,
+  listMailboxes,
+  type Mail,
+  messagesSince,
+  recover,
+  sendRaw,
+  type Session,
+  siteAutomations,
+} from "./gmail";
+import { appOrigin, siteOrigin } from "./hosts";
+import { kvGet, kvSet } from "./kv";
+import { sendNotification } from "./push";
+import { bumpCounter, bumpToday } from "./secrets";
+import { getSiteById, type SiteRow } from "./sites";
+import { isEmail, normEmail, randomId } from "./util";
+
+const MIN = 60_000;
+const DAY = 86_400_000;
+const LEASE_MS = 50_000;
+const CONNECTIONS_PER_TICK = 25;
+const CONCURRENCY = 5;
+const RUNS_PER_TICK = 20;
+const SENDS_PER_TICK = 10;
+const ATTEMPTS = 3;
+const PAUSE_AFTER_FAILURES = 10;
+const APPEND_MAX = 100;
+const RECOVERY_WINDOW = 3 * DAY;
+const UNCERTAIN_CHECK_AFTER = 5 * MIN;
+const UNCERTAIN_REVIEW_AFTER = 30 * MIN;
+export const CAPS = {
+  runsPerMonth: 10_000,
+  inboundPerMonth: 30_000,
+  sendsPerMailboxDay: 100,
+  sendsPerRecipientDay: 3,
+  platformRunsPerDay: 20_000,
+  platformSendsPerHour: 200,
+};
+
+const month = () => new Date(now()).toISOString().slice(0, 7);
+const monthEnd = () => {
+  const d = new Date(now());
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 2, 1);
+};
+
+async function usage(env: Env, owner: string, siteId: string, u: { runs?: number; failed?: number; emails?: number; calls?: number }) {
+  await env.DB.prepare(
+    `INSERT INTO usage_daily (day, owner_email, site_id, runs, failed, emails, gmail_calls) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+     ON CONFLICT(day, owner_email, site_id) DO UPDATE SET runs = runs + ?4, failed = failed + ?5, emails = emails + ?6, gmail_calls = gmail_calls + ?7`,
+  )
+    .bind(new Date(now()).toISOString().slice(0, 10), owner, siteId, u.runs ?? 0, u.failed ?? 0, u.emails ?? 0, u.calls ?? 0)
+    .run();
+}
+
+const errorText = (e: unknown) =>
+  e instanceof GmailError ? `Gmail answered ${e.status || "nothing"} (${e.reason})` : e instanceof ApiError ? e.message.slice(0, 200) : "Something went wrong";
+
+// ---------------------------------------------------------------------------
+// The tick
+// ---------------------------------------------------------------------------
+
+/** The cron handler (staging: every minute). Each mailbox is leased, so overlapping ticks never share one. */
+export async function runScheduled(env: Env): Promise<void> {
+  if (!gmailConfigured(env)) return;
+  const at = now();
+  const { results } = await env.DB.prepare(
+    `SELECT c.* FROM connections c
+      WHERE c.provider = 'gmail' AND c.status = 'active'
+        AND (c.lease_until IS NULL OR c.lease_until < ?1) AND (c.backoff_until IS NULL OR c.backoff_until < ?1)
+        AND (EXISTS (SELECT 1 FROM connection_grants g WHERE g.connection_id = c.id AND g.can_read = 1 AND g.background = 1)
+             OR EXISTS (SELECT 1 FROM outbox o WHERE o.connection_id = c.id AND o.status IN ('pending', 'sending', 'uncertain')))
+      ORDER BY c.last_poll_at IS NOT NULL, c.last_poll_at LIMIT ?2`,
+  )
+    .bind(at, CONNECTIONS_PER_TICK)
+    .all<ConnRow>();
+  for (let i = 0; i < results.length; i += CONCURRENCY) await Promise.all(results.slice(i, i + CONCURRENCY).map((c) => tickConnection(env, c)));
+  if (at % (60 * MIN) < MIN) await housekeeping(env);
+}
+
+async function tickConnection(env: Env, conn: ConnRow) {
+  const claimed = await env.DB.prepare("UPDATE connections SET lease_until = ?1 WHERE id = ?2 AND (lease_until IS NULL OR lease_until < ?3)")
+    .bind(now() + LEASE_MS, conn.id, now())
+    .run();
+  if (!claimed.meta.changes) return;
+  const s: Session = { env, conn, token: null, calls: 0 };
+  try {
+    if (!(await flagOnForOwner(env, "gmail", conn.owner_email))) return;
+    await poll(s);
+    await processRuns(s);
+    await processOutbox(s);
+    await env.DB.prepare("UPDATE connections SET failures = 0, backoff_until = NULL, last_error = NULL, last_poll_at = ? WHERE id = ?").bind(now(), conn.id).run();
+  } catch (e) {
+    console.warn("gmail tick failed", e instanceof GmailError ? e.status : "error");
+    const failures = conn.failures + 1;
+    const wait = e instanceof GmailError && e.rateLimited ? 15 * MIN : Math.min(2 ** failures, 60) * MIN;
+    await env.DB.prepare("UPDATE connections SET failures = ?, backoff_until = ?, last_error = ?, updated_at = ? WHERE id = ?")
+      .bind(failures, now() + wait, errorText(e), now(), conn.id)
+      .run();
+    if (conn.status === "needs_reconnect") await tellReconnect(env, conn);
+  } finally {
+    await env.DB.prepare("UPDATE connections SET lease_until = NULL WHERE id = ?").bind(conn.id).run();
+    if (s.calls) await usage(env, conn.owner_email, "", { calls: s.calls });
+  }
+}
+
+/** Once, when Google stops accepting the saved sign-in: the owner hears by email. */
+async function tellReconnect(env: Env, conn: ConnRow) {
+  await audit(env, conn.owner_email, "gmail_needs_reconnect", null, { account: conn.account_email });
+  const url = `${appOrigin(env)}/connected/gmail`;
+  await sendEmail(env, {
+    to: conn.owner_email,
+    subject: "Reconnect your Gmail in Formelab",
+    text: `Google no longer accepts Formelab's access to ${conn.account_email}, so its automations are paused. Reconnect it here: ${url}`,
+    html: `<p>Google no longer accepts Formelab's access to <b>${conn.account_email}</b>, so its automations are paused.</p><p><a href="${url}">Reconnect it</a></p>`,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Polling: new messages → runs
+// ---------------------------------------------------------------------------
+
+interface Grant {
+  site_id: string;
+  can_read: number;
+  can_send: number;
+  background: number;
+  approved_hash: string | null;
+  created_at: number;
+}
+
+const automationsOf = siteAutomations;
+/** Whether the app's automations are still the ones the owner approved for this mailbox. */
+const approved = async (automations: Automations, g: Pick<Grant, "approved_hash">) => g.approved_hash === (await automationsHash(automations));
+
+const newer = (a: string, b: string | null) => b === null || BigInt(a) > BigInt(b);
+
+async function poll(s: Session) {
+  const { env, conn } = s;
+  if (!conn.history_id) {
+    // A new mailbox (or newly polled): start at its current point. Nothing already there is handled.
+    const start = await currentHistoryId(s);
+    await env.DB.prepare("UPDATE connections SET history_id = ? WHERE id = ? AND history_id IS NULL").bind(start, conn.id).run();
+    conn.history_id = start;
+    return;
+  }
+  let found: { added: { id: string; threadId: string }[]; cursor: string };
+  try {
+    found = await messagesSince(s, conn.history_id);
+  } catch (e) {
+    if (!(e instanceof GmailError && e.status === 404)) throw e;
+    // Google no longer has the cursor (about a week old): a bounded look back, deduplicated below.
+    found = await recover(s, Math.max(conn.last_poll_at ?? conn.created_at, now() - RECOVERY_WINDOW));
+    await audit(env, conn.owner_email, "gmail_recovered", null, { account: conn.account_email, messages: found.added.length });
+  }
+
+  const { results: grants } = await env.DB.prepare("SELECT * FROM connection_grants WHERE connection_id = ? AND can_read = 1 AND background = 1").bind(conn.id).all<Grant>();
+  const sites: { site: SiteRow; automations: Automations }[] = [];
+  for (const g of grants) {
+    const site = await getSiteById(env, g.site_id);
+    if (!site || site.owner_email !== conn.owner_email) continue;
+    const automations = await automationsOf(env, site);
+    // Changed since the owner approved them (an editor published): nothing runs until approved again.
+    if (await approved(automations, g)) sites.push({ site, automations });
+  }
+
+  for (const m of found.added) {
+    const seen = await env.DB.prepare("INSERT OR IGNORE INTO gmail_messages (connection_id, message_id, thread_id, internal_date, created_at) VALUES (?, ?, ?, 0, ?)")
+      .bind(conn.id, m.id, m.threadId, now())
+      .run();
+    if (!seen.meta.changes) continue; // already handled in an earlier, overlapping poll
+    if ((await bumpCounter(env, `gmail-in:${conn.owner_email}:${month()}`, monthEnd())) > CAPS.inboundPerMonth) continue;
+    for (const { site, automations } of sites) {
+      const reply = await env.DB.prepare("SELECT 1 FROM gmail_threads WHERE site_id = ? AND connection_id = ? AND thread_id = ?").bind(site.id, conn.id, m.threadId).first();
+      const trigger = reply ? "gmail.reply" : "gmail.message";
+      if (!Object.values(automations).some((a) => a.on === trigger)) continue;
+      if ((await bumpCounter(env, `gmail-runs:${conn.owner_email}:${month()}`, monthEnd())) > CAPS.runsPerMonth) continue;
+      if ((await bumpToday(env, "gmail-runs:platform")) > CAPS.platformRunsPerDay) continue;
+      await env.DB.prepare(
+        `INSERT OR IGNORE INTO automation_runs (id, site_id, connection_id, message_id, thread_id, trigger, status, next_at, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7, ?7, ?7)`,
+      )
+        .bind(randomId("run_"), site.id, conn.id, m.id, m.threadId, trigger, now())
+        .run();
+    }
+  }
+  // The cursor only moves forward, and only from the value this tick read (compare and set).
+  if (newer(found.cursor, conn.history_id)) {
+    await env.DB.prepare("UPDATE connections SET history_id = ? WHERE id = ? AND history_id = ?").bind(found.cursor, conn.id, conn.history_id).run();
+    conn.history_id = found.cursor;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Runs
+// ---------------------------------------------------------------------------
+
+interface RunRow {
+  id: string;
+  site_id: string;
+  connection_id: string;
+  message_id: string;
+  thread_id: string;
+  trigger: string;
+  status: string;
+  progress: string;
+  attempts: number;
+}
+
+function matches(a: Automation, m: Mail): boolean {
+  const fields = { from: m.from, to: m.to, subject: m.subject, body: m.body };
+  return Object.entries(a.match ?? {}).every(([f, p]) => new RegExp(p as string, "i").test(fields[f as keyof typeof fields]));
+}
+
+export function varsOf(a: Automation, m: Mail, mailbox: string): Record<string, unknown> {
+  const fields = { from: m.from, to: m.to, subject: m.subject, body: m.body };
+  const vars: Record<string, unknown> = {
+    mailbox,
+    message: { id: m.id, thread_id: m.threadId, from: m.from, from_email: m.fromEmail, from_name: m.fromName, reply_to: m.replyToEmail, to: m.to, subject: m.subject, date: m.date, snippet: m.snippet, body: m.body },
+  };
+  for (const [k, x] of Object.entries(a.extract ?? {})) {
+    const r = new RegExp(x.pattern, "i").exec(fields[x.in]);
+    vars[k] = r ? (r.slice(1).find((g) => g !== undefined) ?? "").trim() : "";
+  }
+  return vars;
+}
+
+async function processRuns(s: Session) {
+  const { env, conn } = s;
+  const at = now();
+  const { results } = await env.DB.prepare(
+    `SELECT * FROM automation_runs WHERE connection_id = ?1
+       AND ((status IN ('pending', 'failed') AND next_at <= ?2) OR (status = 'running' AND lease_until < ?2))
+     ORDER BY next_at LIMIT ?3`,
+  )
+    .bind(conn.id, at, RUNS_PER_TICK)
+    .all<RunRow>();
+  for (const run of results) {
+    const claimed = await env.DB.prepare("UPDATE automation_runs SET status = 'running', lease_until = ?, attempts = attempts + 1, updated_at = ? WHERE id = ? AND status = ?")
+      .bind(now() + LEASE_MS, now(), run.id, run.status)
+      .run();
+    if (!claimed.meta.changes) continue;
+    run.attempts++;
+    if (run.attempts > ATTEMPTS) {
+      // Earlier attempts never finished (the tick was stopped, for example by a slow pattern): give up.
+      await env.DB.prepare("UPDATE automation_runs SET status = 'dead', error = 'Stopped before finishing, 3 times', lease_until = NULL, updated_at = ? WHERE id = ?").bind(now(), run.id).run();
+      await usage(env, conn.owner_email, run.site_id, { failed: 1 });
+      continue;
+    }
+    try {
+      const outcome = await execute(s, run);
+      await env.DB.prepare("UPDATE automation_runs SET status = ?, automation = ?, error = ?, lease_until = NULL, updated_at = ? WHERE id = ?")
+        .bind(outcome.status, outcome.automation ?? null, outcome.note ?? null, now(), run.id)
+        .run();
+      if (outcome.status === "done") {
+        await env.DB.prepare("UPDATE automation_settings SET failures = 0 WHERE site_id = ? AND name = ?").bind(run.site_id, outcome.automation).run();
+        await usage(env, conn.owner_email, run.site_id, { runs: 1 });
+      }
+    } catch (e) {
+      if (e instanceof GmailError && (e.status === 401 || e.rateLimited || e.status === 0)) {
+        // Not the run's fault: put it back untouched and stop this mailbox's tick.
+        await env.DB.prepare("UPDATE automation_runs SET status = 'pending', attempts = attempts - 1, lease_until = NULL WHERE id = ?").bind(run.id).run();
+        throw e;
+      }
+      const dead = run.attempts >= ATTEMPTS;
+      await env.DB.prepare("UPDATE automation_runs SET status = ?, error = ?, next_at = ?, lease_until = NULL, updated_at = ? WHERE id = ?")
+        .bind(dead ? "dead" : "failed", errorText(e), now() + 2 ** run.attempts * MIN, now(), run.id)
+        .run();
+      await usage(env, conn.owner_email, run.site_id, { failed: 1 });
+      const name = JSON.parse(run.progress).automation as string | undefined;
+      if (dead && name) await countFailure(env, run.site_id, name);
+    }
+  }
+}
+
+/** After 10 dead runs in a row an automation pauses itself, so a broken one can't spin. */
+async function countFailure(env: Env, siteId: string, name: string) {
+  const row = await env.DB.prepare(
+    `INSERT INTO automation_settings (site_id, name, failures, updated_at) VALUES (?1, ?2, 1, ?3)
+     ON CONFLICT(site_id, name) DO UPDATE SET failures = failures + 1 RETURNING failures`,
+  )
+    .bind(siteId, name, now())
+    .first<{ failures: number }>();
+  if ((row?.failures ?? 0) >= PAUSE_AFTER_FAILURES) {
+    await env.DB.prepare("UPDATE automation_settings SET paused = 1, updated_by = 'formelab' WHERE site_id = ? AND name = ?").bind(siteId, name).run();
+  }
+}
+
+interface Outcome {
+  status: "done" | "skipped";
+  automation?: string;
+  note?: string;
+}
+
+async function execute(s: Session, run: RunRow): Promise<Outcome> {
+  const { env, conn } = s;
+  const site = await getSiteById(env, run.site_id);
+  const grant = await env.DB.prepare("SELECT * FROM connection_grants WHERE connection_id = ? AND site_id = ?").bind(conn.id, run.site_id).first<Grant>();
+  if (!site || !grant?.can_read || !grant.background) return { status: "skipped", note: "The app no longer has this mailbox" };
+  const mail = await getMessage(s, run.message_id);
+  // Never act on mail from before the app was given the mailbox, or on the mailbox's own messages.
+  if (mail.internalDate < Math.max(grant.created_at, conn.created_at)) return { status: "skipped", note: "Arrived before the app had this mailbox" };
+  if (mail.fromEmail === conn.account_email || mail.labelIds.includes("SENT")) return { status: "skipped", note: "Sent from this mailbox" };
+
+  const progress = JSON.parse(run.progress) as { automation?: string; done?: string[] };
+  const automations = await automationsOf(env, site);
+  if (!(await approved(automations, grant))) return { status: "skipped", note: "The app's automations changed. Approve them again on the Gmail page" };
+  const { results: settings } = await env.DB.prepare("SELECT name, mode, paused FROM automation_settings WHERE site_id = ?").bind(site.id).all<{ name: string; mode: string; paused: number }>();
+  const setting = (n: string) => settings.find((x) => x.name === n);
+  const name =
+    progress.automation && automations[progress.automation]
+      ? progress.automation
+      : Object.keys(automations).find((n) => automations[n]!.on === run.trigger && !setting(n)?.paused && matches(automations[n]!, mail));
+  if (!name) return { status: "skipped", note: "No automation matched" };
+  const a = automations[name]!;
+  const done = new Set(progress.done ?? []);
+  const step = async (key: string, fn: () => Promise<void>) => {
+    if (done.has(key)) return;
+    await fn();
+    done.add(key);
+    await env.DB.prepare("UPDATE automation_runs SET progress = ? WHERE id = ?").bind(JSON.stringify({ automation: name, done: [...done] }), run.id).run();
+  };
+  await env.DB.prepare("UPDATE automation_runs SET progress = ? WHERE id = ?").bind(JSON.stringify({ automation: name, done: [...done] }), run.id).run();
+  const vars = varsOf(a, mail, conn.account_email);
+
+  if (a.save) {
+    const save = a.save;
+    await step("save", async () => {
+      const key = render(save.key, vars).slice(0, 256);
+      let value: Record<string, unknown> = {};
+      if (save.merge || save.append) {
+        try {
+          const old = (await kvGet(env, { siteId: site.id }, key)).value;
+          if (old && typeof old === "object" && !Array.isArray(old)) value = old as Record<string, unknown>;
+        } catch {
+          /* a new record */
+        }
+      }
+      if (save.value) value = save.merge ? { ...value, ...(renderValue(save.value, vars) as object) } : (renderValue(save.value, vars) as Record<string, unknown>);
+      for (const [f, item] of Object.entries(save.append ?? {})) {
+        const list = Array.isArray(value[f]) ? (value[f] as unknown[]) : [];
+        value[f] = [...list, renderValue(item, vars)].slice(-APPEND_MAX);
+      }
+      await kvSet(env, { siteId: site.id }, key, JSON.stringify(value));
+    });
+  }
+  // Later messages in this thread are replies to this app.
+  await step("thread", async () => {
+    await env.DB.prepare("INSERT OR IGNORE INTO gmail_threads (site_id, connection_id, thread_id, created_at) VALUES (?, ?, ?, ?)").bind(site.id, conn.id, run.thread_id, now()).run();
+  });
+  if (a.reply) {
+    const r = a.reply;
+    await step("reply", async () => {
+      const to = normEmail(r.to ? render(r.to, vars) : mail.replyToEmail);
+      if (!isEmail(to) || to === conn.account_email) return;
+      const subject = r.subject ? render(r.subject, vars) : /^re:/i.test(mail.subject) ? mail.subject : `Re: ${mail.subject}`;
+      const live = setting(name)?.mode === "live" && (await liveAllowed(env, conn, grant));
+      const at = now();
+      // once_per makes the reply idempotent: a retry or a second message in the thread adds nothing.
+      await env.DB.prepare(
+        `INSERT OR IGNORE INTO outbox (id, site_id, connection_id, automation, run_id, once_key, to_email, subject, body, thread_id, in_reply_to, refs, send_id, status, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?15)`,
+      )
+        .bind(randomId("ob_"), site.id, conn.id, name, run.id, `${name}:${render(r.once_per, vars)}`.slice(0, 300), to, subject.slice(0, 500), render(r.body, vars), mail.threadId, mail.messageId || null, mail.references || null, randomId("fs_", 24), live ? "pending" : "dry_run", at)
+        .run();
+    });
+  }
+  if (a.notify) {
+    const n = a.notify;
+    await step("notify", async () => {
+      await sendNotification(
+        env,
+        site,
+        { email: conn.owner_email, manages: true, role: null, via: "api" },
+        { title: render(n.title, vars).slice(0, 100), body: n.body ? render(n.body, vars).slice(0, 500) : undefined, url: n.url ? render(n.url, vars) : undefined },
+        siteOrigin(env, site.host_label),
+      );
+    });
+  }
+  return { status: "done", automation: name };
+}
+
+/** Real email goes out only with the owner's gmail_live_send flag, the app's send grant and Google's send scope. */
+const liveAllowed = async (env: Env, conn: ConnRow, grant: Pick<Grant, "can_send"> | null) =>
+  !!grant?.can_send && canSend(conn) && (await flagOnForOwner(env, "gmail_live_send", conn.owner_email));
+
+// ---------------------------------------------------------------------------
+// Outbox: pending → sending → sent | failed | uncertain → sent | needs_review
+// ---------------------------------------------------------------------------
+
+interface OutRow {
+  id: string;
+  site_id: string;
+  automation: string;
+  to_email: string;
+  subject: string;
+  body: string;
+  thread_id: string | null;
+  in_reply_to: string | null;
+  refs: string | null;
+  send_id: string;
+  status: string;
+  checks: number;
+  created_at: number;
+  updated_at: number;
+}
+
+async function processOutbox(s: Session) {
+  const { env, conn } = s;
+  const at = now();
+  // A send that never reported back may have gone out: never retried, only checked.
+  await env.DB.prepare("UPDATE outbox SET status = 'uncertain', lease_until = NULL, updated_at = ?1 WHERE connection_id = ?2 AND status = 'sending' AND lease_until < ?1").bind(at, conn.id).run();
+  if (!(await flagOnForOwner(env, "gmail_live_send", conn.owner_email))) {
+    await env.DB.prepare("UPDATE outbox SET status = 'cancelled', error = 'Live sending is off', updated_at = ? WHERE connection_id = ? AND status = 'pending'").bind(at, conn.id).run();
+  }
+
+  const { results: pending } = await env.DB.prepare("SELECT * FROM outbox WHERE connection_id = ? AND status = 'pending' ORDER BY created_at LIMIT ?").bind(conn.id, SENDS_PER_TICK).all<OutRow>();
+  for (const o of pending) await sendOne(s, o);
+
+  const { results: unsure } = await env.DB.prepare("SELECT * FROM outbox WHERE connection_id = ? AND status = 'uncertain' AND updated_at <= ? ORDER BY updated_at LIMIT ?")
+    .bind(conn.id, at - UNCERTAIN_CHECK_AFTER, SENDS_PER_TICK)
+    .all<OutRow>();
+  for (const o of unsure) {
+    const id = await findSent(s, o.to_email, o.created_at, o.send_id);
+    if (id) {
+      await env.DB.prepare("UPDATE outbox SET status = 'sent', gmail_message_id = ?, checks = checks + 1, error = NULL, updated_at = ? WHERE id = ? AND status = 'uncertain'").bind(id, now(), o.id).run();
+    } else if (now() - o.updated_at >= UNCERTAIN_REVIEW_AFTER) {
+      await env.DB.prepare("UPDATE outbox SET status = 'needs_review', checks = checks + 1, error = 'Not found in Sent. Choose whether to send it.', updated_at = ? WHERE id = ? AND status = 'uncertain'")
+        .bind(now(), o.id)
+        .run();
+    } else {
+      await env.DB.prepare("UPDATE outbox SET checks = checks + 1 WHERE id = ?").bind(o.id).run();
+    }
+  }
+}
+
+async function sendOne(s: Session, o: OutRow) {
+  const { env, conn } = s;
+  const grant = await env.DB.prepare("SELECT can_send FROM connection_grants WHERE connection_id = ? AND site_id = ?").bind(conn.id, o.site_id).first<Grant>();
+  const setting = await env.DB.prepare("SELECT mode FROM automation_settings WHERE site_id = ? AND name = ?").bind(o.site_id, o.automation).first<{ mode: string }>();
+  const fail = (status: string, error: string) =>
+    env.DB.prepare("UPDATE outbox SET status = ?, error = ?, lease_until = NULL, updated_at = ? WHERE id = ?").bind(status, error, now(), o.id).run();
+  if (setting?.mode !== "live" || !(await liveAllowed(env, conn, grant))) return fail("cancelled", "Sending isn't allowed for this app now");
+  if ((await bumpToday(env, `gmail-send:${conn.id}`)) > CAPS.sendsPerMailboxDay) return fail("failed", `This mailbox sent ${CAPS.sendsPerMailboxDay} emails today`);
+  if ((await bumpToday(env, `gmail-rcpt:${conn.id}:${o.to_email}`)) > CAPS.sendsPerRecipientDay) return fail("failed", `${CAPS.sendsPerRecipientDay} emails to this person today already`);
+  const hour = Math.floor(now() / (60 * MIN));
+  if ((await bumpCounter(env, `gmail-send-hour:${hour}`, (hour + 2) * 60 * MIN)) > CAPS.platformSendsPerHour) return; // stays pending for the next hour
+
+  const claimed = await env.DB.prepare("UPDATE outbox SET status = 'sending', lease_until = ?, attempts = attempts + 1, updated_at = ? WHERE id = ? AND status = 'pending'")
+    .bind(now() + LEASE_MS, now(), o.id)
+    .run();
+  if (!claimed.meta.changes) return;
+  try {
+    const raw = buildRaw({ from: conn.account_email, to: o.to_email, subject: o.subject, body: o.body, inReplyTo: o.in_reply_to, references: o.refs, sendId: o.send_id });
+    const sent = await sendRaw(s, raw, o.thread_id);
+    await env.DB.prepare("UPDATE outbox SET status = 'sent', gmail_message_id = ?, lease_until = NULL, error = NULL, updated_at = ? WHERE id = ?").bind(sent.id, now(), o.id).run();
+    await usage(env, conn.owner_email, o.site_id, { emails: 1 });
+  } catch (e) {
+    if (!(e instanceof GmailError) || e.status === 0 || e.status >= 500) {
+      // No clear answer: it may have been sent. Checked against Sent later, never sent again on its own.
+      await fail("uncertain", errorText(e));
+    } else if (e.rateLimited || e.status === 401) {
+      await fail("pending", errorText(e));
+      throw e;
+    } else {
+      await fail("failed", errorText(e));
+    }
+  }
+}
+
+async function housekeeping(env: Env) {
+  const old = now() - 30 * DAY;
+  await env.DB.batch([
+    env.DB.prepare("UPDATE outbox SET body = NULL WHERE body IS NOT NULL AND updated_at < ? AND status IN ('dry_run', 'sent', 'failed', 'cancelled')").bind(old),
+    env.DB.prepare("DELETE FROM automation_runs WHERE updated_at < ? AND status IN ('done', 'skipped', 'dead')").bind(old),
+    env.DB.prepare("DELETE FROM gmail_messages WHERE created_at < ?").bind(old),
+    env.DB.prepare("DELETE FROM usage_daily WHERE day < ?").bind(new Date(now() - 400 * DAY).toISOString().slice(0, 10)),
+  ]);
+}
+
+// ---------------------------------------------------------------------------
+// The owner's view and controls (management API, /connected/gmail)
+// ---------------------------------------------------------------------------
+
+async function ownSite(env: Env, user: User, siteId: string) {
+  const site = await getSiteById(env, siteId);
+  if (!site || site.owner_email !== user.email) throw err(404, "not_found", "That app isn't yours.", "Only an app's owner can change its automations.");
+  return site;
+}
+
+/** Everything /connected/gmail shows: mailboxes, the owner's apps with automations, grants and settings. */
+export async function gmailOverview(env: Env, user: User) {
+  const mailboxes = await listMailboxes(env, user.email);
+  const { results: grants } = await env.DB.prepare(
+    "SELECT g.* FROM connection_grants g JOIN connections c ON c.id = g.connection_id WHERE c.owner_email = ?",
+  )
+    .bind(user.email)
+    .all<Grant & { connection_id: string }>();
+  const { results: sites } = await env.DB.prepare("SELECT * FROM sites WHERE owner_email = ? AND rules LIKE '%\"automations\"%' ORDER BY updated_at DESC LIMIT 100").bind(user.email).all<SiteRow>();
+  const { results: settings } = await env.DB.prepare(
+    "SELECT s.* FROM automation_settings s JOIN sites x ON x.id = s.site_id WHERE x.owner_email = ?",
+  )
+    .bind(user.email)
+    .all<{ site_id: string; name: string; mode: string; paused: number; failures: number }>();
+  const apps = [];
+  for (const site of sites) {
+    const automations = await automationsOf(env, site);
+    if (!Object.keys(automations).length) continue;
+    apps.push({
+      id: site.id,
+      hash: await automationsHash(automations),
+      title: site.title || site.mount_path,
+      path: `${site.namespace}/${site.mount_path}`,
+      automations: Object.entries(automations).map(([name, a]) => {
+        const st = settings.find((x) => x.site_id === site.id && x.name === name);
+        return { name, on: a.on, replies: !!a.reply, mode: st?.mode ?? "dry_run", paused: !!st?.paused, failures: st?.failures ?? 0 };
+      }),
+    });
+  }
+  return {
+    liveSending: await flagOnForOwner(env, "gmail_live_send", user.email),
+    mailboxes: mailboxes.map((c) => ({
+      id: c.id,
+      account: c.account_email,
+      status: c.status,
+      canSend: canSend(c),
+      lastPollAt: c.last_poll_at,
+      lastError: c.last_error,
+      grants: grants.filter((g) => g.connection_id === c.id).map((g) => ({ siteId: g.site_id, read: !!g.can_read, send: !!g.can_send, background: !!g.background, hash: g.approved_hash })),
+    })),
+    apps,
+  };
+}
+
+/** Dry run or live, paused or not. Live needs the gmail_live_send flag (off on staging until a controlled test). */
+export async function setAutomation(env: Env, user: User, siteId: string, name: string, body: Record<string, unknown>) {
+  const site = await ownSite(env, user, siteId);
+  if (!(await automationsOf(env, site))[name]) throw err(404, "not_found", "That app has no automation by that name.", "Publish the app with it in formelab.json first.");
+  if (body.mode !== undefined && body.mode !== "dry_run" && body.mode !== "live") throw err(400, "bad_request", 'mode must be "dry_run" or "live".', "Send {\"mode\": \"dry_run\"}.");
+  if (body.paused !== undefined && typeof body.paused !== "boolean") throw err(400, "bad_request", "paused must be true or false.", "Send {\"paused\": true}.");
+  if (body.mode === "live" && !(await flagOnForOwner(env, "gmail_live_send", user.email))) {
+    throw err(409, "live_send_off", "Sending real emails isn't turned on for your account.", "Automations stay in dry run: their emails are shown, not sent.");
+  }
+  await env.DB.prepare(
+    `INSERT INTO automation_settings (site_id, name, mode, paused, failures, updated_at, updated_by) VALUES (?1, ?2, COALESCE(?3, 'dry_run'), COALESCE(?4, 0), 0, ?5, ?6)
+     ON CONFLICT(site_id, name) DO UPDATE SET mode = COALESCE(?3, mode), paused = COALESCE(?4, paused), failures = CASE WHEN ?4 = 0 THEN 0 ELSE failures END, updated_at = ?5, updated_by = ?6`,
+  )
+    .bind(siteId, name, (body.mode as string | undefined) ?? null, body.paused === undefined ? null : body.paused ? 1 : 0, now(), user.email)
+    .run();
+  await audit(env, user.email, "automation_update", `${site.namespace}/${site.mount_path}`, { name, mode: body.mode, paused: body.paused });
+  return { ok: true };
+}
+
+/** The owner's latest runs (no email content: ids, status, the automation, the error). */
+export async function listRuns(env: Env, user: User) {
+  const { results } = await env.DB.prepare(
+    `SELECT r.id, r.site_id, s.title, s.mount_path, r.trigger, r.status, r.automation, r.attempts, r.error, r.created_at, r.updated_at
+       FROM automation_runs r JOIN sites s ON s.id = r.site_id WHERE s.owner_email = ? ORDER BY r.created_at DESC LIMIT 50`,
+  )
+    .bind(user.email)
+    .all();
+  return { runs: results };
+}
+
+/** Emails automations sent or would send (dry run shows the full text so the owner can check it). */
+export async function listOutbox(env: Env, user: User) {
+  const { results } = await env.DB.prepare(
+    `SELECT o.id, o.site_id, s.title, s.mount_path, o.automation, o.to_email, o.subject, o.body, o.status, o.error, o.created_at, o.updated_at
+       FROM outbox o JOIN sites s ON s.id = o.site_id WHERE s.owner_email = ? ORDER BY o.created_at DESC LIMIT 50`,
+  )
+    .bind(user.email)
+    .all();
+  return { emails: results };
+}
+
+/** An email that may or may not have gone out (needs_review): the owner sends it anyway or drops it. */
+export async function resolveEmail(env: Env, user: User, id: string, action: unknown) {
+  const o = await env.DB.prepare("SELECT o.status, o.site_id FROM outbox o JOIN sites s ON s.id = o.site_id WHERE o.id = ? AND s.owner_email = ?").bind(id, user.email).first<{ status: string }>();
+  if (!o) throw err(404, "not_found", "That email isn't in your apps' outbox.", "Open Connected apps → Gmail to see your emails.");
+  if (action !== "send" && action !== "cancel") throw err(400, "bad_request", 'action must be "send" or "cancel".', "Send {\"action\": \"cancel\"}.");
+  if (o.status !== "needs_review" && !(action === "cancel" && o.status === "pending")) throw err(409, "not_waiting", "That email isn't waiting for you.", "Only emails marked Check needed can be sent or dropped.");
+  if (action === "send" && !(await flagOnForOwner(env, "gmail_live_send", user.email))) throw err(409, "live_send_off", "Sending real emails isn't turned on for your account.", "Choose Don't send instead.");
+  await env.DB.prepare("UPDATE outbox SET status = ?, error = NULL, updated_at = ? WHERE id = ? AND status = ?")
+    .bind(action === "send" ? "pending" : "cancelled", now(), id, o.status)
+    .run();
+  await audit(env, user.email, action === "send" ? "email_send_anyway" : "email_cancel", null, { id });
+  return { ok: true };
+}

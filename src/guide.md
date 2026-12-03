@@ -688,6 +688,42 @@ app with rules, the rules decide who can change its data and `data_writes` no lo
 `formelab.kv.mine` isn't affected. An app made since access rules arrived that has no rules can't
 use shared data, Sheets or connectors at all: those calls fail with `rules_required`.
 
+<!-- flag:gmail -->
+### Automations (Gmail)
+
+An app can handle new email in the background, with nobody in it: its owner connects Gmail on
+Formelab's Connected apps → Gmail page and lets the app use the mailbox. Declare what happens in
+`formelab.json` under `"automations"` (no app code runs on the server):
+
+```json
+{
+"records": { "lead": { "prefix": "gmail:lead:", "read": { "owner": "all" } } },
+"automations": {
+  "new_lead": {
+    "on": "gmail.message",
+    "match": { "from": "zillow\\.com" },
+    "extract": { "name": "Name:\\s*(.+)", "phone": { "in": "body", "pattern": "Phone:\\s*([0-9-]+)" } },
+    "save": { "key": "gmail:lead:{{message.thread_id}}", "value": { "name": "{{name}}", "phone": "{{phone}}" }, "merge": true },
+    "reply": { "body": "Hi {{name}}, thanks! When would you like to see it?", "once_per": "{{message.thread_id}}" },
+    "notify": { "title": "New lead: {{name}}" }
+  },
+  "lead_reply": { "on": "gmail.reply", "save": { "key": "gmail:lead:{{message.thread_id}}", "append": { "replies": { "text": "{{message.snippet}}" } } } }
+}
+}
+```
+
+- `on`: `gmail.message` (a new email) or `gmail.reply` (a later email in a thread this app handled).
+- `match`: patterns (case-insensitive regular expressions) on `from`, `to`, `subject`, `body`; all must match. The first matching automation runs.
+- `extract`: a name and a pattern with one group; the group's text becomes `{{name}}`.
+- `save.key` must start with `gmail:`. Records made from email are kept apart: AI tools can't read them. `merge` keeps the record's other fields; `append` adds to a list (the last 100).
+- `reply` answers in the thread, once per `once_per`. Replies are dry runs (shown on the Gmail page, not sent) until the owner turns sending on for the automation.
+- When the automations change, the owner approves them again on the Gmail page before they run.
+- Patterns can't repeat a group that already repeats, like `(a+)+`.
+- `notify` sends a push notification to the owner.
+- Placeholders: your extracted names, `{{message.subject}}`, `{{message.from}}`, `{{message.from_email}}`, `{{message.from_name}}`, `{{message.date}}`, `{{message.snippet}}`, `{{message.body}}`, `{{message.thread_id}}`, `{{mailbox}}`.
+- Read the saved records in the app with `formelab.kv.list("gmail:lead:")`, and give them an access rule like any record.
+<!-- /flag:gmail -->
+
 ## 5. Patterns
 
 ### Dashboard over an external API

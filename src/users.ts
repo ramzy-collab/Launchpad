@@ -1,4 +1,5 @@
 // Admin: list and delete user accounts.
+import { disconnectAll } from "./gmail";
 import { audit } from "./audit";
 import { isOwnerEmail } from "./auth";
 import type { Env, User } from "./env";
@@ -113,8 +114,10 @@ export async function deleteUser(env: Env, admin: User, rawEmail: string) {
  * but isn't their email. Returns how many AI apps were disconnected.
  */
 async function eraseAccount(env: Env, email: string, workosId: string | null, extra: D1PreparedStatement[], standIn = `${DELETED_USER_PREFIX}${randomId("", 10)}`) {
+  await disconnectAll(env, email); // Gmail: revoke at Google, then forget (before the users row goes)
   await env.DB.batch([
     ...extra,
+    env.DB.prepare("DELETE FROM connections WHERE owner_email = ?").bind(email),
     env.DB.prepare("UPDATE mcp_calls SET email = ? WHERE email = ?").bind(standIn, email),
     env.DB.prepare("UPDATE app_visits SET email = ? WHERE email = ?").bind(standIn, email),
     env.DB.prepare("DELETE FROM auth_codes WHERE session_id IN (SELECT id FROM sessions WHERE email = ?)").bind(email),

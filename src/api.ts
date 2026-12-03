@@ -1,4 +1,6 @@
 import { Hono, type Context } from "hono";
+import { gmailOverview, listOutbox, listRuns, resolveEmail, setAutomation } from "./automations";
+import { disconnectMailbox, setGrant } from "./gmail";
 import { removeMemberInSettings } from "./members";
 import { listTokens, mintToken, revokeToken, TOKEN_DEFAULT_TTL_HOURS } from "./auth";
 import type { AppEnv } from "./env";
@@ -290,6 +292,20 @@ export function managementApi(kind: "admin" | "deploy") {
     api.put("/features/:name", async (c) => c.json(await setFlag(c.env, c.get("user"), c.req.param("name"), (await jsonBody(c)).state)));
     api.post("/features/:name/users", async (c) => c.json(await addFlagUser(c.env, c.get("user"), c.req.param("name"), (await jsonBody(c)).email)));
     api.delete("/features/:name/users/:email", async (c) => c.json(await removeFlagUser(c.env, c.get("user"), c.req.param("name"), c.req.param("email"))));
+    // Gmail connections and automations (behind the gmail flag). /connections is the AI apps' list.
+    const gmailFlag = async (c: Context<AppEnv>, next: () => Promise<void>) => {
+      if (!(await flagOn(c.env, "gmail", c.get("user")))) throw err(404, "not_found", "Gmail isn't available yet.", "Check back soon.");
+      await next();
+    };
+    api.use("/gmail", gmailFlag);
+    api.use("/gmail/*", gmailFlag);
+    api.get("/gmail", async (c) => c.json(await gmailOverview(c.env, c.get("user"))));
+    api.delete("/gmail/mailboxes/:id", async (c) => c.json(await disconnectMailbox(c.env, c.get("user"), c.req.param("id"))));
+    api.put("/gmail/mailboxes/:id/apps/:siteId", async (c) => c.json(await setGrant(c.env, c.get("user"), c.req.param("id"), c.req.param("siteId"), await jsonBody(c))));
+    api.patch("/gmail/apps/:siteId/automations/:name", async (c) => c.json(await setAutomation(c.env, c.get("user"), c.req.param("siteId"), c.req.param("name"), await jsonBody(c))));
+    api.get("/gmail/runs", async (c) => c.json(await listRuns(c.env, c.get("user"))));
+    api.get("/gmail/emails", async (c) => c.json(await listOutbox(c.env, c.get("user"))));
+    api.post("/gmail/emails/:id", async (c) => c.json(await resolveEmail(c.env, c.get("user"), c.req.param("id"), (await jsonBody(c)).action)));
     api.get("/connections", async (c) => c.json(await listConnections(c.env, c.get("user").email)));
     api.delete("/connections/:id", async (c) => {
       await revokeConnection(c.env, c.get("user").email, c.req.param("id"));

@@ -15,7 +15,7 @@ import { canManageSite, canViewSite } from "./auth";
 import { aiOrigin } from "./hosts";
 import { listResponses } from "./responses";
 import { sendFromOutside } from "./push";
-import { kvDelete, kvGet, kvList, kvSet } from "./kv";
+import { isGmailKey, kvDelete, kvGet, kvListKept, kvSet, refuseGmailKey } from "./kv";
 import { audit } from "./audit";
 import {
   deleteSite,
@@ -357,7 +357,7 @@ export function buildServer(ctx: Ctx, beforeTools?: (server: McpServer) => void,
     ({ namespace, mount_path, prefix, after }) =>
       run(async () => {
         const site = await dataSite(namespace, mount_path);
-        const { rows, next } = await kvList(ctx.env, { siteId: site.id }, prefix ?? "", after ?? "");
+        const { rows, next } = await kvListKept(ctx.env, { siteId: site.id }, prefix ?? "", after ?? "", (r) => !isGmailKey(r.key));
         return { note: UNTRUSTED_DATA, rows, next };
       }),
   );
@@ -372,6 +372,7 @@ export function buildServer(ctx: Ctx, beforeTools?: (server: McpServer) => void,
     ({ namespace, mount_path, key }) =>
       run(async () => {
         const site = await dataSite(namespace, mount_path);
+        refuseGmailKey(key);
         return { note: UNTRUSTED_DATA, key, ...(await kvGet(ctx.env, { siteId: site.id }, key)) };
       }),
   );
@@ -393,6 +394,7 @@ export function buildServer(ctx: Ctx, beforeTools?: (server: McpServer) => void,
     ({ namespace, mount_path, key, value }) =>
       run(async () => {
         const site = await dataSite(namespace, mount_path);
+        refuseGmailKey(key);
         const res = await kvSet(ctx.env, { siteId: site.id }, key, JSON.stringify(value));
         await logData(site, "kv_set", key);
         return res;
@@ -411,6 +413,7 @@ export function buildServer(ctx: Ctx, beforeTools?: (server: McpServer) => void,
     ({ namespace, mount_path, key }) =>
       run(async () => {
         const site = await dataSite(namespace, mount_path);
+        refuseGmailKey(key);
         const res = await kvDelete(ctx.env, { siteId: site.id }, key);
         await logData(site, "kv_delete", key);
         return res;

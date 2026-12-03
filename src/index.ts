@@ -7,7 +7,9 @@ import { connectPage } from "./dashboard/connect";
 import { SERVICES_SPRITE } from "./dashboard/services";
 import { appIcon } from "./icons";
 import { sheetsCallback, sheetsConnect } from "./sheets";
-import { connectedPage, connectorPage } from "./dashboard/connected";
+import { connectedPage, connectorPage, gmailPage } from "./dashboard/connected";
+import { gmailCallback, gmailConnect } from "./gmail";
+import { runScheduled } from "./automations";
 import { enabledFlags, withFlags } from "./flags";
 import { accountPage, appActivityPage, appResponsesCsv, appSettingsPage, dashboardPage, installPage, keysPage, newAppPage, spacesPage } from "./dashboard/page";
 import { homePage } from "./dashboard/home";
@@ -256,6 +258,16 @@ webApp.get("/new", newAppPage);
 webApp.get("/spaces", spacesPage);
 webApp.get("/connect", connectPage);
 webApp.get("/connected", connectedPage);
+// Gmail connections and automations (behind the gmail flag; staging only for now).
+const gmailFlag = async (c: Context<AppEnv>, next: () => Promise<void>) => {
+  if (!c.get("features").has("gmail")) return notFoundPage();
+  await next();
+};
+webApp.use("/connections/gmail/*", gmailFlag);
+webApp.use("/connected/gmail", gmailFlag);
+webApp.get("/connections/gmail/connect", gmailConnect);
+webApp.get("/connections/gmail/callback", gmailCallback);
+webApp.get("/connected/gmail", gmailPage);
 webApp.get("/connected/:name", connectorPage);
 // Google Sheets sign-in (connected apps; behind the connected_apps flag).
 webApp.use("/services/*", async (c, next) => {
@@ -432,6 +444,10 @@ async function appsHost(req: Request, env: Env, ctx: ExecutionContext, label: st
 // ---------------------------------------------------------------------------
 
 export default {
+  /** Cron (staging: every minute): background automations. */
+  async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    ctx.waitUntil(runScheduled(env));
+  },
   async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(req.url);
     switch (hostKind(url.hostname, env)) {
