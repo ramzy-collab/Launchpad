@@ -30,6 +30,11 @@ export interface Env {
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
   WORKOS_API_KEY?: string;
+  /** The Gmail connection's Google OAuth client (Internal audience, its own project; src/gmail.ts). */
+  GMAIL_CLIENT_ID?: string;
+  GMAIL_CLIENT_SECRET?: string;
+  /** Workspace domains whose people may connect Gmail, comma-separated (e.g. "joinax.com"). Unset: nobody. */
+  GMAIL_ALLOWED_DOMAINS?: string;
   /** Notification emails: Cloudflare Email Service's send_email binding, and the sender, e.g. "Formelab <hello@formelab.ai>". */
   EMAIL?: SendEmail;
   EMAIL_FROM?: string;

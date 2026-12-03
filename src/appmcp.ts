@@ -14,7 +14,7 @@ import type { AppEnv, Env, User } from "./env";
 import { ApiError, errorBody } from "./errors";
 import { flagOnForOwner } from "./flags";
 import { aiOrigin, appsLabelOf, siteOrigin } from "./hosts";
-import { kvDelete, kvGet, kvListKept, kvSet } from "./kv";
+import { isGmailKey, kvDelete, kvGet, kvListKept, kvSet, refuseGmailKey } from "./kv";
 import { appSignInName } from "./login";
 import { appAccess } from "./members";
 import { consentCsp, initializeClientName, MCP_SCOPE, userAgentClient, type McpProps } from "./oauth";
@@ -209,7 +209,7 @@ function recordTools(server: McpServer, a: AppCall, type: string, rule: RecordRu
       },
       ({ after }) =>
         run(a, `list_${type}`, async () => {
-          const { rows, next } = await kvListKept(a.env, scope, rule.prefix, after === undefined ? "" : keyOf(after), (r) => mayRead(a.rules, a.who, r.key, r.value));
+          const { rows, next } = await kvListKept(a.env, scope, rule.prefix, after === undefined ? "" : keyOf(after), (r) => !isGmailKey(r.key) && mayRead(a.rules, a.who, r.key, r.value));
           return { note: UNTRUSTED, records: rows.map((r) => ({ id: r.key.slice(rule.prefix.length), value: r.value, updatedAt: r.updatedAt })), next: next === null ? null : next.slice(rule.prefix.length) };
         }),
     );
@@ -224,6 +224,7 @@ function recordTools(server: McpServer, a: AppCall, type: string, rule: RecordRu
       ({ id }) =>
         run(a, `get_${type}`, async () => {
           const key = keyOf(id);
+          refuseGmailKey(key);
           const found = await kvGet(a.env, scope, key);
           // Someone else's record looks missing, as in the app.
           if (!mayRead(a.rules, a.who, key, found.value)) throw new ApiError(404, "not_found", `There's no ${type} record "${id ?? ""}" you can see.`, `List them with list_${type}.`);
@@ -245,6 +246,7 @@ function recordTools(server: McpServer, a: AppCall, type: string, rule: RecordRu
       ({ id, value }) =>
         run(a, `save_${type}`, async () => {
           const key = keyOf(id);
+          refuseGmailKey(key);
           const res = await kvSet(a.env, scope, key, JSON.stringify(value), checkWrite(a.rules, a.who, key, value));
           await logged(a, "kv_set", key);
           return res;
@@ -261,6 +263,7 @@ function recordTools(server: McpServer, a: AppCall, type: string, rule: RecordRu
       ({ id }) =>
         run(a, `delete_${type}`, async () => {
           const key = keyOf(id);
+          refuseGmailKey(key);
           const res = await kvDelete(a.env, scope, key, checkWrite(a.rules, a.who, key, undefined));
           await logged(a, "kv_delete", key);
           return res;
@@ -283,14 +286,18 @@ function openTools(server: McpServer, a: AppCall) {
     },
     ({ prefix, after }) =>
       run(a, "list_data", async () => {
-        const { rows, next } = await kvListKept(a.env, scope, prefix ?? "", after ?? "", () => true);
+        const { rows, next } = await kvListKept(a.env, scope, prefix ?? "", after ?? "", (r) => !isGmailKey(r.key));
         return { note: UNTRUSTED, rows, next };
       }),
   );
   server.registerTool(
     "get_data",
     { title: "Get one key", description: `Read one key of ${name}'s data.`, inputSchema: { key: z.string() }, annotations: { readOnlyHint: true } },
-    ({ key }) => run(a, "get_data", async () => ({ note: UNTRUSTED, key, ...(await kvGet(a.env, scope, key)) })),
+    ({ key }) =>
+      run(a, "get_data", async () => {
+        refuseGmailKey(key);
+        return { note: UNTRUSTED, key, ...(await kvGet(a.env, scope, key)) };
+      }),
   );
   if (a.readOnly) return;
   server.registerTool(
@@ -303,6 +310,7 @@ function openTools(server: McpServer, a: AppCall) {
     },
     ({ key, value }) =>
       run(a, "save_data", async () => {
+        refuseGmailKey(key);
         const res = await kvSet(a.env, scope, key, JSON.stringify(value));
         await logged(a, "kv_set", key);
         return res;
@@ -318,6 +326,7 @@ function openTools(server: McpServer, a: AppCall) {
     },
     ({ key }) =>
       run(a, "delete_data", async () => {
+        refuseGmailKey(key);
         const res = await kvDelete(a.env, scope, key);
         await logged(a, "kv_delete", key);
         return res;

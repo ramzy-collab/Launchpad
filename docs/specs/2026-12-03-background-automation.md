@@ -1,11 +1,35 @@
 # Background automation and bring-your-own-provider integrations
 
-Status: **proposal, awaiting approval.** Nothing in this document is built, provisioned or deployed.
+Status: **approved in its lean form and built for staging** (see the update below). Production is not deployed.
 Research and architecture only. Written Dec 3, 2026. **Revised the same day after a live, read-only
 audit** of the Cloudflare account, the Google Cloud organization and the production database (see
 the [Google infrastructure audit](2026-12-03-google-infrastructure-audit.md)). Revised sections:
 1, 2.4, 8.6, 9, 10, 13, 14, 15, 16. Labels: **live** (seen in the accounts), **docs** (official
 documentation), **repo** (this repository), **unverified**.
+
+
+> **Update, Dec 3, 2026: approved and built for staging ("Internal and lean").** The decisions below
+> replace the proposal where they differ; the rest of this document stays as background.
+>
+> - **Gmail only, joinax.com only**: a new Internal project, *Formelab Gmail Internal*, with only the
+>   Gmail API and one web client (staging redirect `https://app.formelab-staging.com/connections/gmail/callback`).
+>   `formelab-511505`, Sheets and WorkOS are untouched. No Google billing, Pub/Sub or service accounts.
+> - **Polling, not push**: one shared Cron every minute (`[env.staging.triggers]`, staging only)
+>   polls each mailbox that an app may use in the background, with Gmail's history cursor
+>   (`history.list`, INBOX, up to 5 pages a tick), and a bounded look back (3 days, 100 messages,
+>   deduplicated) if the cursor expires. Section 5.6 (push first) and the Pub/Sub parts of 3, 4 and 8 are deferred.
+> - **No Queue yet**: runs, retries (3, with backoff) and dead letters live in D1 (`automation_runs`).
+>   A Queue is added when one tick can't keep up (about 25 mailboxes a minute today; raise
+>   `CONNECTIONS_PER_TICK` first). Incremental cost at AXCRM's size: **$0** (inside Workers Paid).
+> - **Built** (migration `0033_gmail_automations.sql`, `src/gmail.ts`, `src/automations.ts`,
+>   `src/automationspec.ts`): connect with read access first, Allow sending later (incremental
+>   consent); per-app grants (read, send, background); declarative automations in `formelab.json`
+>   (match, extract, save under `gmail:`, reply once per thread, notify); thread-aware replies and
+>   reply detection; an outbox that never resends an uncertain email (checked in Sent by
+>   `X-Formelab-Send-Id`, then left for the owner); dry run by default; caps (section 10's numbers);
+>   flags `gmail` (everything) and `gmail_live_send` (the send kill switch, off on staging);
+>   Gmail-derived records hidden from MCP (`gmail:` keys). Test plan:
+>   `docs/test-plans/2026-12-03-gmail-automations.md`.
 
 Contents:
 

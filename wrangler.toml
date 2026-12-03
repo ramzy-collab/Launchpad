@@ -105,6 +105,12 @@ DOMAIN = "formelab-staging.com"
 APP_DOMAIN = "formelab-staging.app"
 ENVIRONMENT = "staging"
 EMAIL_FROM = "Formelab staging <hello@formelab-staging.com>"
+# Gmail connections (src/gmail.ts): only these Workspace domains. GMAIL_CLIENT_ID/SECRET are secrets.
+GMAIL_ALLOWED_DOMAINS = "joinax.com"
+
+# Background automations (src/automations.ts): staging only until production is approved.
+[env.staging.triggers]
+crons = ["* * * * *"]
 
 [[env.staging.d1_databases]]
 binding = "DB"
@@ -165,6 +171,7 @@ routes = []
 DOMAIN = "localhost"
 APP_DOMAIN = "apps.localhost"
 ENVIRONMENT = "dev"
+GMAIL_ALLOWED_DOMAINS = "joinax.com"
 
 [[env.dev.d1_databases]]
 binding = "DB"

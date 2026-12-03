@@ -723,6 +723,8 @@
         return { title: "Delete " + btn.dataset.label + "?", text: (apps ? apps + (apps === 1 ? " app stops" : " apps stop") + " being able to use it. " : "") + "The key is deleted and can't be brought back.", yes: "Delete", danger: true };
       case "token-revoke":
         return { title: "Revoke this key?", text: "Anything using it will stop working.", yes: "Revoke key", danger: true };
+      case "api-call":
+        return btn.dataset.confirmTitle ? { title: btn.dataset.confirmTitle, text: btn.dataset.confirmText, yes: btn.dataset.confirmYes || "Continue", danger: btn.dataset.danger === "true" } : null;
     }
     return null;
   }
@@ -770,6 +772,12 @@
         var n = r.moves.length;
         flashNext(n === 1 ? "Done. " + r.moves[0].name + " is a connector now." : "Done. Your saved keys are " + n + " connectors now.");
         location.reload();
+      });
+    } else if (action === "api-call") {
+      // Generic: data-method, data-path (under the management API), optional data-body (JSON) and data-done.
+      p = api(btn.dataset.method, btn.dataset.path, btn.dataset.body ? JSON.parse(btn.dataset.body) : undefined).then(function () {
+        show(btn.dataset.done || "Saved.");
+        reloadSoon();
       });
     } else if (action === "token-revoke") {
       p = api("DELETE", "/tokens/" + encodeURIComponent(btn.dataset.id)).then(function () { show("Key revoked."); reloadSoon(); });

@@ -39,6 +39,16 @@ export const FLAGS = {
     description:
       "Apps send notifications to the phones and computers of people who use them, even while the app is closed (formelab.notifications), with no setup per app. iPhones need the app added to the Home Screen first. Follows the app's owner. Off: the SDK reports notifications as unavailable and sending fails with not_available.",
   },
+  gmail: {
+    label: "Gmail connections and automations",
+    description:
+      "People at an allowed Workspace domain (GMAIL_ALLOWED_DOMAINS) connect mailboxes under Connected apps, grant them to their apps, and the apps' automations (formelab.json) run in the background on new emails: save records, notify, and reply in dry run. Follows the app's owner. Off: nothing is polled or run, and the Gmail page answers not found.",
+  },
+  gmail_live_send: {
+    label: "Gmail automations send real emails",
+    description:
+      "The kill switch for outbound email. On: automations set to Live send from the owner's mailbox. Off: every email stays a dry run, and emails waiting to go out are cancelled. Follows the app's owner.",
+  },
 } as const;
 
 export type FlagName = keyof typeof FLAGS;

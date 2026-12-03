@@ -1,12 +1,22 @@
 # Google infrastructure audit for Gmail automations
 
-Status: **research only, awaiting approval.** Follow-up to
+Status: **option D approved; staging built** (update below). Follow-up to
 [Background automation and integrations](2026-12-03-background-automation.md). Written Dec 3,
 2026; **revised the same day after a live, read-only audit** of the Google Cloud organization, the
 Cloudflare account and the production database. No Google Cloud project, API, OAuth client, service
 account, IAM binding, billing setting or Pub/Sub resource was created or changed. No Cloudflare
 resource, binding or setting was changed. No code, migration or deployment. The `gcloud` sign-in
 used for the audit was revoked at the end (`gcloud auth revoke`).
+
+
+> **Update, Dec 3, 2026: option D chosen and set up by the owner.** Project *Formelab Gmail Internal*
+> (joinax.com organization), Gmail API only, Internal audience with `openid`, `userinfo.email`,
+> `gmail.readonly` and `gmail.send`; one web client, "Formelab Gmail – Staging", whose only redirect is
+> `https://app.formelab-staging.com/connections/gmail/callback`; Gmail API set to Unrestricted for
+> internal apps in the Workspace. The client's id and secret are the staging Worker secrets
+> `GMAIL_CLIENT_ID` and `GMAIL_CLIENT_SECRET` (never in the repository or logs). Section 5.2's
+> polling flow is what was built (every minute); 5.3 (Pub/Sub) stays deferred. A production client
+> (redirect `https://app.formelab.ai/connections/gmail/callback`) is added only when production is approved.
 
 Evidence labels used throughout:
 

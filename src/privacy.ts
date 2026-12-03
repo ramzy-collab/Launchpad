@@ -45,6 +45,7 @@ const BODY = `
 
 <h2>Google user data</h2>
 <p>When you connect Google Sheets, Formelab uses that access only so the apps you choose can read and write the spreadsheets you allow, and for nothing else. Formelab's use and transfer of information received from Google APIs adheres to the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements.</p>
+<p>When you connect Gmail, Formelab reads new emails in the mailboxes you connect only to run the automations of the apps you give them to (save a record, reply in the thread, notify you), and sends email only from apps you allow to send. Formelab keeps message ids, not your emails; records your apps save from email stay in those apps and aren't shown to AI tools connected to Formelab. No person at Formelab reads your email, and it isn't used to train AI or for ads. You can disconnect at any time, which removes Formelab's access at Google.</p>
 
 <h2>Cookies</h2>
 <p>Formelab only sets cookies it needs to work: to keep you signed in, to finish signing in safely, to remember your last sign-in method, and to let a public link open an app. We don't use advertising or tracking cookies.</p>

@@ -1,0 +1,494 @@
+// Gmail connections and background automations, against a stand-in for Google (no real mail).
+import { env } from "cloudflare:workers";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { runScheduled } from "../src/automations";
+import { buildRaw, normalizeText, parseMessage } from "../src/gmail";
+import { call, ICON_PAGE, onOutbound, OWNER, publishZip, uniq } from "./helpers";
+
+const READ = "https://www.googleapis.com/auth/gmail.readonly";
+const SEND = "https://www.googleapis.com/auth/gmail.send";
+const b64u = (s: string) => btoa(String.fromCharCode(...new TextEncoder().encode(s))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const idToken = (c: Record<string, unknown>) => `x.${b64u(JSON.stringify({ iss: "https://accounts.google.com", aud: "gmail-client.apps.googleusercontent.com", email_verified: true, ...c }))}.y`;
+
+interface Msg {
+  id: string;
+  threadId: string;
+  from: string;
+  subject: string;
+  body: string;
+  internalDate?: number;
+  labelIds?: string[];
+}
+/** The fake mailbox: what Google answers, and what Formelab asked. */
+const g = {
+  account: "",
+  hd: "joinax.com" as string | undefined,
+  scope: `openid ${READ}`,
+  expiresIn: 3600,
+  refreshOk: true,
+  historyId: 100,
+  history: [] as { id: string; message: Msg }[],
+  historyGone: false,
+  messages: new Map<string, Msg>(),
+  sendStatus: 200,
+  sent: [] as { raw: string; threadId?: string }[],
+  sentSearch: [] as { id: string; sendId: string }[],
+  calls: [] as string[],
+  revoked: 0,
+};
+
+function mockGoogle() {
+  onOutbound(async (req) => {
+    const url = new URL(req.url);
+    const body = req.method === "GET" ? "" : await req.text();
+    g.calls.push(`${req.method} ${url.pathname}${url.search}`);
+    if (url.href === "https://oauth2.googleapis.com/token") {
+      const p = new URLSearchParams(body);
+      if (p.get("grant_type") === "authorization_code") {
+        if (p.get("code") !== "good" || p.get("client_secret") !== "gmail-secret" || !p.get("code_verifier")) return Response.json({ error: "invalid_grant" }, { status: 400 });
+        if (p.get("redirect_uri") !== "https://app.example.com/connections/gmail/callback") return Response.json({ error: "redirect_uri_mismatch" }, { status: 400 });
+        return Response.json({ access_token: "at-1", expires_in: g.expiresIn, refresh_token: "rt-1", scope: g.scope, id_token: idToken({ email: g.account, ...(g.hd ? { hd: g.hd } : {}) }) });
+      }
+      if (p.get("grant_type") === "refresh_token") return g.refreshOk ? Response.json({ access_token: "at-2", expires_in: 3600 }) : Response.json({ error: "invalid_grant" }, { status: 400 });
+    }
+    if (url.href === "https://oauth2.googleapis.com/revoke") {
+      g.revoked++;
+      return new Response("");
+    }
+    if (url.hostname === "gmail.googleapis.com") {
+      const path = url.pathname.replace("/gmail/v1/users/me", "");
+      if (path === "/profile") return Response.json({ emailAddress: g.account, historyId: String(g.historyId) });
+      if (path === "/history") {
+        if (g.historyGone) return Response.json({ error: { code: 404, errors: [{ reason: "notFound" }] } }, { status: 404 });
+        const start = Number(url.searchParams.get("startHistoryId"));
+        const items = g.history.filter((h) => Number(h.id) > start);
+        return Response.json({ history: items.map((h) => ({ id: h.id, messagesAdded: [{ message: { id: h.message.id, threadId: h.message.threadId, labelIds: ["INBOX"] } }] })), historyId: String(g.historyId) });
+      }
+      if (path === "/messages/send") {
+        if (g.sendStatus !== 200) return new Response("{}", { status: g.sendStatus });
+        const j = JSON.parse(body) as { raw: string; threadId?: string };
+        g.sent.push(j);
+        return Response.json({ id: `sent-${g.sent.length}`, threadId: j.threadId ?? "t-new" });
+      }
+      if (path === "/messages") {
+        const q = url.searchParams.get("q") ?? "";
+        if (q.startsWith("in:sent")) return Response.json({ messages: g.sentSearch.map((s) => ({ id: s.id })) });
+        return Response.json({ messages: [...g.messages.values()].map((m) => ({ id: m.id, threadId: m.threadId })) });
+      }
+      const id = decodeURIComponent(path.split("/")[2] ?? "");
+      if (url.searchParams.get("format") === "metadata") {
+        const s = g.sentSearch.find((x) => x.id === id);
+        return Response.json({ id, payload: { headers: s ? [{ name: "X-Formelab-Send-Id", value: s.sendId }] : [] } });
+      }
+      const m = g.messages.get(id);
+      if (!m) return Response.json({ error: { code: 404 } }, { status: 404 });
+      return Response.json({
+        id: m.id,
+        threadId: m.threadId,
+        internalDate: String(m.internalDate ?? Date.now()),
+        labelIds: m.labelIds ?? ["INBOX"],
+        snippet: m.body.slice(0, 50),
+        payload: {
+          mimeType: "multipart/alternative",
+          headers: [
+            { name: "From", value: m.from },
+            { name: "To", value: g.account },
+            { name: "Subject", value: m.subject },
+            { name: "Message-ID", value: `<${m.id}@mail.example>` },
+          ],
+          parts: [{ mimeType: "text/plain", headers: [{ name: "Content-Type", value: "text/plain; charset=UTF-8" }], body: { data: b64u(m.body) } }],
+        },
+      });
+    }
+    return new Response("unexpected", { status: 599 });
+  });
+}
+
+/** A new email arriving in the fake inbox. */
+function arrive(m: Msg) {
+  g.messages.set(m.id, m);
+  g.historyId++;
+  g.history.push({ id: String(g.historyId), message: m });
+}
+
+const cookieFrom = (res: Response, name: string) => res.headers.getSetCookie().map((c) => c.split(";")[0]!).find((c) => c.startsWith(name + "=") && c.length > name.length + 1) ?? null;
+
+async function connect(as: string, query = "", code = "good") {
+  const start = await call(`/app/connections/gmail/connect${query}`, { as });
+  expect(start.status).toBe(302);
+  const google = new URL(start.headers.get("location")!);
+  if (google.origin !== "https://accounts.google.com") return { google, cb: start };
+  const cb = await call(`/app/connections/gmail/callback?code=${code}&state=${google.searchParams.get("state")}`, { as, headers: { cookie: cookieFrom(start, "__Host-fl_gmail")! } });
+  return { google, cb };
+}
+
+const AUTOMATIONS = {
+  new_lead: {
+    on: "gmail.message",
+    match: { from: "zillow\\.com" },
+    extract: { name: "Name:\\s*(.+)", phone: { in: "body", pattern: "Phone:\\s*([0-9-]+)" } },
+    save: { key: "gmail:lead:{{message.thread_id}}", value: { name: "{{name}}", phone: "{{phone}}", subject: "{{message.subject}}" }, merge: true },
+    reply: { body: "Hi {{name}}, thanks for asking. When can you see it?", once_per: "{{message.thread_id}}" },
+  },
+  lead_reply: {
+    on: "gmail.reply",
+    save: { key: "gmail:lead:{{message.thread_id}}", append: { replies: { at: "{{message.date}}", text: "{{message.snippet}}" } } },
+  },
+};
+
+async function setup() {
+  // Earlier tests' mailboxes would poll in the same tick: park them.
+  await env.DB.prepare("UPDATE connections SET status = 'parked'").run();
+  const me = `ada-${uniq()}@joinax.com`;
+  g.account = me;
+  g.hd = "joinax.com";
+  g.scope = `openid ${READ}`;
+  g.expiresIn = 3600;
+  g.refreshOk = true;
+  g.history = [];
+  g.historyGone = false;
+  g.messages.clear();
+  g.sent = [];
+  g.sentSearch = [];
+  g.sendStatus = 200;
+  g.calls = [];
+  await call("/_api/admin/whoami", { as: me });
+  expect((await call(`/_api/admin/features/gmail/users`, { as: OWNER, method: "POST", json: { email: me } })).status).toBe(200);
+  const ns = uniq();
+  const res = await publishZip(me, ns, "crm", { "index.html": ICON_PAGE("crm"), "formelab.json": JSON.stringify({ records: { lead: { prefix: "lead:", read: { owner: "all" } } }, automations: AUTOMATIONS }) }, {}, { newApp: true });
+  expect(res.status, await res.clone().text()).toBeLessThan(300);
+  const site = (await env.DB.prepare("SELECT id FROM sites WHERE namespace = ?").bind(ns).first<{ id: string }>())!;
+  return { me, ns, siteId: site.id };
+}
+const mailbox = async (me: string) => (await env.DB.prepare("SELECT * FROM connections WHERE owner_email = ?").bind(me).first<{ id: string; history_id: string | null; status: string; ciphertext: string; scopes: string }>())!;
+const grant = (me: string, cid: string, siteId: string, json: unknown) => call(`/_api/admin/gmail/mailboxes/${cid}/apps/${siteId}`, { as: me, method: "PUT", json });
+const runs = (siteId: string) => env.DB.prepare("SELECT trigger, status, automation, error FROM automation_runs WHERE site_id = ? ORDER BY created_at").bind(siteId).all<{ trigger: string; status: string; automation: string | null; error: string | null }>().then((r) => r.results);
+const outbox = (siteId: string) => env.DB.prepare("SELECT * FROM outbox WHERE site_id = ?").bind(siteId).all<{ id: string; status: string; to_email: string; subject: string; body: string; updated_at: number }>().then((r) => r.results);
+/** A tick, with leases and backoff cleared so the test needn't wait. */
+async function tick() {
+  await env.DB.prepare("UPDATE connections SET lease_until = NULL, backoff_until = NULL").run();
+  await env.DB.prepare("UPDATE automation_runs SET next_at = 0 WHERE status = 'failed'").run();
+  await runScheduled(env);
+}
+
+beforeAll(mockGoogle);
+afterEach(() => mockGoogle());
+
+describe("Gmail: connecting", () => {
+  it("signs in with exact redirect, PKCE, offline access and read-only scope, and stores the tokens encrypted", async () => {
+    const { me } = await setup();
+    const { google, cb } = await connect(me);
+    expect(google.searchParams.get("redirect_uri")).toBe("https://app.example.com/connections/gmail/callback");
+    expect(google.searchParams.get("client_id")).toBe("gmail-client.apps.googleusercontent.com");
+    expect(google.searchParams.get("code_challenge_method")).toBe("S256");
+    expect(google.searchParams.get("access_type")).toBe("offline");
+    expect(google.searchParams.get("hd")).toBe("joinax.com");
+    expect(google.searchParams.get("scope")).toContain(READ);
+    expect(google.searchParams.get("scope")).not.toContain(SEND);
+    expect(cb.headers.get("location")).toBe("/connected/gmail?gmail=connected");
+    const row = await mailbox(me);
+    expect(row.status).toBe("active");
+    expect(row.ciphertext).not.toContain("rt-1");
+    expect(row.history_id).toBeNull();
+    // The page and the API show the mailbox, never a token.
+    const page = await (await call("/app/connected/gmail", { as: me })).text();
+    expect(page).toContain(me);
+    expect(page).not.toContain("rt-1");
+    expect(JSON.stringify(await (await call("/_api/admin/gmail", { as: me })).json())).not.toContain("at-1");
+  });
+
+  it("rejects Google accounts outside the allowed Workspace domain, and revokes what Google gave", async () => {
+    const { me } = await setup();
+    g.account = "someone@gmail.com";
+    g.hd = undefined;
+    const before = g.revoked;
+    const { cb } = await connect(me);
+    expect(cb.headers.get("location")).toBe("/connected/gmail?gmail=not_allowed");
+    expect(g.revoked).toBe(before + 1);
+    expect(await env.DB.prepare("SELECT 1 FROM connections WHERE owner_email = ?").bind(me).first()).toBeNull();
+    // A Workspace address at another domain, too.
+    g.account = "x@other.com";
+    g.hd = "other.com";
+    expect((await connect(me)).cb.headers.get("location")).toBe("/connected/gmail?gmail=not_allowed");
+  });
+
+  it("refuses Formelab accounts outside the domain before going to Google, and hides Gmail without the flag", async () => {
+    const outsider = `o-${uniq()}@example.com`;
+    await call("/_api/admin/whoami", { as: outsider });
+    expect((await call("/app/connected/gmail", { as: outsider })).status).toBe(404);
+    expect((await call("/_api/admin/gmail", { as: outsider })).status).toBe(404);
+    await call(`/_api/admin/features/gmail/users`, { as: OWNER, method: "POST", json: { email: outsider } });
+    const start = await call("/app/connections/gmail/connect", { as: outsider });
+    expect(start.headers.get("location")).toBe("/connected/gmail?gmail=not_allowed");
+  });
+
+  it("refuses a callback with the wrong state or from another person's sign-in", async () => {
+    const { me } = await setup();
+    const start = await call("/app/connections/gmail/connect", { as: me });
+    const cookie = cookieFrom(start, "__Host-fl_gmail")!;
+    const state = new URL(start.headers.get("location")!).searchParams.get("state");
+    expect((await call(`/app/connections/gmail/callback?code=good&state=wrong`, { as: me, headers: { cookie } })).headers.get("location")).toBe("/connected/gmail?gmail=expired");
+    const other = `b-${uniq()}@joinax.com`;
+    await call("/_api/admin/whoami", { as: other });
+    await call(`/_api/admin/features/gmail/users`, { as: OWNER, method: "POST", json: { email: other } });
+    expect((await call(`/app/connections/gmail/callback?code=good&state=${state}`, { as: other, headers: { cookie } })).headers.get("location")).toBe("/connected/gmail?gmail=expired");
+  });
+
+  it("asks for sending only when allowed, for the same account, and keeps the grant owner-only", async () => {
+    const { me, siteId } = await setup();
+    await connect(me);
+    const { id } = await mailbox(me);
+    expect((await grant(me, id, siteId, { read: true, background: true, send: true })).status).toBe(409);
+    g.scope = `openid ${READ} ${SEND}`;
+    const { google, cb } = await connect(me, `?send=${id}`);
+    expect(google.searchParams.get("scope")).toContain(SEND);
+    expect(google.searchParams.get("include_granted_scopes")).toBe("true");
+    expect(google.searchParams.get("login_hint")).toBe(me);
+    expect(cb.headers.get("location")).toBe("/connected/gmail?gmail=send_allowed");
+    expect((await mailbox(me)).scopes).toContain(SEND);
+    expect((await grant(me, id, siteId, { read: true, background: true, send: true })).status).toBe(200);
+    // Someone else can't use the mailbox, or give it to their own app.
+    const other = `c-${uniq()}@joinax.com`;
+    await call("/_api/admin/whoami", { as: other });
+    await call(`/_api/admin/features/gmail/users`, { as: OWNER, method: "POST", json: { email: other } });
+    expect((await grant(other, id, siteId, { read: true })).status).toBe(404);
+    expect((await call(`/_api/admin/gmail/mailboxes/${id}`, { as: other, method: "DELETE" })).status).toBe(404);
+  });
+
+  it("disconnects: revoked at Google, waiting emails dropped, tokens gone", async () => {
+    const { me } = await setup();
+    await connect(me);
+    const { id } = await mailbox(me);
+    const before = g.revoked;
+    expect((await call(`/_api/admin/gmail/mailboxes/${id}`, { as: me, method: "DELETE" })).status).toBe(200);
+    expect(g.revoked).toBe(before + 1);
+    expect(await env.DB.prepare("SELECT 1 FROM connections WHERE id = ?").bind(id).first()).toBeNull();
+  });
+});
+
+describe("Gmail: background automations", () => {
+  async function ready() {
+    const s = await setup();
+    await connect(s.me);
+    const c = await mailbox(s.me);
+    expect((await grant(s.me, c.id, s.siteId, { read: true, background: true })).status).toBe(200);
+    return { ...s, cid: c.id };
+  }
+  const lead = (id: string, threadId = `t-${id}`) => ({ id, threadId, from: "Zillow <leads@zillow.com>", subject: "New lead for 12 Elm St", body: "Name: Grace​ Hopper\nPhone: 617-555-0100", internalDate: Date.now() + 1000 });
+
+  it("starts from the mailbox's current point: email already there is never handled", async () => {
+    const { me, siteId } = await ready();
+    g.messages.set("old-1", { ...lead("old-1"), internalDate: Date.now() - 86_400_000 });
+    await tick();
+    expect((await mailbox(me)).history_id).toBe(String(g.historyId));
+    expect(await runs(siteId)).toEqual([]);
+  });
+
+  it("detects new mail with no browser open, saves the lead, and drafts a dry-run reply in the thread", async () => {
+    const { siteId } = await ready();
+    await tick(); // cursor
+    arrive(lead("m1"));
+    await tick();
+    expect(await runs(siteId)).toEqual([{ trigger: "gmail.message", status: "done", automation: "new_lead", error: null }]);
+    const rec = await env.DB.prepare("SELECT value FROM kv WHERE site_id = ? AND key = 'gmail:lead:t-m1'").bind(siteId).first<{ value: string }>();
+    expect(JSON.parse(rec!.value)).toEqual({ name: "Grace Hopper", phone: "617-555-0100", subject: "New lead for 12 Elm St" });
+    const [o] = await outbox(siteId);
+    expect(o).toMatchObject({ status: "dry_run", to_email: "leads@zillow.com", subject: "Re: New lead for 12 Elm St" });
+    expect(o!.body).toBe("Hi Grace Hopper, thanks for asking. When can you see it?");
+    expect(g.calls.some((c) => c.includes("/messages/send"))).toBe(false);
+  });
+
+  it("never duplicates: overlapping history, a second message in the thread and a lost cursor add no runs or emails", async () => {
+    const { me, siteId } = await ready();
+    await tick();
+    arrive(lead("m1"));
+    await tick();
+    // Google hands the same message again (the cursor didn't move, as after a crash).
+    await env.DB.prepare("UPDATE connections SET history_id = '100' WHERE owner_email = ?").bind(me).run();
+    await tick();
+    // A lost cursor: recovery lists the inbox again.
+    g.historyGone = true;
+    await tick();
+    g.historyGone = false;
+    expect(await runs(siteId)).toHaveLength(1);
+    expect(await outbox(siteId)).toHaveLength(1);
+  });
+
+  it("detects replies in threads the app handled", async () => {
+    const { siteId } = await ready();
+    await tick();
+    arrive(lead("m1"));
+    await tick();
+    arrive({ id: "m2", threadId: "t-m1", from: "Grace <grace@example.com>", subject: "Re: New lead", body: "Saturday works", internalDate: Date.now() + 2000 });
+    await tick();
+    const r = await runs(siteId);
+    expect(r.map((x) => `${x.trigger}:${x.status}:${x.automation}`)).toEqual(["gmail.message:done:new_lead", "gmail.reply:done:lead_reply"]);
+    const rec = await env.DB.prepare("SELECT value FROM kv WHERE site_id = ? AND key = 'gmail:lead:t-m1'").bind(siteId).first<{ value: string }>();
+    expect(JSON.parse(rec!.value).replies).toHaveLength(1);
+    expect(await outbox(siteId)).toHaveLength(1); // once per thread
+  });
+
+  it("skips mail from before the app had the mailbox and the mailbox's own messages", async () => {
+    const { me, siteId } = await ready();
+    await tick();
+    arrive({ ...lead("m1"), internalDate: Date.now() - 3_600_000 });
+    arrive({ ...lead("m2"), from: me });
+    await tick();
+    expect((await runs(siteId)).map((r) => r.status)).toEqual(["skipped", "skipped"]);
+    expect(await outbox(siteId)).toEqual([]);
+  });
+
+  it("keeps live sending off without the gmail_live_send flag", async () => {
+    const { me, siteId } = await ready();
+    const res = await call(`/_api/admin/gmail/apps/${siteId}/automations/new_lead`, { as: me, method: "PATCH", json: { mode: "live" } });
+    expect(res.status).toBe(409);
+    expect((await res.json<{ error: { code: string } }>()).error.code).toBe("live_send_off");
+  });
+
+  it("marks a revoked sign-in for reconnect and stops polling it", async () => {
+    const { me } = await ready();
+    await env.DB.prepare("UPDATE connections SET history_id = '100' WHERE owner_email = ?").bind(me).run();
+    // Expire the access token so the next tick refreshes it, and Google refuses.
+    g.refreshOk = false;
+    const c = await mailbox(me);
+    const { decryptSecret, encryptSecret } = await import("../src/secrets");
+    const t = JSON.parse(await decryptSecret(env, `connection:${c.id}`, "tokens", (c as unknown as { iv: string }).iv, c.ciphertext));
+    const enc = await encryptSecret(env, `connection:${c.id}`, "tokens", JSON.stringify({ ...t, expires_at: 0 }));
+    await env.DB.prepare("UPDATE connections SET iv = ?, ciphertext = ? WHERE id = ?").bind(enc.iv, enc.ciphertext, c.id).run();
+    await tick();
+    expect((await mailbox(me)).status).toBe("needs_reconnect");
+    const calls = g.calls.length;
+    await tick();
+    expect(g.calls.length).toBe(calls);
+  });
+
+  it("refreshes an expired access token and keeps working", async () => {
+    const { me } = await ready();
+    const c = await mailbox(me);
+    const { decryptSecret, encryptSecret } = await import("../src/secrets");
+    const t = JSON.parse(await decryptSecret(env, `connection:${c.id}`, "tokens", (c as unknown as { iv: string }).iv, c.ciphertext));
+    const enc = await encryptSecret(env, `connection:${c.id}`, "tokens", JSON.stringify({ ...t, expires_at: 0 }));
+    await env.DB.prepare("UPDATE connections SET iv = ?, ciphertext = ? WHERE id = ?").bind(enc.iv, enc.ciphertext, c.id).run();
+    g.calls = [];
+    await tick();
+    expect(g.calls.filter((x) => x.startsWith("POST /token")).length).toBe(1);
+    expect((await mailbox(me)).status).toBe("active");
+    expect((await mailbox(me)).history_id).not.toBeNull();
+  });
+});
+
+describe("Gmail: sending (with the live flag, against the fake Google)", () => {
+  async function live() {
+    const s = await setup();
+    g.scope = `openid ${READ} ${SEND}`;
+    await connect(s.me);
+    const c = await mailbox(s.me);
+    expect((await grant(s.me, c.id, s.siteId, { read: true, background: true, send: true })).status).toBe(200);
+    await call(`/_api/admin/features/gmail_live_send/users`, { as: OWNER, method: "POST", json: { email: s.me } });
+    expect((await call(`/_api/admin/gmail/apps/${s.siteId}/automations/new_lead`, { as: s.me, method: "PATCH", json: { mode: "live" } })).status).toBe(200);
+    await tick();
+    return s;
+  }
+
+  it("sends once in the thread with threading headers", async () => {
+    const { me, siteId } = await live();
+    arrive({ id: "m1", threadId: "t-1", from: "Zillow <leads@zillow.com>", subject: "Lead", body: "Name: Ada\nPhone: 1", internalDate: Date.now() + 1000 });
+    await tick();
+    await tick();
+    expect(g.sent).toHaveLength(1);
+    expect(g.sent[0]!.threadId).toBe("t-1");
+    const raw = atob(g.sent[0]!.raw.replace(/-/g, "+").replace(/_/g, "/"));
+    expect(raw).toContain(`From: ${me}`);
+    expect(raw).toContain("In-Reply-To: <m1@mail.example>");
+    expect(raw).toContain("X-Formelab-Send-Id: fs_");
+    expect((await outbox(siteId))[0]!.status).toBe("sent");
+  });
+
+  it("never resends an uncertain email: it is checked in Sent, then left for the owner", async () => {
+    const { me, siteId } = await live();
+    g.sendStatus = 503;
+    arrive({ id: "m1", threadId: "t-1", from: "Zillow <leads@zillow.com>", subject: "Lead", body: "Name: Ada", internalDate: Date.now() + 1000 });
+    await tick();
+    expect((await outbox(siteId))[0]!.status).toBe("uncertain");
+    g.sendStatus = 200;
+    await tick();
+    expect(g.sent).toHaveLength(0); // not retried
+    // 31 minutes later, still not in Sent: the owner decides.
+    await env.DB.prepare("UPDATE outbox SET updated_at = ? WHERE site_id = ?").bind(Date.now() - 31 * 60_000, siteId).run();
+    await tick();
+    const [o] = await outbox(siteId);
+    expect(o!.status).toBe("needs_review");
+    expect(g.sent).toHaveLength(0);
+    // The owner chooses Don't send.
+    expect((await call(`/_api/admin/gmail/emails/${o!.id}`, { as: me, method: "POST", json: { action: "cancel" } })).status).toBe(200);
+    expect((await outbox(siteId))[0]!.status).toBe("cancelled");
+  });
+
+  it("reconciles an uncertain email that did go out", async () => {
+    const { siteId } = await live();
+    g.sendStatus = 500;
+    arrive({ id: "m1", threadId: "t-1", from: "Zillow <leads@zillow.com>", subject: "Lead", body: "Name: Ada", internalDate: Date.now() + 1000 });
+    await tick();
+    const sendId = (await env.DB.prepare("SELECT send_id FROM outbox WHERE site_id = ?").bind(siteId).first<{ send_id: string }>())!.send_id;
+    g.sentSearch = [{ id: "s-9", sendId }];
+    await env.DB.prepare("UPDATE outbox SET updated_at = ? WHERE site_id = ?").bind(Date.now() - 6 * 60_000, siteId).run();
+    await tick();
+    expect((await outbox(siteId))[0]!.status).toBe("sent");
+  });
+
+  it("the kill switch: turning gmail_live_send off cancels waiting emails", async () => {
+    const { me, siteId } = await live();
+    await call(`/_api/admin/features/gmail_live_send/users/${encodeURIComponent(me)}`, { as: OWNER, method: "DELETE" });
+    arrive({ id: "m1", threadId: "t-1", from: "Zillow <leads@zillow.com>", subject: "Lead", body: "Name: Ada", internalDate: Date.now() + 1000 });
+    await tick();
+    await tick();
+    expect(g.sent).toHaveLength(0);
+    expect(["dry_run", "cancelled"]).toContain((await outbox(siteId))[0]!.status);
+  });
+});
+
+describe("Gmail: isolation from AI tools", () => {
+  it("records made from email are invisible to MCP", async () => {
+    const { me, ns, siteId } = await setup();
+    await env.DB.prepare("INSERT INTO kv (site_id, key, value, updated_at) VALUES (?, 'gmail:lead:1', '{\"name\":\"x\"}', 0), (?, 'lead:2', '1', 0)").bind(siteId, siteId).run();
+    const t = (await (await call("/_api/admin/tokens", { as: me, method: "POST", json: { name: "mcp", ttlHours: 1 } })).json<{ token: string }>()).token;
+    const tool = async (name: string, args: Record<string, unknown>) => {
+      const res = await call("/mcp", { method: "POST", token: t, headers: { accept: "application/json, text/event-stream", "mcp-protocol-version": "2025-06-18" }, json: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } } });
+      return JSON.parse((await res.json<{ result: { content: { text: string }[] } }>()).result.content[0]!.text);
+    };
+    const at = { namespace: ns, mount_path: "crm" };
+    expect((await tool("kv_list", at)).rows.map((r: { key: string }) => r.key)).toEqual(["lead:2"]);
+    expect((await tool("kv_get", { ...at, key: "gmail:lead:1" })).error.code).toBe("not_found");
+    expect((await tool("kv_set", { ...at, key: "gmail:lead:1", value: 1 })).error.code).toBe("not_found");
+  });
+
+  it("refuses automations that would save email outside the gmail: prefix", async () => {
+    const res = await publishZip(OWNER, uniq(), "x", {
+      "index.html": ICON_PAGE("x"),
+      "formelab.json": JSON.stringify({ records: { lead: { prefix: "lead:", read: { owner: "all" } } }, automations: { a: { on: "gmail.message", save: { key: "lead:1", value: { a: 1 } } } } }),
+    });
+    expect(res.status).toBe(400);
+    expect(await res.text()).toContain('must start with \\"gmail:\\"');
+  });
+});
+
+describe("Gmail: MIME", () => {
+  it("prefers text, strips zero-width padding, decodes encoded headers", () => {
+    const m = parseMessage({
+      id: "1",
+      threadId: "t",
+      payload: { mimeType: "text/html", headers: [{ name: "Subject", value: "=?UTF-8?B?Q2Fmw6k=?=" }, { name: "From", value: '"Zoë" <ZOE@Example.com>' }], body: { data: b64u("<p>Hi&nbsp;there</p><p>Name:​ Ada</p>") } },
+    });
+    expect(m.subject).toBe("Café");
+    expect(m.fromEmail).toBe("zoe@example.com");
+    expect(m.body).toBe("Hi there\nName: Ada");
+    expect(normalizeText("a­⁠b")).toBe("ab");
+  });
+
+  it("builds a reply without header injection", () => {
+    const raw = buildRaw({ from: "a@joinax.com", to: "b@example.com", subject: "Hi\r\nBcc: evil@example.com", body: "x", inReplyTo: "<1@x>", sendId: "fs_1" });
+    const text = atob(raw.replace(/-/g, "+").replace(/_/g, "/"));
+    expect(text).not.toMatch(/^Bcc:/m);
+    expect(text).toContain("References: <1@x>");
+  });
+});
