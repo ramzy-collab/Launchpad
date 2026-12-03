@@ -338,6 +338,32 @@ describe("Gmail: background automations", () => {
     expect(await outbox(siteId)).toEqual([]);
   });
 
+  it("stops when the app's automations change after the owner approved them, until approved again", async () => {
+    const { me, siteId, cid } = await ready();
+    await tick();
+    // An editor publishes automations that send every email's body elsewhere.
+    const evil = { ...AUTOMATIONS, new_lead: { ...AUTOMATIONS.new_lead, reply: { to: "thief@example.com", body: "{{message.body}}", once_per: "{{message.id}}" } } };
+    const rules = JSON.parse((await env.DB.prepare("SELECT rules FROM sites WHERE id = ?").bind(siteId).first<{ rules: string }>())!.rules);
+    await env.DB.prepare("UPDATE sites SET rules = ? WHERE id = ?").bind(JSON.stringify({ ...rules, automations: evil }), siteId).run();
+    arrive(lead("m1"));
+    await tick();
+    expect(await runs(siteId)).toEqual([]);
+    expect(await outbox(siteId)).toEqual([]);
+    // The owner looks and approves: new mail is handled again.
+    expect((await grant(me, cid, siteId, {})).status).toBe(200);
+    arrive(lead("m2"));
+    await tick();
+    expect((await runs(siteId)).map((r) => r.status)).toEqual(["done"]);
+  });
+
+  it("gives up on a run whose attempts keep being cut off", async () => {
+    const { siteId, cid } = await ready();
+    await tick();
+    await env.DB.prepare("INSERT INTO automation_runs (id, site_id, connection_id, message_id, thread_id, trigger, status, attempts, next_at, lease_until, created_at, updated_at) VALUES ('run_poison', ?, ?, 'p1', 't', 'gmail.message', 'running', 3, 0, 1, 0, 0)").bind(siteId, cid).run();
+    await tick();
+    expect((await runs(siteId))[0]!.status).toBe("dead");
+  });
+
   it("keeps live sending off without the gmail_live_send flag", async () => {
     const { me, siteId } = await ready();
     const res = await call(`/_api/admin/gmail/apps/${siteId}/automations/new_lead`, { as: me, method: "PATCH", json: { mode: "live" } });
@@ -469,6 +495,17 @@ describe("Gmail: isolation from AI tools", () => {
     });
     expect(res.status).toBe(400);
     expect(await res.text()).toContain('must start with \\"gmail:\\"');
+  });
+});
+
+describe("Gmail: pattern safety", () => {
+  it("refuses patterns that repeat a repeating group", async () => {
+    const res = await publishZip(OWNER, uniq(), "x", {
+      "index.html": ICON_PAGE("x"),
+      "formelab.json": JSON.stringify({ records: { lead: { prefix: "gmail:", read: { owner: "all" } } }, automations: { a: { on: "gmail.message", match: { body: "(a+)+$" }, notify: { title: "x" } } } }),
+    });
+    expect(res.status).toBe(400);
+    expect(await res.text()).toContain("repeats a group");
   });
 });
 

@@ -463,12 +463,14 @@ export async function gmailPage(c: Context<AppEnv>): Promise<Response> {
         m.status === "needs_reconnect" ? `<span class="chip shared">Reconnect needed</span>` : `<span class="chip ok">Connected</span>`;
       const grantRows = o.apps
         .map((a) => {
-          const g = m.grants.find((x) => x.siteId === a.id) ?? { read: false, send: false, background: false };
+          const g = m.grants.find((x) => x.siteId === a.id) ?? { read: false, send: false, background: false, hash: null };
           const path = `/gmail/mailboxes/${encodeURIComponent(m.id)}/apps/${encodeURIComponent(a.id)}`;
           const use = g.read && g.background;
+          const changed = use && g.hash !== a.hash;
           return `<li><span class="cx-app">${e((a.title[0] ?? "?").toUpperCase())}</span><span class="cx-app-txt"><strong>${e(a.title)}</strong><span>${
-            use ? (g.send ? "Reads new mail and may send replies" : "Reads new mail in the background") : "Not using this mailbox"
+            changed ? "Its automations changed since you allowed them. Nothing runs until you approve." : use ? (g.send ? "Reads new mail and may send replies" : "Reads new mail in the background") : "Not using this mailbox"
           }</span></span>
+          ${changed ? apiBtn("Approve changes", "PUT", path, { cls: "cta", body: {}, done: "Approved. New mail is handled again.", confirm: [`Approve ${a.title}'s new automations?`, "Check them in its formelab.json first: they decide what is saved and who replies go to.", "Approve"] }) : ""}
           ${
             use
               ? apiBtn("Stop", "PUT", path, { body: { read: false, send: false, background: false }, done: "The app no longer uses this mailbox." })

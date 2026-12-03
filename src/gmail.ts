@@ -15,7 +15,8 @@ import { err } from "./errors";
 import { appOrigin } from "./hosts";
 import { decryptSecret, encryptSecret } from "./secrets";
 import { cookieHeader, readCookie } from "./session";
-import { getSiteById } from "./sites";
+import { automationsHash, type Automations } from "./automationspec";
+import { getSiteById, rulesOfSite, type SiteRow } from "./sites";
 import { b64decode, b64encode, b64url, base32, isEmail, normEmail, randomBytes, randomId, sha256Hex } from "./util";
 
 const AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
@@ -255,6 +256,12 @@ export async function disconnectAll(env: Env, email: string) {
   for (const c of await listMailboxes(env, email)) await disconnectMailbox(env, { email, name: null, isAdmin: false, active: true }, c.id).catch(() => {});
 }
 
+/** The app's automations from its formelab.json ({} when none). */
+export async function siteAutomations(env: Env, site: SiteRow): Promise<Automations> {
+  const rules = await rulesOfSite(env, site);
+  return (rules && "records" in rules && rules.automations) || {};
+}
+
 /** What an app may do with a mailbox. Only the owner of both decides. */
 export async function setGrant(env: Env, user: User, id: string, siteId: string, body: Record<string, unknown>) {
   const c = await ownConnection(env, user, id);
@@ -274,10 +281,10 @@ export async function setGrant(env: Env, user: User, id: string, siteId: string,
     await env.DB.prepare("DELETE FROM connection_grants WHERE connection_id = ? AND site_id = ?").bind(id, siteId).run();
   } else {
     await env.DB.prepare(
-      `INSERT INTO connection_grants (connection_id, site_id, can_read, can_send, background, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)
-       ON CONFLICT(connection_id, site_id) DO UPDATE SET can_read = ?3, can_send = ?4, background = ?5, updated_at = ?6`,
+      `INSERT INTO connection_grants (connection_id, site_id, can_read, can_send, background, approved_hash, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?7, ?6, ?6)
+       ON CONFLICT(connection_id, site_id) DO UPDATE SET can_read = ?3, can_send = ?4, background = ?5, approved_hash = ?7, updated_at = ?6`,
     )
-      .bind(id, siteId, g.read, g.send, g.background, at)
+      .bind(id, siteId, g.read, g.send, g.background, at, await automationsHash(await siteAutomations(env, site)))
       .run();
   }
   // A mailbox nobody polled starts again from its current point: nothing from the gap is handled.

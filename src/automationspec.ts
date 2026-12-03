@@ -47,6 +47,8 @@ function pattern(v: unknown, where: string): string {
   } catch {
     throw bad(`${where} isn't a valid regular expression.`);
   }
+  // A repeated group that itself repeats, like (a+)+ or (\w*)*, can take forever on some emails.
+  if (/\([^()]*[+*}][^()]*\)[+*{]/.test(v)) throw bad(`${where} repeats a group that already repeats, like (a+)+. Simplify it, for example a+.`);
   return v;
 }
 
@@ -139,4 +141,10 @@ export function renderValue(v: unknown, vars: Record<string, unknown>): unknown 
   if (Array.isArray(v)) return v.map((x) => renderValue(x, vars));
   if (isObject(v)) return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, renderValue(x, vars)]));
   return v;
+}
+
+/** What the owner approves when giving an app a mailbox: a digest of its automations. */
+export async function automationsHash(a: Automations): Promise<string> {
+  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(a)));
+  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }

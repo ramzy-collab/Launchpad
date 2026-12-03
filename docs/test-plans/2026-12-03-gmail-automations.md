@@ -90,6 +90,7 @@ A test lead email: from Lead sender to Owner's mailbox, subject `QA lead 1` (a n
 | `GR-03` | Look for **Allow replies** on Lead inbox. | Not shown: the mailbox hasn't allowed sending. |
 | `GR-04` | As Second, open the Gmail page. | Owner's mailbox and Lead inbox aren't listed. |
 | `GR-05` | The Automations section lists `new_lead` and `lead_reply`. | "On new emails, replies as a dry run" and "On replies". No **Send for real** button (live sending is off). |
+| `GR-06` | Publish Lead inbox again with a changed reply body (as Owner or an editor). Reload the Gmail page. Send a test lead. | Lead inbox reads "Its automations changed since you allowed them" with **Approve changes**; the test lead isn't handled. After **Approve changes**, the next test lead is. |
 
 ## 6. New email, in the background
 

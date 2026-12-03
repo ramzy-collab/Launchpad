@@ -4,7 +4,7 @@
 // machine. All state is in D1: runs retry with backoff and end "dead" after 3 attempts (the dead
 // letters), so no queue is needed at this scale. Email content is never logged or stored by the
 // platform, except a reply's own body in the outbox (purged 30 days after it settles).
-import { type Automation, type Automations, render, renderValue } from "./automationspec";
+import { type Automation, type Automations, automationsHash, render, renderValue } from "./automationspec";
 import { audit } from "./audit";
 import type { Env, User } from "./env";
 import { now } from "./env";
@@ -26,12 +26,13 @@ import {
   recover,
   sendRaw,
   type Session,
+  siteAutomations,
 } from "./gmail";
 import { appOrigin, siteOrigin } from "./hosts";
 import { kvGet, kvSet } from "./kv";
 import { sendNotification } from "./push";
 import { bumpCounter, bumpToday } from "./secrets";
-import { getSiteById, rulesOfSite, type SiteRow } from "./sites";
+import { getSiteById, type SiteRow } from "./sites";
 import { isEmail, normEmail, randomId } from "./util";
 
 const MIN = 60_000;
@@ -143,13 +144,13 @@ interface Grant {
   can_read: number;
   can_send: number;
   background: number;
+  approved_hash: string | null;
   created_at: number;
 }
 
-const automationsOf = async (env: Env, site: SiteRow): Promise<Automations> => {
-  const rules = await rulesOfSite(env, site);
-  return (rules && "records" in rules && rules.automations) || {};
-};
+const automationsOf = siteAutomations;
+/** Whether the app's automations are still the ones the owner approved for this mailbox. */
+const approved = async (automations: Automations, g: Pick<Grant, "approved_hash">) => g.approved_hash === (await automationsHash(automations));
 
 const newer = (a: string, b: string | null) => b === null || BigInt(a) > BigInt(b);
 
@@ -176,7 +177,10 @@ async function poll(s: Session) {
   const sites: { site: SiteRow; automations: Automations }[] = [];
   for (const g of grants) {
     const site = await getSiteById(env, g.site_id);
-    if (site && site.owner_email === conn.owner_email) sites.push({ site, automations: await automationsOf(env, site) });
+    if (!site || site.owner_email !== conn.owner_email) continue;
+    const automations = await automationsOf(env, site);
+    // Changed since the owner approved them (an editor published): nothing runs until approved again.
+    if (await approved(automations, g)) sites.push({ site, automations });
   }
 
   for (const m of found.added) {
@@ -256,6 +260,12 @@ async function processRuns(s: Session) {
       .run();
     if (!claimed.meta.changes) continue;
     run.attempts++;
+    if (run.attempts > ATTEMPTS) {
+      // Earlier attempts never finished (the tick was stopped, for example by a slow pattern): give up.
+      await env.DB.prepare("UPDATE automation_runs SET status = 'dead', error = 'Stopped before finishing, 3 times', lease_until = NULL, updated_at = ? WHERE id = ?").bind(now(), run.id).run();
+      await usage(env, conn.owner_email, run.site_id, { failed: 1 });
+      continue;
+    }
     try {
       const outcome = await execute(s, run);
       await env.DB.prepare("UPDATE automation_runs SET status = ?, automation = ?, error = ?, lease_until = NULL, updated_at = ? WHERE id = ?")
@@ -313,6 +323,7 @@ async function execute(s: Session, run: RunRow): Promise<Outcome> {
 
   const progress = JSON.parse(run.progress) as { automation?: string; done?: string[] };
   const automations = await automationsOf(env, site);
+  if (!(await approved(automations, grant))) return { status: "skipped", note: "The app's automations changed. Approve them again on the Gmail page" };
   const { results: settings } = await env.DB.prepare("SELECT name, mode, paused FROM automation_settings WHERE site_id = ?").bind(site.id).all<{ name: string; mode: string; paused: number }>();
   const setting = (n: string) => settings.find((x) => x.name === n);
   const name =
@@ -516,6 +527,7 @@ export async function gmailOverview(env: Env, user: User) {
     if (!Object.keys(automations).length) continue;
     apps.push({
       id: site.id,
+      hash: await automationsHash(automations),
       title: site.title || site.mount_path,
       path: `${site.namespace}/${site.mount_path}`,
       automations: Object.entries(automations).map(([name, a]) => {
@@ -533,7 +545,7 @@ export async function gmailOverview(env: Env, user: User) {
       canSend: canSend(c),
       lastPollAt: c.last_poll_at,
       lastError: c.last_error,
-      grants: grants.filter((g) => g.connection_id === c.id).map((g) => ({ siteId: g.site_id, read: !!g.can_read, send: !!g.can_send, background: !!g.background })),
+      grants: grants.filter((g) => g.connection_id === c.id).map((g) => ({ siteId: g.site_id, read: !!g.can_read, send: !!g.can_send, background: !!g.background, hash: g.approved_hash })),
     })),
     apps,
   };

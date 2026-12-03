@@ -42,7 +42,7 @@ describe("formelab.json", () => {
   it("accepts the guide's examples", () => {
     const section = GUIDE_MD.slice(GUIDE_MD.indexOf("## 4. Access rules"), GUIDE_MD.indexOf("## 5. Patterns"));
     const examples = [...section.matchAll(/```json\n([\s\S]*?)```/g)].map((m) => m[1]!);
-    expect(examples).toHaveLength(3);
+    expect(examples).toHaveLength(4); // the 4th is the flagged Gmail automations example
     for (const json of examples) expect(() => rules(json)).not.toThrow();
   });
 
