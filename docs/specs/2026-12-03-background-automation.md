@@ -1,7 +1,11 @@
 # Background automation and bring-your-own-provider integrations
 
 Status: **proposal, awaiting approval.** Nothing in this document is built, provisioned or deployed.
-Research and architecture only. Written Dec 3, 2026.
+Research and architecture only. Written Dec 3, 2026. **Revised the same day after a live, read-only
+audit** of the Cloudflare account, the Google Cloud organization and the production database (see
+the [Google infrastructure audit](2026-12-03-google-infrastructure-audit.md)). Revised sections:
+1, 2.4, 8.6, 9, 10, 13, 14, 15, 16. Labels: **live** (seen in the accounts), **docs** (official
+documentation), **repo** (this repository), **unverified**.
 
 Contents:
 
@@ -17,7 +21,7 @@ Contents:
 10. [Cost protection and usage metering](#10-cost-protection-and-usage-metering)
 11. [Security and multi-tenant isolation](#11-security-and-multi-tenant-isolation)
 12. [Recommended initial release scope](#12-recommended-initial-release-scope)
-13. [Phased roadmap](#13-phased-roadmap)
+13. [Implementation plan](#13-implementation-plan-revised-phases-0-to-5)
 14. [Risks and tradeoffs](#14-risks-and-tradeoffs)
 15. [Decisions that need your approval](#15-decisions-that-need-your-approval)
 16. [Final recommendation](#16-final-recommendation)
@@ -44,13 +48,17 @@ connector, call an AI model with the user's own key). Steps run in Formelab's Wo
 app's access rules, with the app owner's authorized connections, never with code the app ships.
 External services are reached through a generalized **Connections** layer that grows out of
 today's `connectors`, `service_keys` and Google Sheets OAuth code: people connect an account once,
-then grant individual apps read, write or send permission. Gmail events arrive by Google Cloud
-Pub/Sub push to one Formelab endpoint (not polling), with an hourly catch-up sweep.
+then grant individual apps read, write or send permission. **Revised:** new Gmail messages are found
+by the existing one-minute scheduler polling each connected mailbox with `history.list`, through a
+new Internal Google project that has only the Gmail API enabled. No Pub/Sub and no Google billing
+until mailbox count or a public launch needs push
+([audit, section 4](2026-12-03-google-infrastructure-audit.md#4-project-strategy-options-a-to-d)).
 
-**Cost.** Formelab already pays the $5/month Workers Paid plan. With the defaults proposed here
-(minimum schedule interval 15 minutes, 10,000 runs per person per month) the worst case is about
-**$0.15 per active person per month** in Cloudflare usage; a typical person costs **$0.003 to
-$0.03**. Up to roughly 1,000 typical people the incremental bill is **$0 to $5 a month**, because
+**Cost.** Formelab already pays the $5/month Workers Paid plan (repo; the subscription itself wasn't
+readable). Live usage is under 2% of its allowances. **Revised:** with the per-person caps in section
+10.1, the worst case is about **$0.11 per active person per month**. The earlier $0.15 holds only
+if inbound mail is capped per person rather than per mailbox; uncapped, 3 mailboxes reach $0.35. A
+typical person costs **$0.003 to $0.03**. Up to roughly 1,000 typical people the incremental bill is **$0 to $5 a month**, because
 the Workers Paid allowances absorb it. The every-minute job is the single most expensive pattern
 ($0.30 per job per month, about 15 times a 15-minute job), so it is gated. AI, SMS, search and email
 volume are paid by users on their own accounts.
@@ -61,9 +69,10 @@ with the push code shipped Dec 3, 2026, and the conversation readable by the use
 per-app MCP address (agent access step 5). The hard part is not Cloudflare; it is **Google's
 restricted-scope rules for reading Gmail**, which need a decision from you (section 15, D1).
 
-**What I could not verify.** I had no Cloudflare account access (wrangler is not logged in and no
-API token is set) and no billing data, so current consumption is unknown and every projection is
-built from unit prices. Direct page fetches of developers.cloudflare.com, developers.google.com and
+**What I could not verify (revised).** Current consumption, crons, queues and Google projects are now
+verified live (section 2.4 and the audit). Still unverified: the Cloudflare subscription, invoices and
+billing notifications (the account token lacks Billing Read), the OAuth audience and clients of
+the Google project (console only), and the Workspace Admin API settings. Direct page fetches of developers.cloudflare.com, developers.google.com and
 learn.microsoft.com are blocked from this environment; prices were checked through web search of
 those official pages on Dec 3, 2026, and each figure in Appendix A is marked with how it was
 verified.
@@ -114,16 +123,30 @@ proven in production for four providers.
 
 ### 2.4 Consumption and spend
 
-| Item | Status |
-|---|---|
-| Current Workers, D1, R2, KV, Email usage | **Unknown.** No Cloudflare account access from this session |
-| Current bill | **Unknown.** Assumed: Workers Paid $5/month base, usage inside allowances (the platform has dozens of people, not thousands) |
-| WorkOS | Free up to 1M MAU (`src/vendors.ts`) |
-| Google Cloud project | Exists for the Sheets OAuth client. Billing status, verification status and whether it is in a Google Workspace organization: **unknown** |
+**Revised with live data** (Cloudflare API with the account's token, GraphQL analytics, last 30 days
+to Dec 3, 2026; D1 aggregate queries).
 
-**Access I'd need to replace assumptions with facts:** a read-only Cloudflare API token (Account
-Analytics and Billing read) or a screenshot of the Workers and D1 usage pages; the Google Cloud
-project's OAuth consent status; whether `joinax.com` is on Google Workspace.
+| Item | Production (`formelab`) | Staging | Allowance used | Label |
+|---|---|---|---|---|
+| Worker requests | 153,060 | 21,580 | 1.7% of 10 M | Live |
+| Worker CPU | 483 s | 88 s | 1.9% of 30 M ms | Live |
+| D1 rows read | 1,687,755 | 80,940 | < 0.01% of 25 B | Live |
+| D1 rows written | 49,898 | 7,693 | 0.1% of 50 M | Live |
+| D1 storage | 4.9 MB | 0.5 MB | 0.1% of 5 GB | Live |
+| R2 | 4.37 MB, 126 objects | 47 KB, 36 objects | negligible | Live |
+| Workers KV (`OAUTH_KV`) | small (OAuth grants only) | small | negligible | Live |
+| Workers Logs | about one event per request (estimated from requests; not separately readable) | | about 1% of 20 M | Unverified |
+| Cron Triggers | none | none | | Live |
+| Queues, Workflows | none | none | | Live |
+| Rate limiting | 5 bindings (`PROXY`, `WAITLIST`, `LOGIN`, `RESPONSES`, `VIEWER`) plus D1 `rate_counters` | same | free | Repo |
+| Subscription and bill | Workers Paid $5/month is required by `send_email`; invoices, other subscriptions and **billing notifications not readable** (token lacks Billing Read) | | | Repo; unverified |
+| Accounts | 20 people (1 joinax.com) | | | Live |
+| WorkOS | Free up to 1M MAU (`src/vendors.ts`) | | | Repo |
+| Google Cloud | Project `formelab-511505` in the joinax.com org, Sheets API only, **billing off**; organization's only billing account is closed | | | Live |
+
+**Headroom before automations cost anything:** about 9.8 M requests, 29 M CPU ms, 49.9 M D1 writes
+and 1 M queue operations a month. Queue operations bind first: about 333,000 automation runs a month
+fit before the first cent. That covers about 160 moderate people or AXCRM many hundred times over.
 
 ---
 
@@ -568,8 +591,10 @@ Workers Logs $589, Queue operations $439, requests $179, CPU $134, Pub/Sub $5. *
 cost to engineer down**, then logs.
 
 Specific patterns, per job per month: daily $0.0002, hourly $0.005, every 15 minutes $0.02,
-**every minute $0.30**. Gmail push vs polling per mailbox: push costs about $0.003 for 300 events;
-polling every minute costs $0.30 whether or not mail arrives.
+**every minute $0.30**. ~~Gmail polling every minute costs $0.30 per mailbox.~~ **Corrected in 8.6:**
+that figure priced each poll as a queued job. Polling inline in the cron tick (one `history.list`
+subrequest, about 1.5 ms of CPU, no queue operation, no D1 write when nothing changed) costs about
+**$0.0013 per mailbox per month**.
 
 ### 8.5 Who pays what
 
@@ -581,6 +606,43 @@ polling every minute costs $0.30 whether or not mail arrives.
 | **4. Can optionally move to users** | Pub/Sub and Google verification (if users bring their own Google OAuth client, D1-b); high-frequency schedules (a paid add-on); run-history retention beyond the default; emails sent through Formelab's own Email Service (prefer their mailbox) |
 | **5. Can't reasonably move** | The scheduler, queue, run records, connection vault, webhook ingest, push delivery, metering, and the abuse margin. These are the platform |
 
+### 8.6 Updated model with live baseline (supersedes 8.3 and 8.4)
+
+Changes from 8.4: today's live usage is subtracted from the allowances first. Heavy usage is
+clipped to the per-person caps in 10.1. Gmail is polled inline (8.4 correction). Units per item:
+automation run $3.34/M, inbound Gmail message $1.15/M, poll $0.03/M, push $2.80/M, outbound send
+state changes $4.41/M (the optimized figures from 8.2, now the plan). Script: Appendix B, updated.
+
+| Per active person per month | Automation runs | Inbound Gmail messages | Sends | Push | Mailbox polls |
+|---|---|---|---|---|---|
+| **Light** | 330 | 450 | 100 | 30 | 43,200 |
+| **Moderate** | 2,000 | 2,250 | 500 | 300 | 43,200 |
+| **Heavy** (at the run cap) | 10,000 | 9,000 | 2,000 | 1,500 | 43,200 |
+
+**Recurring monthly cost by adoption** (incremental over what Formelab pays today; Google with
+polling up to 1,000 people and Pub/Sub push from 10,000):
+
+| Adoption | People | | Existing | Incremental Cloudflare | Incremental Google | Per person |
+|---|---|---|---|---|---|---|
+| Initial AXCRM | 3 to 10 | light / moderate / heavy | $5 Workers Paid | $0 / $0 / $0 | $0 | $0 |
+| Early | 100 | light / moderate / heavy | $5 | $0 / $0 / $0.80 | $0 | ≤ $0.008 |
+| Small | 1,000 | light / moderate / heavy | $5 | $0.83 / $3.40 / $15.58 | $0 | $0.001 / $0.003 / $0.016 |
+| Growth | 10,000 | light / moderate / heavy | $5 | $17 / $74 / $512 | $0.11 / $2.12 / $9.67 (Pub/Sub) | $0.002 / $0.008 / $0.052 |
+| Large | 100,000 | light / moderate / heavy | $5 | $278 / $1,288 / $5,712 | $4.64 / $24.76 / $100 (Pub/Sub) + **possible Gmail overage** (rates unpublished) | $0.003 / $0.013 / $0.058 |
+
+At 10,000 and 100,000 the Cloudflare figures still include polling CPU; switching to push removes
+about $13 and $130 of it and adds roughly the same in push requests, so they stand within a few
+percent.
+
+**Other cost categories:**
+
+| Category | Amount | When |
+|---|---|---|
+| Paid directly by users | AI tokens (only in later phases, their own key), Twilio, SerpAPI, Supabase; Gmail sending uses their Workspace seat | Always |
+| Compliance and verification | $0 while Gmail is Internal. Public Gmail: Google verification (no fee) plus an annual CASA assessment by an authorized lab (fee set by the lab, unverified; commonly hundreds to a few thousand dollars a year); legal review of the privacy page and MCP data policy | Before a public Gmail launch |
+| One-time setup | $0 cash. A Google project and two OAuth clients (no billing); Cloudflare queue, dead-letter queue and cron (free to create) | Phase 0 |
+| Recurring | The table above. **$0 for AXCRM** | Monthly |
+
 ---
 
 ## 9. Cost per active user
@@ -591,6 +653,17 @@ polling every minute costs $0.30 whether or not mail arrives.
 | Gross, optimized | $0.0026 | $0.020 | $0.248 | about $0.08 |
 | Incremental at 1,000 people | $0.000 | $0.005 | $0.408 | |
 | Incremental at 100,000 people | $0.003 | $0.032 | $0.475 | |
+
+**Is $0.15 per person a realistic ceiling? (revised)** Only with per-person caps. Priced at its
+caps, a person costs:
+
+| Caps | Worst case per person per month |
+|---|---|
+| Original caps, 1 mailbox (10,000 runs; 2,000 inbound a day per connection; 200 sends a day per connection) | $0.158 |
+| Original caps, 3 mailboxes | **$0.351** |
+| **Proposed (10.1)**: 10,000 runs, 30,000 inbound messages, 3,000 sends a month, 3 mailboxes, all per person | **$0.113** |
+
+Those figures are gross. Allowances make the real figure lower until roughly 1,000 heavy people.
 
 Most likely to become expensive as the platform grows, in order: **every-minute schedules**, **D1
 writes per run**, **log volume**, **run-history storage** (D1's 10 GB cap arrives before the bill
@@ -606,15 +679,17 @@ matters), queue operations. AI, SMS and email stay off Formelab's bill by design
 |---|---|---|
 | Minimum schedule interval | **15 minutes** (every-minute: admin-enabled per person) | Every-minute is 15 times the cost of 15-minute and 63% of the heavy scenario |
 | Active automations | 10 per app, 25 per person | Bounds scheduler work |
-| Runs per person per month | **10,000**, scheduled and event runs together (≈ two 15-minute jobs plus 100 events a day) | Caps worst case near $0.15 per person |
-| Inbound events per connection per day | 2,000 | Gmail itself drops beyond one a second per user |
+| Runs per person per month | **10,000**, scheduled and event runs together (≈ two 15-minute jobs plus 100 events a day) | Part of the $0.11 worst case |
+| Inbound messages per person per month (revised) | **30,000** across all mailboxes; beyond it, polling continues to advance cursors but messages aren't fetched or run, and the owner is told | Per-mailbox caps let 3 mailboxes reach $0.35 |
+| Connected mailboxes per person (new) | **3** (admin can raise) | Bounds polling and quota |
+| Gmail poll interval (new) | 1 minute; 5 minutes for a mailbox with no matching automation; paused when no app holds a grant | Gmail quota, not money, is the limit |
 | Steps per run | 20, no loops | Known cost per run |
 | Wall time per run | 60 s; each provider call 15 s timeout | Stops slow providers holding consumers |
 | CPU | existing 30 s Worker limit; alert if p99 run > 200 ms | |
 | Retries | 3 with backoff, then dead-letter queue | Queue default |
 | Consecutive failures | 10 → pause automation, email owner once | Stops a broken token or bad template from retrying forever |
 | Queue concurrency | `max_concurrency` 10 to start | Protects D1 and providers |
-| Emails sent by automations | 200 per connection per day, `once_per` key required on `email.send` | Protects users from emailing every lead twice or in a loop; Gmail's own limits apply on top |
+| Emails sent by automations (revised) | 100 per connection per day, 3,000 per person per month, at most 3 per recipient per day; `once_per` key required; **new automations start in dry run**; uncertain sends never resent automatically ([audit 6.2](2026-12-03-google-infrastructure-audit.md#62-outbound-state-machine)) | Protects users and their sender reputation; Workspace's own 2,000 a day applies on top |
 | Push | existing: 30 per person a minute, 2,000 per app a day | |
 | Formelab Email Service from automations | Off; platform alerts only | Keeps the 3,000 allowance and sender reputation for platform mail |
 | Run history | Failures 30 days; successes 7 days; last 100 per automation kept; daily rollups 13 months | D1 storage cap |
@@ -631,7 +706,21 @@ matters), queue operations. AI, SMS and email stay off Formelab's bill by design
 - **Abuse signals**: an app whose runs are mostly failures, an automation whose sends hit the cap
   daily, a webhook endpoint receiving unsigned traffic. Shown on the admin Metrics page; automatic
   pause for the first two.
-- **Cloudflare billing alerts** on the account (dashboard setting, needs your login).
+- **Cloudflare billing alerts** on the account (dashboard setting, needs your login). **Alerts
+  only: they cap nothing.** The controls that actually stop spend are the ones in code, below.
+
+**Enforceable controls (revised), from hardest to softest:**
+
+| Layer | Control | Stops spend by |
+|---|---|---|
+| Google | **No billing account** on the Gmail project | Nothing to bill; quota exhaustion fails requests instead |
+| Google | Gmail API quota overrides lowered to about 5 times expected use (console, per project) | Google refuses calls beyond it |
+| Google, later | Pub/Sub subscription with 1-day retention, no snapshots, no dead-letter topic | Fewer billable features |
+| Cloudflare | Queue `max_concurrency` and batch size; Worker `cpu_ms` limit (existing 30 s) | Bounding throughput |
+| Formelab, per person | Caps in 10.1, checked before enqueueing work; at 100% schedules pause and inbound is dropped at the poll (cursor advances, nothing fetched) | Not doing the work |
+| Formelab, per connection | Backoff on 429s; auto-pause after 10 consecutive failures; `needs_reconnect` on revoked tokens | Not retrying |
+| Formelab, platform | **Circuit breakers** in D1 counters checked by the cron tick: runs per day (start 2 M ≈ $7), Gmail calls per day (start 5 M units, a fraction of quota), queue backlog (pause producers above 50,000), sends per hour platform-wide (start 2,000). Tripping pauses the affected work and emails admins; admin panel shows and resets them | Pausing everything non-essential |
+| Formelab, kill switches | Feature flag `automations` off stops all scheduling and sending; per-connection **Pause sending**; per-automation pause | Manual stop in one click |
 
 ### 10.3 Metering
 
@@ -681,11 +770,17 @@ about $100 a month. A credit system ("runs") maps cleanly onto `usage_daily`.
   Unknown or unsigned traffic is dropped before any D1 write.
 - **Outbound**: `connector.fetch` keeps the host allow-list and the SSRF guard (`src/ssrf.ts`).
 - **Dedupe and idempotency**: unique index on `(connection_id, provider_message_id)`; `once_per`
-  keys on sends; compare-and-set on schedule claims and Gmail `historyId`.
-- **Data handling**: email content stored only as the app's own data (the lead record), never in
-  logs; run rows hold ids and statuses, not bodies. Google's Limited Use rules apply to Gmail data
-  (no ads, no transfer, no human reading except as the user asks), and the privacy page
-  (`src/privacy.ts`) needs a Gmail section before any public launch.
+  keys on sends; compare-and-set on schedule claims and Gmail `historyId`. **Revised:** outbound
+  email uses the pending, sending, sent, failed, uncertain state machine; uncertain sends go to
+  reconciliation and then a person, never an automatic resend
+  ([audit, section 6](2026-12-03-google-infrastructure-audit.md#6-reliability-and-duplicate-email-protection)).
+- **Data handling (revised)**: email content stored only as the app's own data (the lead record),
+  never in logs; run rows hold ids and statuses, not bodies; raw bodies kept at most 30 days.
+  Records derived from Gmail carry provenance and are **excluded from MCP by default**, with an owner
+  opt-in for structured fields only. Google's Limited Use rules and the Workspace AI Tools Addendum
+  (Feb 1, 2027) apply ([audit, section 7](2026-12-03-google-infrastructure-audit.md#7-google-data-policy-and-ai-access)).
+  The privacy page (`src/privacy.ts`) gets a Google user data section **before the first Gmail
+  connection**, not just before a public launch.
 - **Deletion**: deleting an app cascades grants and automations; disconnecting stops watches and
   revokes tokens; deleting an account removes connections.
 
@@ -710,15 +805,77 @@ Workflows, Dynamic Workers code steps, DO sharding, credits, user-owned Cloudfla
 
 ---
 
-## 13. Phased roadmap
+## 13. Implementation plan (revised: phases 0 to 5)
 
-| Phase | Scope | Rough size | Exit criteria |
-|---|---|---|---|
-| **0. Groundwork** | Cloudflare usage and billing access; billing alerts; decide D1 (Gmail route); create queue and DLQ in all three envs; `usage_daily`; admin Metrics cost panel | Days | Real current usage known; queue deployable |
-| **1. AXCRM MVP** | Engine, Gmail connection and Pub/Sub ingest, step catalog, Automations tab, limits; build the AXCRM app on it | 2 to 3 weeks | Inquiry to intro email under 60 s p95 on staging; replies push to iPhone; AI reads the thread over MCP; no duplicate sends across 1,000 replayed events |
-| **2. Integrations breadth** | Connections page with grants; Google Calendar; Outlook mail and calendar via Graph; Twilio inbound SMS; `formelab.jobs` SDK; migrate `service_keys` into `connections` | 3 to 5 weeks | Two non-AXCRM apps using automations |
-| **3. Logic and AI** | `ai.generate` step with the owner's key; Workflows for multi-day sequences; Dynamic Workers `code` step once GA | 3 to 4 weeks | Follow-up sequences; one app with a code step in staging |
-| **4. Scale** | Run history sharded out of the main D1; every-minute schedules as a paid option; credits; Google verification and CASA for the shared Gmail client if not done | When usage warrants (≈10,000 active users or $100/month) | D1 under 50% of its cap; cost per user tracked |
+Each phase ships behind the `automations` feature flag (new entry in `src/flags.ts`), staging first,
+admins only, then you, then AXCRM users. Migrations start at `0033`. Each user-visible phase
+gets a browser test plan in `docs/test-plans/` and a CHANGELOG line, per `CLAUDE.md`. Nothing
+below starts before your approval.
+
+### Phase 0: verification and setup (you, with me guiding; no code)
+
+| | |
+|---|---|
+| Dependencies | Approval of G1 to G8 (audit) and D1 to D11 (section 15) |
+| Steps | The screenshots in [audit section 11](2026-12-03-google-infrastructure-audit.md#11-manual-steps-for-you); Cloudflare token gets Billing Read, or screenshots; Cloudflare billing notifications set (alerts, not caps); create `formelab-gmail` (Internal, Gmail API only, 2 clients); Admin console trust if Gmail is restricted; Gmail quota overrides lowered; Worker secrets `GMAIL_CLIENT_ID`/`GMAIL_CLIENT_SECRET` on staging |
+| Files, migrations | None |
+| Infrastructure | One Google project, two OAuth clients. No billing, Pub/Sub or service accounts |
+| Acceptance | WorkOS client location known; `formelab-511505` unchanged (same screenshots after); the Internal client can complete consent for a joinax.com test account on staging (checked in phase 2) |
+| Rollback | Delete the `formelab-gmail` project (30-day recovery window); remove the two secrets. Nothing else depends on it |
+
+### Phase 1: background automation platform
+
+| | |
+|---|---|
+| Dependencies | Phase 0 Cloudflare items. No Google dependency |
+| Files | `src/index.ts` (add `scheduled` and `queue` handlers to the default export), new `src/automations.ts` (engine, step catalog, limits), new `src/scheduler.ts` (cron tick: due schedules, housekeeping now done probabilistically in `audit.ts` and `secrets.ts`, circuit breakers), `src/rules.ts` (validate `automations` in `formelab.json`), `src/usage.ts` and `src/metrics.ts` (`usage_daily`, cost panel), `src/push.ts` (system sender), `src/flags.ts`, `src/dashboard/apps.ts` and `site.js` (Automations tab: list, pause, runs, "Would have sent"), `src/dashboard/admin.ts` (breakers, DLQ view), `src/guide.md`, `wrangler.toml` (cron `* * * * *`, queue and DLQ producer and consumer bindings in all three envs), tests under `test/` |
+| Migrations | `0033_automations.sql`: `automations`, `automation_runs`, `run_steps`, `usage_daily`, `breakers`; provenance column on automation-written `kv` rows |
+| Infrastructure | Queues `automations` and `automations-dlq` (production and staging); one Cron Trigger per env. Created with `wrangler queues create` after approval |
+| Acceptance | Schedules fire within 1 minute of due; a run retried 3 times then lands in the DLQ; per-person caps, breakers and the kill switch stop work in tests; existing tests pass; apps without `automations` behave exactly as before; cost panel matches section 8.2 units within 20% on staging |
+| Rollback | Flag off (stops all scheduling); remove the cron and queue consumer from `wrangler.toml` and redeploy; new tables are additive, left in place |
+
+### Phase 2: Gmail integration
+
+| | |
+|---|---|
+| Dependencies | Phases 0 and 1 |
+| Files | New `src/gmail.ts` (OAuth with PKCE and incremental `gmail.send`, token refresh with lease, `history.list` sync, full-sync recovery, `messages.get`, send, Sent reconciliation), `src/connections.ts` (extend the Connected apps logic with `connections` and `connection_grants`), `src/dashboard/connect.ts`/`connected.ts` and `services.ts` (Connections: connect mailbox, status, apps, Pause sending, Remove), `src/scheduler.ts` (poll loop), `src/appmcp.ts` and `src/mcp.ts` (provenance filter), `src/privacy.ts` (Google user data and Limited Use section), `src/env.ts` (secrets), tests with a mocked Gmail |
+| Migrations | `0034_connections.sql`: `connections` (provider, account email, `oauth_client`, encrypted tokens, `kek_version`, scopes, status, `history_id`, `sync_lease_until`, `backoff_until`), `connection_grants`, `inbound_messages` (unique `connection_id, gmail_message_id`; body purged after 30 days), `outbox` (state machine, unique `connection_id, once_per_key`, `send_id`) |
+| Infrastructure | None new (secrets from phase 0) |
+| Acceptance | On staging with a joinax.com test mailbox: a new message is seen within 70 s p95; 1,000 replayed history ranges produce zero duplicate inbound rows; killing the Worker after send, before recording, ends in `uncertain`, then `sent` by reconciliation, **never a second email**; a send that never left ends in `needs_review`, not a resend; **live test confirms whether `X-Formelab-Send-Id` survives and whether `Message-ID` is rewritten**; revoking access at Google gives `needs_reconnect` and pauses within one tick; 404 history triggers bounded full sync; Sheets connect and Gemini unaffected; MCP doesn't return Gmail-derived records |
+| Rollback | Pause sending on all connections, flag off; revoke Gmail tokens (`Remove`); tables additive. The Google project can be left idle or deleted |
+
+### Phase 3: AXCRM
+
+| | |
+|---|---|
+| Dependencies | Phase 2; decision G5 (mailboxes); a redacted corpus of real lead emails from each listing site |
+| Files | The AXCRM app (a Formelab app in the `agencyx` space: `index.html`, `formelab.json` with access rules and automations, templates), parsers as `extract` step definitions (sender rules, normalization of zero-width characters); platform fixes as needed in `src/automations.ts` |
+| Migrations | None expected (app data in `kv`) |
+| Infrastructure | None |
+| Acceptance | Each listing source in the corpus parsed into a lead with property match, or a "couldn't parse" lead plus notification; intro emails reviewed for a week in **dry run**, then live; tenant replies appear on the lead and push to the agent's phone with AXCRM closed; one email per lead per `once_per` key across duplicate inquiries |
+| Rollback | Automations back to dry run or paused; the app stays usable as a manual CRM |
+
+### Phase 4: testing and production rollout
+
+| | |
+|---|---|
+| Dependencies | Phases 1 to 3 on staging |
+| Work | Browser test plan (Cowork) covering roles, phone width, keyboard, screen reader, light and dark mode; failure drills from the [reliability matrix](2026-12-03-google-infrastructure-audit.md#61-failure-matrix-inbound); tenant isolation (another person's app can't read grants, runs or Gmail-derived data); push on iPhone and Android; breakers and caps tripped deliberately; backward compatibility of existing apps and SDK; production secrets; flag on for you, then AXCRM agents |
+| Files | `docs/test-plans/YYYY-MM-DD-automations.md`, `CHANGELOG.md`, `README.md` (setup sections for the Gmail project and queues) |
+| Acceptance | Test plan passes with no blocker or major; 2 weeks of production AXCRM with zero duplicate sends, zero unexplained `needs_review`, cost panel at $0 incremental |
+| Rollback | Flag off in production; Pause sending; staging keeps running for diagnosis |
+
+### Phase 5: expansion (each item needs its own approval)
+
+| Item | Trigger | Notes |
+|---|---|---|
+| Pub/Sub push for Gmail | About 1,000 mailboxes, or the public launch | Billing account, topic, SA, OIDC endpoint (audit 5.3) |
+| Public Gmail (External project) | First outside customer | Verification, CASA, legal review |
+| Customer-owned Google projects (option C) | Enterprise ask | `connections.oauth_client` already supports it |
+| Outlook, Calendar, Twilio inbound | Demand | Same connections layer |
+| User-funded AI steps | Demand; data review for Gmail-derived input | User's own key, never Formelab's |
+| Run-history sharding, paid every-minute schedules, credits | About 10,000 active users or $100/month | Section 5.7 |
 
 ---
 
@@ -727,15 +884,19 @@ Workflows, Dynamic Workers code steps, DO sharding, credits, user-owned Cloudfla
 | Risk | Impact | Mitigation |
 |---|---|---|
 | **Gmail restricted scopes.** Reading mail needs `gmail.readonly` or `gmail.modify`, which require Google verification and an annual third-party security assessment when data is processed on servers. In Testing mode, refresh tokens expire after 7 days, which breaks background work | Blocks a public Gmail launch; cost and weeks of lead time | D1 options in section 15: Internal Workspace app or user-owned client for AXCRM now; verification later |
-| Gmail drops notifications beyond one a second per user and doesn't queue them | Missed leads during bursts | Hourly catch-up `history.list`; label-filtered watch to cut volume |
+| Gmail drops notifications beyond one a second per user and doesn't queue them | Missed leads during bursts | **Revised:** polling first, so nothing is dropped; when push comes, polling stays as fallback |
 | Stale `historyId` (history.list 404) after a long outage | Gap in sync | Full sync of the label's recent messages, deduped by message id |
-| Pub/Sub topic must be in the same project as the Gmail OAuth client (reported by developers; not confirmed on Google's page today) | BYO-client users need their own topic | Setup guide creates the topic and grants `gmail-api-push@system.gserviceaccount.com` publish rights; push still lands on Formelab |
+| Pub/Sub topic must be in the same project as the Gmail OAuth client (verified, docs) | BYO-client users need their own topic | Setup guide creates the topic and grants `gmail-api-push@system.gserviceaccount.com` publish rights; push still lands on Formelab |
+| **Gmail rewrites client `Message-ID`** (secondary reports) | Reconciliation by `rfc822msgid` fails | Custom `X-Formelab-Send-Id` header, Sent search by recipient and time, then a person; verified in phase 2 |
+| **Workspace AI Tools Addendum** (enforced Feb 1, 2027) | Exposing Gmail data to AI clients through Formelab could fall under it | Gmail-derived records out of MCP by default; structured-field opt-in; legal review before any wider exposure |
+| Gmail polling quota at scale | Polling every minute uses 3,300 to 11,000 units per mailbox per day, so about 7,000 heavy to 24,000 light mailboxes reach the reported 80 M units/day threshold (half that if new-project method costs doubled) | Push (phase 5) at about 1,000 mailboxes, well before it; slower polling for idle mailboxes |
+| WorkOS Google client location unknown | Changing `formelab-511505` could break sign-in | Don't change it (G4); confirm with screenshots |
 | D1 single-database write throughput and 10 GB cap | Ceiling around tens of thousands of active automation users | Retention policy now; shard runs and usage at phase 4 |
 | Declarative steps too limited | Some apps can't be expressed | Phase 3 code step; meanwhile `connector.fetch` to a user's own endpoint (Supabase function, etc.) |
 | Automations emailing the wrong people | Reputational harm for the user | `once_per` required, daily send cap, a test mode that writes "would have sent" runs before going live |
 | Cloudflare Email Service and Dynamic Workers are beta; Workflows billing changed in 2026 | Price or behaviour change | Don't depend on them in phase 1 |
 | Gmail API overage charges: Google's quota page says exceeding quota is planned to be charged to the Cloud billing account later in 2026 (not confirmed) | New cost line on Formelab's project | Stay well under per-user quota; meter Gmail units per connection |
-| No live billing data | Projections rest on assumptions | Phase 0 access; the model in Appendix B updates in minutes |
+| No live billing data | **Revised:** usage is now live; only the Cloudflare subscription, invoices and alerts are unread | Billing Read on the token in phase 0 |
 
 ---
 
@@ -743,38 +904,69 @@ Workflows, Dynamic Workers code steps, DO sharding, credits, user-owned Cloudfla
 
 | # | Decision | Options | Recommendation |
 |---|---|---|---|
-| **D1** | **How AXCRM reads Gmail** | **a.** Formelab's own Google client, go through verification and CASA (needed eventually for public launch). **b.** User-owned Google client: the person creates an OAuth client and Pub/Sub topic in their own Google Cloud project; if their mailbox is Google Workspace and the client is "Internal", no Google verification is needed. **c.** No reading scope: a Gmail filter forwards inquiries to a Formelab inbound address (Cloudflare Email Routing, free), and replies go out with `gmail.send` (sensitive, no assessment). Simpler approvals, but no thread ids and the user sets up a filter | **Updated Dec 3, 2026** ([Google infrastructure audit](2026-12-03-google-infrastructure-audit.md)): joinax.com is on Workspace, so Formelab owns a new **Internal** Google project in the joinax.com organization for Gmail (no verification or CASA, long-lived tokens, Sheets project untouched). **a** waits for the public launch; **c** only if Workspace admin policy blocks the Internal app |
+| **D1** | **How AXCRM reads Gmail** | **a.** Formelab's own Google client, go through verification and CASA (needed eventually for public launch). **b.** User-owned Google client: the person creates an OAuth client and Pub/Sub topic in their own Google Cloud project; if their mailbox is Google Workspace and the client is "Internal", no Google verification is needed. **c.** No reading scope: a Gmail filter forwards inquiries to a Formelab inbound address (Cloudflare Email Routing, free), and replies go out with `gmail.send` (sensitive, no assessment). Simpler approvals, but no thread ids and the user sets up a filter | **Revised after the live audit** ([Google infrastructure audit, section 4](2026-12-03-google-infrastructure-audit.md#4-project-strategy-options-a-to-d)): **option D**, a new **Internal** project in the joinax.com organization with **only the Gmail API**, polled by the cron tick. No billing account, Pub/Sub or service accounts. No verification or CASA, long-lived tokens, and `formelab-511505` (Sheets, possibly WorkOS sign-in) untouched. **a** waits for the public launch; **c** only if Workspace admin policy blocks the Internal app |
 | D2 | Declarative steps first, code later | A then B (section 5.1) vs B now on a beta product | A first |
 | D3 | Queue + D1 now, Workflows and DO later | | Yes |
-| D4 | Default limits (section 10.1), especially the 15-minute minimum and 10,000 runs | | Approve as listed |
+| D4 | Default limits (section 10.1), especially the 15-minute minimum and 10,000 runs; **revised:** caps per person (30,000 inbound, 3,000 sends, 3 mailboxes) | | Approve as listed |
 | D5 | Unify `connectors` and `service_keys` into `connections` over time, keeping SDK calls | | Yes, new providers go straight into `connections`; migrate the rest in phase 2 |
 | D6 | No usage pricing yet; meter from day one | | Yes |
 | D7 | User-owned Cloudflare accounts | | Not now (section 16) |
-| D8 | Access for phase 0: a read-only Cloudflare API token, billing alerts, and the Google Cloud project details | | **Updated Dec 3, 2026:** Google read-only checks and screenshots listed in the [audit](2026-12-03-google-infrastructure-audit.md#9-manual-steps-for-you); Google setup done by you after approval; Cloudflare read-only token and billing alerts still needed |
+| D8 | Access for phase 0 | | **Revised:** Google and Cloudflare usage audited live. Still needed: the console and Admin screenshots in [audit section 11](2026-12-03-google-infrastructure-audit.md#11-manual-steps-for-you), Billing Read on the Cloudflare token, and Cloudflare billing notifications. Google setup is done by you after approval |
+| D9 | Outbound email state machine: uncertain sends are never resent automatically; reconciliation, then a person | | Approve |
+| D10 | Dry run first for every new email automation | | Approve |
+| D11 | Gmail-derived records excluded from MCP by default; owner opt-in for structured fields only; privacy page updated before the first Gmail connection | | Approve |
 
 ---
 
 ## 16. Final recommendation
 
+### 16.1 Does the live audit change the architecture? (revised)
+
+| Original recommendation | After the audit |
+|---|---|
+| Existing shared Worker | **Unchanged.** Under 2% of allowances used |
+| One Cron Trigger per environment | **Unchanged, and does more**: it also polls Gmail |
+| One queue and dead-letter queue per environment | **Unchanged.** None exist today; queue operations are the first allowance to bind (about 333,000 runs a month free) |
+| Existing D1 | **Unchanged.** 5.4 MB of 10 GB; writes are 0.1% of allowance |
+| Declarative automation engine | **Unchanged** |
+| Generalized Connections layer | **Unchanged**; built by extending `src/connections.ts` and adding `connections` and `connection_grants` tables |
+| Push notifications | **Unchanged** (system sender added) |
+| Per-app MCP | **Changed:** Gmail-derived records filtered out by default |
+| Gmail via Pub/Sub push | **Changed:** polling first; push in phase 5 |
+| Gmail project | **Changed:** Internal project with Gmail API only, no billing |
+| Duplicate-send design | **Changed:** state machine with uncertain and needs_review; custom send-id header; dry run |
+| Cost caps | **Changed:** per person, not per connection; worst case $0.11 |
+
+Every stated principle still holds: Formelab owns the shared execution; users connect their own
+accounts and bring their own AI keys; Formelab pays for no AI inference; credentials stay in the
+Worker; nothing is created per user or per app; existing apps and SDK calls are unchanged (apps
+without `automations` see no difference); and automations run with every browser and installed app
+closed.
+
+### 16.2 Summary (original, with revisions noted)
+
 - **What Formelab owns:** the scheduler, queue, retries, step engine, run history, connections
-  vault, token refresh, webhook and Pub/Sub ingest, push delivery, metering, limits. All on the
+  vault, token refresh, Gmail polling (push later), webhook ingest, push delivery, metering, limits. All on the
   existing Worker and D1.
 - **What users bring:** their Gmail or Outlook mailbox, AI API keys, Twilio, SerpAPI, Supabase; for
-  early Gmail users on Workspace, their own Google OAuth client and Pub/Sub topic. Their own
-  ChatGPT or Claude subscription is used the supported way: their AI connects to Formelab over MCP.
+  joinax.com, nothing Google-side: Formelab's Internal client (revised). Their own
+  ChatGPT or Claude subscription is used the supported way: their AI connects to Formelab over MCP
+  (Gmail-derived records excluded by default, revised).
 - **Additional infrastructure actually needed:** one Cron Trigger, one Queue plus a dead-letter
-  queue, D1 tables. Plus one Pub/Sub topic if Formelab owns the Gmail client. Nothing per user or
-  per app.
-- **Cost by adoption** (incremental over today's $5, typical "moderate" usage): about $0 at 10 or 100
-  people, about $5 at 1,000, about $130 to $260 at 10,000, about $1,900 to $3,200 at 100,000.
-  Light usage is free until about 10,000 people. Default caps bound the worst case at about $0.15
-  per person per month.
+  queue, D1 tables, and (revised) one Google project with the Gmail API and two OAuth clients, no
+  billing and no Pub/Sub. Nothing per user or per app.
+- **Cost by adoption** (revised, section 8.6; incremental over today's $5, moderate usage): $0 for
+  AXCRM and at 100 people, about $3 at 1,000, about $77 at 10,000, about $1,310 at 100,000 (plus
+  possible Gmail overage once Google prices it). Per-person caps bound the worst case at about
+  $0.11 per person per month.
 - **Preventing surprises:** 15-minute minimum interval, monthly run budgets per person, per-app
   automation caps, step and time limits, retry limits with a dead-letter queue, auto-pause on
   repeated failure, a platform circuit breaker, sampled logs, bounded history, and Cloudflare
-  billing alerts.
-- **Smallest viable implementation:** phase 1 in section 13: cron, queue, step engine, Gmail via
-  Pub/Sub, seven step types, an Automations tab, limits. About two to three weeks.
+  billing alerts (alerts only), plus the hard controls in 10.2: no Google billing account,
+  Gmail quota overrides, platform circuit breakers and kill switches.
+- **Smallest viable implementation:** phases 1 to 3 in section 13: cron, queue, step engine,
+  Gmail by polling, outbox with dry run, seven step types, an Automations tab, limits, then AXCRM.
+  About three to four weeks including AXCRM.
 - **Defer:** Outlook, Calendar, Twilio inbound, AI steps, Workflows, Durable Objects, code steps
   (Dynamic Workers, once GA), sharding, credits, Google CASA (until a public Gmail launch), and
   user-owned Cloudflare accounts. User-owned Cloudflare looks attractive but moves onboarding,
@@ -784,10 +976,10 @@ Workflows, Dynamic Workers code steps, DO sharding, credits, user-owned Cloudfla
   fraction of the work.
 - **Can AXCRM run on existing infrastructure with minimal incremental expense?** **Yes.** Its
   expected load (tens of leads a day for a handful of agents) fits inside the Workers Paid
-  allowances: about $0 incremental. Lead to intro email in seconds under normal conditions, well
-  inside the 1 to 2 minute target; worst case after a dropped Gmail notification is the hourly
-  catch-up (tunable to 15 minutes for about $0.01 per mailbox a month). Push and MCP are already
-  shipped. The real gating item is the Gmail access route (D1), not cost.
+  allowances: about $0 incremental. Lead to intro email within about a minute (the poll interval),
+  inside the 1 to 2 minute target, with no missed notifications to recover. Push and MCP are
+  already shipped. No paid AI is needed. The gating items are your phase 0 steps (screenshots,
+  the Internal project) and a corpus of real lead emails for the parsers, not cost.
 
 ---
 
@@ -871,3 +1063,54 @@ for s in S:
 ```
 
 Optimized variant: `job` with `d1w=1.5, log=0.2`; `event` with `d1w=4, log=0.3`.
+
+### Revised model (section 8.6)
+
+Live 30-day usage is subtracted from the allowances first; Gmail is polled inline in the cron tick.
+
+```python
+# Updated cost model, Dec 3 2026. Cloudflare Workers Paid prices; live 30-day baseline from the account.
+P = dict(req=0.30e-6, cpu=0.02e-6, qop=0.40e-6, d1w=1.00e-6, d1r=0.001e-6, log=0.60e-6)
+FREE = dict(req=10e6, cpu=30e6, qop=1e6, d1w=50e6, d1r=25e9, log=20e6)
+BASE = dict(req=153060+21580, cpu=(483+88)*1000, qop=0, d1w=49898+7693, d1r=1687755+80940, log=175000)  # live, prod+staging, 30 days
+U = {  # resource use per unit of work
+ "run":   dict(req=1, cpu=10, qop=3, d1w=1.5, d1r=20, log=0.2),   # one automation run via the queue
+ "msg":   dict(cpu=4, d1w=1, d1r=5, log=0.1),                     # inbound Gmail message fetched + filtered in the poll/consumer (no own request)
+ "poll":  dict(cpu=1.5, d1r=0.05),                                  # one history.list per mailbox per minute, inline in cron batch
+ "push":  dict(cpu=10, d1w=2, d1r=5, log=1),                        # phone notification
+ "send":  dict(cpu=5, d1w=4, d1r=10, log=0.5),                      # outbox state transitions
+}
+# per active person per month; runs already clipped to the 10,000 default cap
+S = {
+ "light":    dict(run=300+30,   msg=450,  push=30,   send=100,  poll=43200),
+ "moderate": dict(run=1500+500, msg=2250, push=300,  send=500,  poll=43200),
+ "heavy":    dict(run=10000,    msg=9000, push=1500, send=2000, poll=43200),
+}
+def use(s, n): 
+    t = {}
+    for u, c in S[s].items():
+        for k, v in U[u].items(): t[k] = t.get(k, 0) + v*c*n
+    return t
+def bill(t, base=True):
+    out = 0
+    for k, v in t.items():
+        b = BASE.get(k, 0) if base else 0
+        out += max(0, v + b - FREE[k])*P[k] - max(0, b - FREE[k])*P[k]
+    return out
+gross_pu = {s: sum(v*P[k] for k, v in use(s, 1).items()) for s in S}
+print("gross per person (no allowances):", {s: round(v, 4) for s, v in gross_pu.items()})
+# Gmail units/day per mailbox (polling 1/min + fetch + send + reconcile)
+def gunits(s): return (1440*2 + S[s]["msg"]/30*5 + S[s]["send"]/30*100)
+print("gmail units/day/mailbox:", {s: round(gunits(s)) for s in S})
+for n in [10, 100, 1000, 10000, 100000]:
+    row = []
+    for s in S:
+        cf = bill(use(s, n)); gu = gunits(s)*n
+        row.append(f"{s}: CF ${cf:,.2f} (${cf/n:.4f}/u) gmail {gu/1e6:.2f}M u/day")
+    print(n, " | ".join(row))
+# push alternative at 10k/100k: Pub/Sub 2 KB per notification, notifications = 1.5x msg
+for n in [10000, 100000]:
+    for s in S:
+        gib = 1.5*S[s]["msg"]*n*2048/2**30
+        print("pubsub", n, s, f"{gib:,.1f} GiB ${max(0,gib-10)*40/1024:,.2f}")
+```

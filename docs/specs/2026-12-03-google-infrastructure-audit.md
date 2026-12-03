@@ -1,501 +1,523 @@
 # Google infrastructure audit for Gmail automations
 
 Status: **research only, awaiting approval.** Follow-up to
-[Background automation and integrations](2026-12-03-background-automation.md). No Google Cloud
-project, API, OAuth client, service account, IAM binding or Pub/Sub resource was created or changed,
-and no code or configuration was modified. Written Dec 3, 2026.
+[Background automation and integrations](2026-12-03-background-automation.md). Written Dec 3,
+2026; **revised the same day after a live, read-only audit** of the Google Cloud organization, the
+Cloudflare account and the production database. No Google Cloud project, API, OAuth client, service
+account, IAM binding, billing setting or Pub/Sub resource was created or changed. No Cloudflare
+resource, binding or setting was changed. No code, migration or deployment. The `gcloud` sign-in
+used for the audit was revoked at the end (`gcloud auth revoke`).
 
-Labels used throughout:
+Evidence labels used throughout:
 
-- **Verified (live)**: seen through an authenticated, read-only session during this audit.
-- **Verified (docs)**: stated in current official Google documentation (checked through web search
-  of the official page; direct fetches of developers.google.com were blocked from this
-  environment).
-- **Inferred**: follows from repository files or from other verified facts, not seen directly.
-- **Unverified**: assumption or secondary source; needs checking before we rely on it.
+- **Live**: seen during this audit through an authenticated, read-only command (`gcloud` signed in as
+  the joinax.com owner, used only for `list`, `describe` and `get-iam-policy`; the Cloudflare API with
+  the environment's account token; aggregate `SELECT` queries on D1).
+- **Docs**: stated in current official Google documentation, found through web search of the official
+  page (direct fetches of Google's documentation hosts are blocked from this environment).
+- **Repo**: read from this repository.
+- **Unverified**: an assumption, a secondary source, or something only a console page or the Admin
+  console can show. Each one has a manual check in section 11.
 
-Contents: [1 Inventory](#1-existing-google-infrastructure-inventory) ·
-[2 Findings](#2-verified-findings-and-evidence) · [3 Project strategy](#3-recommended-google-project-strategy) ·
-[4 Internal OAuth](#4-internal-oauth-eligibility) · [5 Gmail and Pub/Sub](#5-gmail-and-pubsub-architecture) ·
-[6 Security and compliance](#6-security-and-compliance) · [7 Costs](#7-updated-cost-projections) ·
-[8 Prerequisites](#8-configuration-and-implementation-prerequisites) · [9 Your manual steps](#9-manual-steps-for-you) ·
-[10 Decisions](#10-open-questions-and-decisions) · [11 References](#11-official-documentation) ·
-[12 Sequence](#12-recommended-implementation-sequence)
+Contents: [Summary](#summary) · [1 Inventory](#1-verified-inventory) ·
+[2 OAuth configuration](#2-oauth-configuration-of-the-existing-project) ·
+[3 Workspace and Google rules](#3-workspace-configuration-and-googles-current-rules) ·
+[4 Options A to D](#4-project-strategy-options-a-to-d) · [5 Gmail design](#5-gmail-integration-design) ·
+[6 Reliability](#6-reliability-and-duplicate-email-protection) ·
+[7 Data policy and AI](#7-google-data-policy-and-ai-access) · [8 Costs](#8-google-side-costs) ·
+[9 AXCRM validation](#9-axcrm-validation) · [10 Setup steps](#10-setup-steps-cli-versus-console) ·
+[11 Your manual steps](#11-manual-steps-for-you) · [12 Decisions](#12-decisions) ·
+[13 Sources](#13-sources)
 
 ---
 
 ## Summary
 
-- **Live Google Cloud access: none.** `gcloud` is installed in this environment but has no signed-in
-  account, and no Google credentials are configured. Everything about the Cloud projects themselves
-  comes from the repository and from Google's notification emails in your Gmail (read-only).
-- **The existing Formelab Google project serves Google Sheets with an External, published,
-  unverified OAuth app** (inferred from `docs/staging.md`). It has separate production and staging
-  web clients. Its people are not all on joinax.com. That rules out switching it to Internal.
-- **Google requires the Gmail watch topic to be in the same project as the OAuth client that makes
-  the watch request** (verified, docs). So the Gmail client and its Pub/Sub topic must live
-  together, and a bring-your-own-project model means each organization also brings its own topic.
-- **Recommendation: Option B.** Create one new Google Cloud project under the joinax.com organization, with
-  an **Internal** OAuth audience, Gmail API and Pub/Sub, two web clients (production, staging) and
-  two topics. Internal apps skip Google's verification and the CASA security assessment and aren't
-  subject to the 7-day testing expiry. Leave the Sheets project untouched. Public Gmail
-  later uses a separate External project, which is a separate decision.
-- **Cost for AXCRM: $0.** A handful of mailboxes is far inside Pub/Sub's 10 GiB free tier and
-  Gmail's quotas. Google-side cost stays under $20 a month even at 100,000 moderate mailboxes. The
-  real exposure at scale is Gmail API overage charges that Google has announced for later in 2026
-  (rates unpublished) and the CASA assessment for a public launch.
-- **Internal doesn't relax data rules.** Google's Workspace API user data policy still applies, and
-  sending Gmail-derived content to third-party AI clients through per-app MCP needs care (section 6.3).
+- **The Formelab project is `formelab-511505`**, inside the joinax.com organization, with only the
+  Google Sheets API enabled. **Billing is off**: the organization's one billing account is closed,
+  and no project has billing. No Gmail API, no Pub/Sub, no service accounts, no explicit org
+  policies. (Live)
+- **Gemini is not in that project.** Formelab's Gemini feature uses each person's own API key
+  (repo). The only Gemini project in the organization, `gen-lang-client-0013567672`, is an unbilled
+  AI Studio project holding two keys, which looks like the owner's personal key, not Formelab
+  infrastructure. (Live for the project, unverified for its purpose)
+- **Outside users depend on Formelab's Google setup.** 19 of the 20 production accounts are outside
+  joinax.com. Only one Sheets connection exists today, and it belongs to joinax.com, so no outside user
+  depends on Sheets *yet*. Whether the WorkOS Google sign-in client also lives in `formelab-511505` is
+  the one fact that decides whether that project could ever change audience; only the console shows
+  it. (Live for the counts, unverified for WorkOS)
+- **Recommendation changed: Option D, "Internal and lean".** One new Internal project under
+  joinax.com with **only the Gmail API enabled**: no billing account, no Pub/Sub, no service accounts.
+  Formelab's existing once-a-minute scheduler polls each connected mailbox with `history.list`. That
+  is the same latency target as push (under a minute) at AXCRM's scale, and it removes the push
+  endpoint, the OIDC verification and its five configuration items. Leaving billing off also acts as
+  a hard cap on Google charges. Pub/Sub push becomes a later, additive step when the number of
+  mailboxes or a public launch needs it.
+- **Gmail rewrites the `Message-ID` you set** (secondary reports, consistent across sources), so the
+  earlier duplicate-send design is replaced. It now uses a pending, sending, sent, failed and
+  uncertain state machine with a custom `X-Formelab-Send-Id` header. Uncertain sends are never
+  resent automatically, and dry run comes first (section 6).
+- **New Google terms matter for AI access.** Google's Workspace AI Tools Addendum (effective
+  Feb 1, 2027) governs AI agents reaching Workspace data. Gmail-derived records are therefore
+  **excluded from per-app MCP by default** (section 7).
+- **Cost for AXCRM: $0 at Google and $0 incremental at Cloudflare.** Cloudflare usage today is under
+  2% of the Workers Paid allowances. (Live)
 
 ---
 
-## 1. Existing Google infrastructure inventory
+## 1. Verified inventory
 
-| Item | What we know | Label | Evidence |
+### 1.1 Google Cloud
+
+| Item | Finding | Label | Evidence |
 |---|---|---|---|
-| Google Workspace for joinax.com | Active and billed monthly ("Google Workspace: Your invoice is available for joinax.com", latest Nov 2026) | **Verified (live)**, Gmail | Invoices from payments-noreply@google.com |
-| Google Cloud organization for joinax.com | Exists; you receive organization-level notices ("an upcoming security update for your organization", mandatory 2SV for Cloud Identity users from Oct 20, 2026) | **Inferred** from Gmail | Email from CloudPlatform-noreply, Jul 23, 2026 |
-| Your role in that organization | You manage projects and get org notices; likely Organization Administrator | **Inferred** | Same emails; not checked in IAM |
-| Formelab Google Cloud project ("the Formelab Google Cloud project") | Holds the Google Sheets OAuth clients. Name and ID **unknown**. Parent organization **unknown** (you said it was set up under the Workspace organization) | **Inferred** from `docs/staging.md` | Not seen live |
-| Sheets OAuth clients | Two Web clients: production redirect `https://app.formelab.ai/services/google-sheets/callback`; staging redirect `https://app.formelab-staging.com/services/google-sheets/callback`. Secrets `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` per Worker env | **Inferred** from README 1.9, `docs/staging.md`, `src/sheets.ts` | No values read |
-| Sheets scopes requested | `openid email https://www.googleapis.com/auth/spreadsheets`, offline access, `prompt=consent`, PKCE, `include_granted_scopes=true` | **Verified (code)** | `src/sheets.ts` lines 60 to 80 |
-| Audience and publishing status | External (only External apps have a publishing status). "Published, so testers don't need to be test users, but Google shows 'Google hasn't verified this app'" | **Inferred** from `docs/staging.md` (Nov 28, 2026). `DECISIONS.md` still says Testing, which is older | Doc conflict: staging doc is newer |
-| Verification status | Not verified | **Inferred** | Same |
-| Enabled APIs | Google Sheets API at least | **Inferred** from README 1.9 | Not seen |
-| Other projects | `onyx-zodiac-410000` (auto-generated ID) had inactive OAuth clients flagged for deletion (Nov 3, 2026). Google later said the notice was sent wrongly to some projects. Purpose unknown; probably not Formelab (it predates Formelab) | **Verified (live)** name only, Gmail | Google Auth Platform emails Nov 3 and Nov 6, 2026 |
-| Firebase Studio projects | Some exist (migration notices) | **Verified (live)** existence only | firebase-noreply emails |
-| Cloud billing | A free trial ran in early 2024 and ended ("Your trial is over"). No Cloud invoices found in Gmail. Current billing account and whether any project is linked: **unknown** | **Inferred** | googlecloud@google.com emails, 2024 |
-| Pub/Sub topics, subscriptions | None referenced anywhere in the repo | **Inferred: none for Formelab** | Not seen live |
-| Service accounts, IAM | Nothing referenced in the repo | **Unverified** | |
-| Workspace Admin API controls (Gmail restricted? internal apps trusted?) | **Unknown** | **Unverified** | Needs Admin console |
-| Google sign-in for Formelab login | Through WorkOS. Production uses Formelab's own Google client inside WorkOS per README 1.7; whether that client is in the same project is **unknown** | **Inferred** | README 1.7 |
+| Signed-in identity | `ramzy@joinax.com`, holding Organization Administrator, Project Creator and Billing Account Creator at the organization | Live | `gcloud organizations get-iam-policy` filtered to that member |
+| Organization | `joinax.com`, ID `335018516914` (Workspace customer `C01nr0pkk`) | Live | `gcloud organizations list` |
+| Formelab project | `formelab-511505` ("Formelab"), parent: the organization, created Oct 13, 2026 | Live | `gcloud projects list` |
+| Its enabled APIs | `sheets.googleapis.com` plus Google's defaults (Logging, Monitoring, Storage, BigQuery and similar). **No** `gmail`, `pubsub`, `generativelanguage`, `iap` | Live | `gcloud services list --enabled` |
+| Its billing | Not enabled, no billing account linked | Live | `gcloud billing projects describe` |
+| Its IAM | One binding: `roles/owner` for `ramzy@joinax.com` | Live | `get-iam-policy` |
+| Its service accounts | None | Live | `iam service-accounts list` |
+| Its Pub/Sub | None (API not enabled) | Live | services list |
+| Gemini | Project `gen-lang-client-0013567672` ("Default Gemini Project", the one AI Studio creates). `generativelanguage` enabled; billing off, so free tier. Two API keys, "Default Gemini API Key" (Mar 3, 2026) and "Orbit test key" (Oct 9, 2026), both restricted to `generativelanguage.googleapis.com`. Key strings were not read | Live | `services api-keys list` (names and restrictions only) |
+| How Gemini is billed in Formelab | Each person saves their own Gemini API key; Formelab stores it encrypted in `service_keys` and enforces daily caps. Formelab pays nothing | Repo | `src/gemini.ts`, `migrations/0008`, `0022` |
+| Other projects | `bamboo-insight-410000` and `onyx-zodiac-410000` ("My First Project", 2024; onyx-zodiac has Sheets enabled and is linked to the closed billing account); two `sys-…` projects in folder `apps-script` (Apps Script's own) | Live | projects list, folders describe |
+| Billing accounts | One: "My Billing Account", **closed** (`open: False`). No budgets readable | Live | `billing accounts list/describe` |
+| Spend | $0: no open billing account, no project with billing | Live (inferred from the above) | |
+| Org policies | No explicit policies. Effective values: `iam.allowedPolicyMemberDomains` allows all; `gcp.resourceLocations` allows all; key-creation and default-SA constraints not enforced | Live | `org-policies list` and `describe --effective` |
+| OAuth clients, audience, publishing, verification | **Not readable by CLI.** The IAP OAuth Admin API that `gcloud iap oauth-brands` used is shut down (gcloud's own warning: turned down Jan 19, 2026, permanently Mar 19, 2026) | Live (the warning); values unverified | Needs the console (section 11) |
 
-**Not exposed in this report:** no client IDs, secrets, tokens or project numbers were read or
-copied. The only identifier quoted is the project ID from Google's email.
+### 1.2 Formelab's use of Google (production database, aggregate counts only)
 
----
+| Item | Finding | Label |
+|---|---|---|
+| Accounts | 20 people: 1 at joinax.com, 19 elsewhere | Live (`SELECT … GROUP BY domain`) |
+| Sheets connections (`service_keys`, `google_sheets`) | Production: 1, joinax.com. Staging: 1, joinax.com | Live |
+| Gemini keys | Production: 2 (1 joinax.com, 1 elsewhere) | Live |
+| Sheets OAuth scopes | `openid email https://www.googleapis.com/auth/spreadsheets`, offline, `prompt=consent`, PKCE | Repo (`src/sheets.ts`) |
+| Sheets clients | Production and staging web clients in "the Formelab Google Cloud project", redirect `…/services/google-sheets/callback` | Repo (`docs/staging.md`, README 1.9) |
+| Sign-in | WorkOS AuthKit. README 1.7 says production uses Formelab's own Google client inside WorkOS. Which project holds it: **unknown** | Repo; project unverified |
 
-## 2. Verified findings and evidence
+### 1.3 Cloudflare (for the Google-side decisions; full table in the [architecture doc](2026-12-03-background-automation.md#24-consumption-and-spend))
 
-1. **No live Cloud access.** `gcloud auth list` returned "No credentialed accounts"; no Google
-   environment variables are set; wrangler is not logged in either. (Verified, live.)
-2. **Workspace is real and active for joinax.com.** Monthly Workspace invoices. (Verified, live.)
-3. **The Sheets app is External and published but unverified.** From `docs/staging.md`: "The
-   project's app is published, so testers don't need to be test users, but Google shows 'Google
-   hasn't verified this app' for the spreadsheets scope." (Inferred, repository.) An unverified
-   External app using sensitive scopes is limited to 100 new users over its lifetime. (Verified,
-   docs.)
-4. **Watch topic and OAuth client must share a project.** The `users.watch` reference: the topic's
-   project ID "must exactly match your Google developer project id (the one executing this watch
-   request)". Developers hitting `Invalid topicName does not match projects/<id>/topics/*` confirm
-   it. (Verified, docs.)
-5. **Internal apps don't need verification.** "Internal" is only available for projects under a
-   Workspace (or Cloud Identity) organization; internal apps aren't subject to the unverified-app
-   screen or the 100-user cap, and restricted or sensitive scopes "don't require further review".
-   Users outside the organization get `org_internal`. (Verified, docs.)
-6. **Testing status expires refresh tokens after 7 days**, and organization users aren't exempt
-   unless the user type is Internal. (Verified, docs.)
-7. **Workspace admins can block any app, Internal included,** and can mark Gmail as a restricted
-   service, which revokes tokens of apps they haven't trusted. (Verified, docs.)
-8. **Gmail API overage billing is announced, not live.** Google's quota page says exceeding quota
-   "is planned to incur charges to your Google Cloud billing account later in 2026"; Google has
-   promised 90 days' notice. Projects created after May 1, 2026 get 6,000 units per user per minute
-   and reportedly higher per-method costs; an 80 M units per day per project billing threshold is
-   reported by secondary sources. (Docs for the announcement; threshold and new costs unverified.)
+Last 30 days, production plus staging: 175,000 Worker requests, 571 CPU-seconds, 1.77 M D1 rows read,
+57,600 rows written, D1 5.4 MB, R2 4.4 MB. No Cron Triggers, Queues or Workflows. (Live)
 
 ---
 
-## 3. Recommended Google project strategy
-
-| | **A. Extend the existing Formelab project** | **B. New Internal project in the joinax.com org** | **C. Bring your own Google project** |
-|---|---|---|---|
-| What it means | Add Gmail API, Pub/Sub, Gmail scopes to the Sheets project | A dedicated project, audience Internal, Gmail + Pub/Sub only | Each organization creates its own OAuth client, topic and push subscription; Formelab stores their client per connection |
-| Complexity | Low to set up, high to make work (see next row) | Low: one project, two clients, two topics | High: per-organization setup guide, per-org OIDC identities, support burden |
-| Verification and CASA | Stays External: `gmail.readonly` is restricted, so verification **and** an annual CASA assessment before more than a handful of users; switching it to Internal instead would lock Sheets to joinax.com | **None** while Internal | None for each Internal org that does it; External orgs would face it themselves |
-| Effect on existing integrations | High risk: switching to Internal breaks Sheets for everyone outside joinax.com; staying External puts Gmail behind the unverified-app screen and the 100-user cap shared with Sheets | **None**: Sheets project untouched | None |
-| Isolation | Gmail and Sheets share one client, one consent screen, one quota pool, one blast radius | Separate project, separate secrets, separate quotas and IAM | Strongest per tenant |
-| Dev / staging / prod | Already two clients | Two clients and two topics in one project (or two projects if you prefer hard separation) | Customers' problem, plus ours for testing |
-| Cost | Same Google costs | $0 at AXCRM scale; one more project to watch | Moves Pub/Sub and quota to customers; Formelab pays support time |
-| Scale | Shares quota with Sheets | Internal = joinax.com users only | Scales by customers, not by us |
-| Later public Gmail | Needs verification + CASA on the project that also runs Sheets | Needs a separate External project then (or flip B to External and verify) | Possible for Workspace customers who want it; consumer Gmail users can't realistically do it |
-
-**Recommendation: B, now.** It is the only option that gives AXCRM Gmail with no Google review, no
-7-day expiry and no risk to Sheets. A is wrong for our actual setup because the Sheets app is
-External and has outside users. C is B generalized. Keep it as a later enterprise option, and
-make sure the data model supports it from day one (`connections.oauth_client`).
-
-**For the public release (later):** a separate External project ("Formelab Gmail") that goes
-through verification and CASA, or the Sheets project if you'd rather verify both scopes in one
-review. Decide when there's a first outside customer who needs Gmail. Joinax.com connections can
-stay on the Internal client indefinitely: each connection records which client minted its token,
-so both clients run side by side.
-
----
-
-## 4. Internal OAuth eligibility
+## 2. OAuth configuration of the existing project
 
 | Question | Answer | Label |
 |---|---|---|
-| Does our Workspace organization qualify? | Yes, if the new project's parent is the joinax.com organization. Workspace is active; a Cloud organization exists | Verified (Workspace), inferred (org parent) |
-| Are Internal apps exempt from restricted-scope verification and CASA? | Yes. Internal apps aren't submitted for verification; restricted and sensitive scopes need no further review; the CASA assessment is part of restricted-scope verification | Verified (docs) |
-| Is admin approval or API access configuration needed? | Possibly. If Gmail is set to "Restricted" in Admin console → Security → Access and data control → API controls, the client must be trusted there (or "trust domain-owned apps" turned on). Admins can block any app, Internal included | Verified (docs); our setting unverified |
-| Do Internal refresh tokens support long-running background work? | Yes in general: the 7-day expiry applies to External apps in Testing, and organization users are exempt when the user type is Internal. Tokens still end on revocation, admin action, account suspension, and (from memory, unverified) password changes for Gmail scopes and a per-account limit on live refresh tokens per client. Health monitoring handles these | Verified (docs) for the 7-day point; rest unverified |
-| Can Formelab keep serving external users while Gmail is joinax.com-only? | Yes. The Gmail client is separate; outside users simply aren't offered Gmail (feature flag), and if they try, Google returns `org_internal`. Sign-in, Sheets and everything else are unaffected | Verified (docs) for `org_internal`; rest by design |
-| Can the Internal client later become External without disrupting connections? | The user type can be changed, but then the restricted Gmail scopes need verification and CASA before outside users can connect. What happens to existing Internal-era tokens on a switch is not documented; forum reports suggest re-consent | Unverified |
-| Is a separate External project better for the public release? | Yes. It keeps the working Internal client stable for joinax.com, separates review risk, and lets the public client be verified with exactly the scopes it needs | Recommendation |
-
-**Limitations:** only joinax.com accounts can connect (personal Gmail and other Workspaces can't);
-Workspace admin policies apply; Google's data-use policy still applies (section 6).
+| Internal or External | External. Only External apps have a publishing status, and the repo describes the app as published. The project is inside the organization, so Internal would be *technically* selectable | Repo + live (parent); needs screenshot |
+| Testing or Production | Production ("published") | Repo (`docs/staging.md`, Nov 28, 2026; `DECISIONS.md` saying Testing is older) |
+| Verification | Not verified ("Google hasn't verified this app" for the Sheets scope) | Repo |
+| Scopes | `openid`, `email`, `spreadsheets` (sensitive) | Repo |
+| Clients and redirect URIs | Production `https://app.formelab.ai/services/google-sheets/callback`, staging `https://app.formelab-staging.com/services/google-sheets/callback`; possibly a WorkOS client | Repo; WorkOS unverified |
+| Do outside users depend on it today? | For Sheets, no: the only connections are joinax.com. For sign-in, **possibly**: if the WorkOS Google client is in this project, all 19 outside accounts that use Google sign-in depend on it | Live counts; WorkOS unverified |
+| Would changing the audience to Internal disrupt anyone? | It would stop every outside person from connecting Sheets (`org_internal`), and, if the WorkOS client is here, from **signing in with Google**. It would also end Sheets as a public feature. **Don't change it** | Docs (`org_internal`) + live counts |
 
 ---
 
-## 5. Gmail and Pub/Sub architecture
+## 3. Workspace configuration and Google's current rules
 
-### 5.1 Scopes (minimum)
+| Question | Answer | Label |
+|---|---|---|
+| Does joinax.com qualify for Internal apps? | Yes. Internal needs a project whose parent is a Workspace or Cloud Identity organization, which `335018516914` is | Live + docs |
+| Is the Gmail API restricted in the Admin console? | Unknown. In Admin console → Security → Access and data control → API controls, Gmail can be Unrestricted, Restricted (only Trusted apps), or restricted for high-risk scopes only. Switching to Restricted revokes tokens of untrusted apps | Docs; our setting unverified |
+| Are domain-owned apps trusted automatically? | Unknown. The same page has a setting to trust all domain-owned apps; otherwise the new client is trusted individually (needs the Service Settings admin privilege, which an owner has) | Docs; setting unverified |
+| Is admin approval required for Internal clients? | Only if Gmail is Restricted and domain-owned apps aren't trusted. Admins can block any app, Internal included | Docs |
+| Org policies that would block the design? | None. No explicit policies; member domains and resource locations allow all; nothing restricts Gmail API, Pub/Sub or service accounts | Live |
+| Extra licenses or subscriptions? | None from Google Cloud. Each connected mailbox must be a licensed Workspace user with Gmail (a Google Group or alias can't sign in to OAuth). Workspace edition: unverified | Docs + inference |
+| Persistent background access without the 7-day expiry? | Yes. The 7-day refresh-token expiry applies to External apps in Testing; it doesn't apply to Internal apps. Tokens still end on: revocation by the user or admin; the 100-refresh-tokens-per-account-per-client limit (oldest silently invalidated); a password change when the token has Gmail scopes; 6 months unused; account suspension | Docs for the 7-day rule; the other causes from Google's OAuth page as quoted by secondary sources |
+| Restricted-scope verification and CASA | `gmail.readonly` is restricted. External apps using it need restricted-scope verification, and apps that store or transmit restricted-scope data on servers need an **annual** CASA security assessment. Internal apps aren't submitted for verification, and their restricted scopes need no further review | Docs (scopes page, CASA page); Internal exemption from the verification FAQ and audience pages, checked in the first audit |
+| Sending limits | Workspace: about 2,000 messages per user per rolling 24 hours (500 for trial accounts); exceeding it blocks sending for up to 24 hours. API sends count | Docs (some page versions differ; recheck when building) |
 
-| Need | Scope | Class | Notes |
-|---|---|---|---|
-| Identify the account | `openid email` | non-sensitive | As Sheets does |
-| Watch the mailbox, read new messages, detect replies, thread ids | `https://www.googleapis.com/auth/gmail.readonly` | restricted | `users.watch` needs one of `mail.google.com`, `gmail.modify`, `gmail.readonly`, `gmail.metadata`. Metadata can't read bodies, which AXCRM needs to parse leads |
-| Send templated replies | `https://www.googleapis.com/auth/gmail.send` | sensitive | `gmail.send` is not a watch scope. Whether `gmail.modify` includes sending is unverified, so ask for `send` explicitly |
-| Not needed | `gmail.modify`, `mail.google.com` | restricted | Only if we later label or archive messages |
+---
 
-Request `gmail.readonly` first and `gmail.send` incrementally when an app is granted send
-(`include_granted_scopes=true`), so a read-only grant never holds send power.
+## 4. Project strategy: options A to D
 
-### 5.2 Flow
+The audit adds two facts that the first version didn't have. First, `formelab-511505` is already in
+the organization, has billing off, and must stay External because outside people sign in or will
+connect Sheets. Second, **Pub/Sub is the only piece that needs billing**. The Gmail API works on
+unbilled projects, as Sheets does on `formelab-511505` today (live).
+
+| | **A. Extend `formelab-511505`** | **B. New Internal project, Gmail + Pub/Sub push** (previous recommendation) | **C. Customer-owned projects** | **D. New Internal project, Gmail API only, polled** (recommended) |
+|---|---|---|---|---|
+| What gets created | Gmail API on the existing project; Gmail scopes on the External app; Pub/Sub topic, SA, push subscription; **billing account reopened** | Project; Gmail + Pub/Sub APIs; billing account; 2 clients; 2 topics; push SA and IAM; 2 push subscriptions | Per customer: project, client, topic, subscription | Project; Gmail API; 2 clients. **Nothing else** |
+| Implementation complexity | Medium; plus risk work on the live app | Medium-high: OIDC push endpoint, watch renewal, sweep, polling fallback anyway | High | **Lowest**: one cron loop calling `history.list` |
+| Incremental cost | Pub/Sub $0 at our scale, but needs billing | $0 at our scale, but needs billing | Moved to customers | **$0, and no billing account at all** |
+| OAuth verification | Needed for Gmail scopes on an External app; meanwhile the unverified-app screen and the 100-user cap, shared with Sheets | None (Internal) | Their concern | None (Internal) |
+| CASA | Required (restricted scope, data on servers) before going beyond a handful of users | None while Internal | Their concern | None while Internal |
+| Security, isolation | Gmail and Sheets (and maybe sign-in) share one client, consent screen and blast radius; a Google enforcement action on Gmail could hit Sheets and sign-in | Separate project | Strongest | Separate project; also the smallest attack surface (no public push endpoint, no SA) |
+| Sheets, Gemini, sign-in | **At risk** | Untouched | Untouched | Untouched |
+| Background reliability | Push + fallback | Push + fallback; depends on watch renewal and Pub/Sub | Varies per customer | Polling has no watch to expire and no dropped notifications; latency is the poll interval (≤ 1 min) |
+| Production and staging | Existing clients plus new | Two clients, two topics | Customers' | Two clients in one project |
+| External users later | Verification + CASA on the project that runs Sheets | Needs a separate External project | Possible for Workspace customers | Needs a separate External project (same as B); add Pub/Sub there |
+| Maintenance, scale | Couples features | More moving parts | Heavy support | Polling cost is negligible; Gmail quota is the ceiling: one poll a minute is 3,300 to 11,000 units per mailbox per day, so about 7,000 heavy to 24,000 light mailboxes reach Google's reported 80 M units per day threshold (half that if new-project costs doubled). Push is added at about 1,000 mailboxes, well before |
+
+**Recommendation: D.** It is the simplest architecture that meets both goals. It creates the least
+infrastructure (one project, one API, two clients), leaves Sheets, Gemini and sign-in untouched,
+needs no verification or CASA, and needs no billing account. It also doesn't build a push pipeline
+that AXCRM's scale doesn't need. The data model is identical to B (a `historyId` cursor per
+mailbox), so push is an additive trigger later, not a rewrite.
+
+**Why not A, even though it creates fewer projects:** the shared External app would put Gmail's
+restricted scope on the app that serves Sheets and possibly sign-in for outside people. Google's
+verification and CASA would then apply to the shared app, and any enforcement would hit all of it.
+A saves one project and spends that saving on risk to live features.
+
+**Also considered and rejected for now:**
+
+- *Forwarding plus send-only*: a Gmail filter forwards inquiries to a Cloudflare Email Routing
+  address, and `gmail.send` replies. It needs no restricted scope, but each user must set up filters
+  and verify forwarding, replies are hard to capture reliably, and uncertain sends can't be
+  reconciled without reading Sent. Keep it as the fallback if an admin policy blocks restricted
+  scopes.
+- *Google's Workspace MCP servers* are for an AI assistant reading mail, not for deterministic
+  background automation. They are useful in section 7.
+
+---
+
+## 5. Gmail integration design
+
+### 5.1 Scopes
+
+| Need | Scope | Class |
+|---|---|---|
+| Identify the account | `openid email` | non-sensitive |
+| List history, read new messages, find replies, reconcile sends in Sent | `gmail.readonly` | restricted |
+| Send templated replies | `gmail.send` | sensitive |
+
+Request `gmail.readonly` at connect time, and request `gmail.send` incrementally when an app is first
+granted send, with `include_granted_scopes=true`. A read-only grant then never holds send power.
+`gmail.modify` and `mail.google.com` aren't needed.
+
+### 5.2 Flow (polling, phase 2)
 
 ```mermaid
 sequenceDiagram
-  participant U as Person (joinax.com)
+  participant U as Agent (joinax.com)
   participant W as Formelab Worker
+  participant D as D1
   participant G as Gmail API
-  participant T as Pub/Sub topic (same project as client)
-  U->>W: Connect Gmail (Internal client, PKCE, offline)
-  W->>G: users.watch {topicName, labelIds:[INBOX], labelFilterBehavior: INCLUDE}
-  G-->>W: {historyId, expiration}
-  Note over W: store historyId and expiration on the connection
-  G->>T: notification {emailAddress, historyId}
-  T->>W: push POST /_hooks/google/pubsub, Authorization: Bearer OIDC JWT
-  W->>W: verify JWT (Google certs, aud, email = push SA, email_verified)
-  W->>W: enqueue, return 204 (ack)
-  W->>G: history.list(startHistoryId = stored) → messageAdded ids
-  W->>G: messages.get(id) for new ones only
-  W->>W: dedupe by message id; known threadId → reply; else run automations
-  W->>G: messages.send {raw with In-Reply-To/References, threadId}
+  U->>W: Connect Gmail (Internal client, PKCE, offline, prompt=consent)
+  W->>G: token exchange; users.getProfile → historyId
+  W->>D: connections row: encrypted refresh token, historyId, status active
+  loop every minute (existing cron tick)
+    W->>D: claim due mailboxes (lease, compare-and-set)
+    W->>G: history.list(startHistoryId, historyTypes=messageAdded, labelId=INBOX)
+    alt no changes
+      W->>D: nothing written (cursor unchanged)
+    else new messages
+      W->>G: messages.get(id) for each new id
+      W->>D: insert inbound row (unique connection_id + message id) for matched messages
+      W->>W: enqueue automation run (Queue)
+      W->>D: advance historyId only forward (compare-and-set)
+    end
+  end
+  W->>G: messages.send (via outbox, section 6.2)
+  W->>U: push notification (existing src/push.ts)
 ```
 
-- **Watch**: `labelIds: ["INBOX"]`, include. A custom "Leads" label alone would miss tenant replies,
-  because Gmail filters label individual messages, not whole threads. The Worker filters by sender
-  and thread.
-- **Renewal**: watches must be renewed at least every 7 days; Google recommends daily. The cron tick
-  re-calls `users.watch` for each active connection once a day (100 quota units each).
-- **Delivery guarantees**: Pub/Sub retries until a 2xx ack (at-least-once, may duplicate). Gmail
-  itself drops notifications beyond one per second per user and doesn't queue them. Recovery: an
-  hourly `history.list` from the stored `historyId` per mailbox with no recent notification; if it
-  returns 404 (history too old, kept at least a week), do a bounded full sync of recent INBOX
-  messages, deduped by message id.
-- **Threads**: store Gmail `threadId` and the RFC 822 `Message-ID` on each lead message. Replies are
-  sent with `threadId` plus `In-Reply-To` and `References` headers and a matching `Re:` subject, so
-  they thread for both sides. A later inbound message in a known `threadId` is a reply.
-- **Lead emails from listing sites** often have the tenant in `Reply-To`; replies go there, and the
-  tenant's answer threads back.
+- **Poll cost**: one `history.list` (2 quota units) per mailbox per minute, about 1.5 ms of CPU, made
+  inline in the cron tick in batches. Mailboxes aren't queued one by one, which is what made polling
+  expensive in the first report's model (that figure is corrected in the architecture doc).
+- **Threads**: store Gmail `threadId` and the inbound `Message-ID` on the lead. Replies go out with
+  `threadId`, `In-Reply-To`, `References` and a `Re:` subject. A later inbound message in a known
+  `threadId` is a tenant reply.
+- **Listing-site leads** often carry the tenant in `Reply-To` (often a relay address); reply there.
+- **Several mailboxes**: one `connections` row per mailbox; a person can connect several (default cap
+  3, section 8).
+- **Refresh**: tokens are refreshed lazily when within 5 minutes of expiry, as `src/sheets.ts` does
+  today, and only one refresh per connection runs at a time (lease). `invalid_grant` sets
+  `needs_reconnect` (section 6.1).
+- **Disconnect**: revoke the token at Google, delete the stored token, pause the connection's
+  automations, keep the lead records (they're app data), and purge stored message bodies.
+- **Existing integrations are protected**: new secrets `GMAIL_CLIENT_ID` and `GMAIL_CLIENT_SECRET` per
+  Worker env. `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and the `service_keys` rows for Sheets
+  and Gemini are untouched.
 
-### 5.3 Push authentication (verified, docs)
+### 5.3 Later: Pub/Sub push (phase 5, or before about 1,000 mailboxes)
 
-- The push subscription uses a dedicated service account (e.g. `formelab-gmail-push@…`) for OIDC.
-  The Pub/Sub service agent `service-<PROJECT_NUMBER>@gcp-sa-pubsub.iam.gserviceaccount.com` needs
-  Service Account Token Creator (or `getOpenIdToken`) on it; whoever creates the subscription
-  needs `iam.serviceAccounts.actAs` on it.
-- The Worker verifies: RS256 signature against Google's certs (jose, already a dependency),
-  `iss` = `https://accounts.google.com`, `aud` = the exact configured audience (the endpoint URL),
-  `email` = the push service account, `email_verified` = true, not expired. Tokens can be up to an
-  hour old. Anything else: 401 with no D1 write.
-- `gmail-api-push@system.gserviceaccount.com` needs `roles/pubsub.publisher` on each topic.
-
-### 5.4 No duplicate outbound emails
-
-Gmail's send API has no idempotency key, so Formelab supplies one:
-
-1. Before sending, insert an `outbox` row keyed by `(connection_id, once_per_key)` with a unique
-   index, status `sending`, and a generated `Message-ID` (`<send-id@formelab.ai>`). If the insert
-   conflicts, the email was already sent or is in flight: stop.
-2. Send with that `Message-ID` header.
-3. On success, mark `sent` with Gmail's message id.
-4. If the Worker dies between 2 and 3, the retry finds `sending` and checks Gmail before resending:
-   search `rfc822msgid:<send-id@formelab.ai>` in Sent (needs `gmail.readonly`, which we have). If
-   found, mark `sent`; if not found and the row is older than a few minutes, send once more.
-   **Unverified:** whether Gmail keeps a client-supplied `Message-ID` on API sends. Test in phase 1.
-   If it doesn't, fall back to searching Sent for the recipient and subject within the last hour.
-5. Inbound side: unique `(connection_id, gmail_message_id)`; replays of Pub/Sub messages and
-   overlapping history ranges are no-ops.
-6. `once_per` keys (e.g. `lead_email:property_id`) stop a second intro even if a tenant sends two
-   inquiries.
-
-### 5.5 Platform fit
-
-Gmail uses the `connections` and `connection_grants` tables from the original proposal unchanged:
-
-- `provider = 'gmail'`, one row per mailbox, so a person can connect several mailboxes.
-- `oauth_client` names which Google client minted the token (Internal now, External later,
-  customer-owned for option C). Refresh uses that client's secret.
-- `scopes` records what was granted. A grant's `access` (`read`, `send`) can't exceed the scopes.
-  `background = 1` is the explicit consent for automations to use it while nobody is in the app.
-- `provider_state` holds `{historyId, watchExpiration, lastNotificationAt}`.
-- New secrets per Worker env: `GMAIL_CLIENT_ID`, `GMAIL_CLIENT_SECRET`, `GMAIL_PUBSUB_TOPIC`,
-  `GMAIL_PUSH_AUDIENCE`, `GMAIL_PUSH_SERVICE_ACCOUNT`. **The Sheets variables `GOOGLE_CLIENT_ID` and
-  `GOOGLE_CLIENT_SECRET` and the `service_keys` rows (`google_sheets`) are not touched**, so Sheets
-  connections keep working.
-- Push notifications for replies reuse `sendNotification` (`src/push.ts`).
+When it's needed, add it to the Internal project (and to the External project for a public launch).
+That means reopening or creating a billing account, enabling Pub/Sub, creating a topic with
+`roles/pubsub.publisher` for `gmail-api-push@system.gserviceaccount.com`, and creating a push service
+account. The Pub/Sub service agent gets Token Creator on that account. The push subscription uses
+OIDC, and its audience is the endpoint URL. The Worker verifies `iss`, `aud`, `email`,
+`email_verified` and the signature (jose is already a dependency). Push only *triggers* the same
+`history.list` sync, so polling stays as a slower fallback (every 15 minutes) and watch renewal
+runs daily. The topic must be in the same project as the OAuth client (docs).
 
 ---
 
-## 6. Security and compliance
+## 6. Reliability and duplicate-email protection
 
-### 6.1 Security
+### 6.1 Failure matrix (inbound)
 
-- Tokens encrypted with `SECRETS_KEK`, AAD `connection:<id>`, never sent to a browser or MCP client
-  (existing pattern).
-- One OAuth client per environment; production secrets only in the production Worker.
-- Push endpoint accepts only verified OIDC tokens. Bodies are tiny; anything over 64 KB is rejected.
-- Disconnect: `users.stop` for the watch, revoke the token at Google, delete the row, pause
-  automations.
-- Health: `invalid_grant` on refresh → `needs_reconnect`, email the owner, pause automations.
-- Store as little mail as possible: only messages an automation matched, as the app's own data.
-  Never store whole mailboxes or put bodies in logs or run rows.
-
-### 6.2 Google's data policy still applies to Internal apps
-
-Internal status skips **verification**; it doesn't exempt an app from the **Google Workspace API
-user data and developer policy** (inferred: the policy addresses every app using Workspace APIs, and
-nothing we found carves out internal apps; unverified). Its key rules, verified in Google's text:
-
-- Use Gmail data only to provide or improve user-facing features the user asked for.
-- No selling, no advertising use.
-- No transfer of Workspace data to train generalized AI or ML models. Developers must commit to
-  this in their privacy policies.
-- Human access is restricted to user-consented support, security or legal needs.
-
-### 6.3 Gmail-derived data through per-app MCP and third-party AI clients
-
-AXCRM step 9 has the person's AI client (Claude, ChatGPT) read the conversation through the app's
-MCP address. Our reading of the policy:
-
-- **Likely fine**: the person explicitly connects their own AI client to their own app and asks
-  it to work on their own leads. That is a user-facing feature at the user's direction.
-- **The risk**: some consumer AI plans may use conversations for model training unless the user
-  opts out. Formelab can't control that, and the policy forbids transfers for generalized model
-  training.
-- **Mitigations to adopt**:
-  - Gmail-derived content reaches MCP only as the app's own records, in apps whose owner turned
-    this on.
-  - The MCP tool descriptions and the Connections page say plainly that Gmail content can go to
-    the AI client the person connects.
-  - Formelab's privacy page commits to no training and no transfer beyond the user's own
-    direction.
-  - Recommend business plans of AI clients (they don't train by default).
-
-This is interpretation, not legal advice. Have it reviewed before Gmail is offered outside
-joinax.com.
-
----
-
-## 7. Updated cost projections
-
-Same scenarios as the original report, per connected mailbox per month:
-
-| Scenario | Relevant inbound emails | Mailbox notifications (all INBOX changes) | Templated sends |
-|---|---|---|---|
-| Light | 300 | 450 | 100 |
-| Moderate | 1,500 | 2,250 | 500 |
-| Heavy | 6,000 | 9,000 | 2,000 |
-
-Assumptions: 2 KB of Pub/Sub throughput billed per notification (the 1 KB minimum on publish and on
-push delivery); Gmail quota units of 2 for `history.list`, 5 for `messages.get`, 100 for
-`messages.send` and `watch` (older published costs, unverified for projects created after May 1,
-2026, which may be higher); daily watch renewal; hourly catch-up sweep.
-
-### 7.1 Google-side cost Formelab pays (option B)
-
-| Mailboxes | Light: Pub/Sub $/mo | Moderate: Pub/Sub $/mo | Heavy: Pub/Sub $/mo | Gmail units/day (moderate) | Over 80 M/day overage threshold? |
-|---|---|---|---|---|---|
-| AXCRM (≈3) | $0 | $0 | $0 | 6,644 | No |
-| 10 | $0 | $0 | $0 | 22,147 | No |
-| 100 | $0 | $0 | $0 | 221,467 | No |
-| 1,000 | $0 | $0 | $0.28 | 2.2 M | No |
-| 10,000 | $0 | $1.29 | $6.31 | 22 M | Heavy: yes (84 M) |
-| 100,000 | $2.96 | $16.37 | $66.66 | 221 M | Moderate and heavy: yes |
-
-- **Free allowances**: Pub/Sub's first 10 GiB a month per billing account; Gmail API usage is free
-  within quota today.
-- **Gmail overage**: none today. Once Google starts billing (at least 90 days' notice), a project
-  passes the reported 80 M units/day at about 36,000 moderate or 9,500 heavy mailboxes (half that
-  if per-method costs doubled for new projects). Under option B only joinax.com mailboxes count, so
-  this can't happen before a public launch. Rates aren't published.
-- **Verification and CASA**: $0 under option B. A public External Gmail client needs restricted-
-  scope verification and an annual CASA assessment through an authorized lab; fees are set by the
-  lab and were not checked (unverified).
-- **Cloudflare side** (from the original report): about $10 per million inbound events and $7 per
-  million job runs, $0 at AXCRM scale (inside Workers Paid allowances).
-
-### 7.2 Who pays
-
-| | |
+| Failure | Design |
 |---|---|
-| Formelab | Pub/Sub on its project (free at our scale); Gmail API quota on its project (free today; possible overage later); CASA for a public client |
-| Users, through accounts they already have | Their Workspace or Gmail subscription; outgoing mail counts against their own daily sending limit (Workspace about 2,000 a day; unverified today) |
-| Movable to user-owned projects (option C) | Pub/Sub, Gmail quota and overage, and verification (their own Internal client needs none) |
+| Duplicate notifications (push mode) | A notification carries no work, only "sync this mailbox". Syncs are idempotent, so duplicates cost one `history.list` |
+| Out-of-order notifications | Ignored. Sync always reads from the stored cursor, and the cursor only moves forward: `UPDATE … SET history_id = ? WHERE id = ? AND history_id = ?` with the larger value |
+| Overlapping history ranges | Unique `(connection_id, gmail_message_id)` on inbound rows; a second insert is a no-op, so no second run |
+| Concurrent processing of one mailbox | Per-connection lease (`sync_lease_until`) claimed by compare-and-set; a second tick or push skips it. Lease 2 minutes, so a crashed holder frees it |
+| Queue retries | Runs are keyed by inbound row id; the consumer checks run status before work; every step is idempotent (6.3) |
+| Worker crash mid-sync | Cursor advances only after inbound rows are written, so the next tick re-reads the range and dedupes |
+| Expired watch (push mode) | Renewed daily; if no notification for 15 minutes, the fallback poll runs anyway. Polling mode has no watch |
+| Stale `historyId` (404) | Read `users.getProfile` historyId first, then bounded full sync: `messages.list q="in:inbox newer_than:3d"` (max 500), dedupe, then set the cursor to the profile value |
+| Revoked token or `invalid_grant` | Connection set to `needs_reconnect`; its automations pause; owner gets one email and one push; polling stops until reconnect |
+| Rate limits (429, `rateLimitExceeded`, `userRateLimitExceeded`) | Per-connection `backoff_until` with exponential backoff and Retry-After; a platform token bucket keeps total Gmail calls under a set rate; never retried tighter than 1 minute |
+| Missed notifications | Polling can't miss. In push mode, the fallback poll covers it |
+| Partial automation failure | Steps record completion per run (`run_steps`); a retried run skips completed steps; data writes use deterministic keys; `email.send` goes through the outbox, so a retry can never send again |
+| Gmail outage | Polling backs off; cursors hold; on recovery the history range is processed in order |
 
-### 7.3 Safeguards against surprise Google charges
+### 6.2 Outbound state machine
 
-1. Billing budget with alerts at $1, $5 and $20 on the billing account linked to the Gmail project
-   (alerts only; budgets don't cap spend).
-2. Lower the Gmail API quota caps on the project to a small multiple of expected use (a real hard
-   cap; requests fail instead of billing).
-3. Watch only `INBOX`, not all labels; stop watches on disconnect, on deleted connections and after
-   30 days without a granted app.
-4. Per-connection rate limits in the Worker well under Google's per-user limit.
-5. Meter Gmail units per connection in `usage_daily` (`provider_calls`), and alert in the admin
-   panel at 50% of the overage threshold.
-6. Pub/Sub subscription: message retention 1 day, no snapshots, no dead-letter topic (Formelab's
-   queue and the catch-up sweep handle failures). Fewer billable features.
+Gmail has no idempotency key, and **Gmail replaces a client-supplied `Message-ID`** with its own.
+Several independent developer reports say so, and that the original is kept only in
+`X-Google-Original-Message-ID`. The same reports say custom `X-` headers survive (unverified with
+Google; a phase 2 test confirms it). So the design never relies on `Message-ID`, and never assumes an
+outbox row proves anything about delivery.
+
+```mermaid
+stateDiagram-v2
+  [*] --> dry_run: automation in dry-run mode
+  [*] --> pending: automation live
+  pending --> sending: claim (compare-and-set, attempt += 1, lease 2 min)
+  sending --> sent: 2xx with Gmail message id
+  sending --> failed: definite rejection (400, 401 after refresh, 403 permission, 429 quota)
+  sending --> uncertain: timeout, network error, 5xx, or lease expired (Worker died)
+  failed --> pending: retryable (429, 401 fixed) and attempts < 3
+  failed --> [*]: terminal (bad address, permission) → owner notified
+  uncertain --> sent: reconciliation finds it in Sent
+  uncertain --> needs_review: not found after the reconciliation window
+  needs_review --> pending: owner chooses Send anyway
+  needs_review --> cancelled: owner chooses Don't send
+  dry_run --> [*]
+```
+
+- **Before sending**: insert `outbox` with a unique `(connection_id, once_per_key)` and a random
+  `send_id`. A conflict means this email already exists in some state, so stop.
+- **The send** carries `X-Formelab-Send-Id: <send_id>`. Only a 2xx with an `id` moves the row to
+  `sent`; Gmail's id and `threadId` are stored.
+- **Uncertain is never resent automatically.** Reconciliation waits 5 minutes (search indexing),
+  then lists `in:sent to:<recipient> after:<attempt time − 1 min>`. It fetches each candidate's
+  metadata with `metadataHeaders=X-Formelab-Send-Id` and matches the exact id. Found means `sent`;
+  not found after two checks (5 and 30 minutes) means `needs_review`. The owner gets a push, and the
+  Automations tab shows "We couldn't confirm this email was sent", with **Check Sent** (opens Gmail),
+  **Send anyway** and **Don't send**.
+- **Pre-send failures** (token refresh failed, rendering failed) happen before any request leaves,
+  so the row returns to `pending` safely.
+- **Sent search reliability** (unverified): Gmail search is eventually consistent, which is why the
+  window is 5 and 30 minutes and the final step is a person, not a resend.
+- **Caps**: per connection, 100 sends a day; per person, 3,000 a month; per recipient, one email per
+  `once_per` key forever, plus at most 3 automated emails a day.
+
+### 6.3 Dry run
+
+Every new automation that has an `email.send` step **starts in dry run**. Runs execute fully: they
+match, extract, write records and render the email. The email is written as an `outbox` row in
+`dry_run` with recipient, subject and body, and nothing is sent. The Automations tab lists "Would
+have sent" emails. The owner turns on live sending per automation, and every connection also has a
+**Pause sending** switch. Dry-run rows count toward run limits but not send limits. A later option
+is "approve each email" mode (each send waits for a tap). It isn't needed in phase 3.
 
 ---
 
-## 8. Configuration and implementation prerequisites
+## 7. Google data policy and AI access
 
-| # | Prerequisite | Who |
+### 7.1 What applies (docs)
+
+- **Workspace API user data and developer policy, Limited Use.** It applies to every app using
+  Workspace APIs, and nothing exempts Internal apps. The rules: use Gmail data only to provide
+  user-facing features; no selling; no ads; human access only with consent, for security or for
+  legal needs; no transfer except as needed for the feature, as the user directs, or by law; and
+  **no use or transfer to train non-personalized AI or ML models**. Apps must state publicly that they
+  follow the Limited Use requirements.
+- **Workspace AI Tools Addendum** (published Nov 24, 2026; enforcement from Feb 1, 2027). It covers
+  software in which an AI agent, harness or model reaches Workspace user data. Such agents must use
+  Google's Workspace MCP servers or the CLI rather than raw REST; direct-REST agents are reportedly
+  held to Standard-tier quotas. It bars training on Workspace data, bars permanent raw storage, and
+  caps retention of derived data (30 days, per a security research note on the addendum; Google's
+  own wording unconfirmed). Data must be deleted when a user disconnects. Admins get agent controls
+  under API controls.
+
+### 7.2 What it means for Formelab
+
+| Question | Answer |
+|---|---|
+| Is Formelab's Gmail automation covered by the AI addendum? | Not as designed: steps are deterministic (match, extract, template), with no AI model reaching Gmail data. Keep phases 2 to 4 that way. (Inference; get legal review) |
+| Are user-directed transfers to the person's own AI client allowed? | Limited Use permits transfers the user directs for a user-facing feature. But once a Formelab MCP tool hands Gmail-derived content to an AI agent, Formelab arguably becomes part of an AI tool's path to Workspace data, which brings in the addendum's rules on retention, deletion and channel. Uncertain; don't depend on it |
+| Do consumer AI plans add training risk? | Yes. Some consumer plans train on conversations unless the user opts out, and Formelab can't control that, while Google forbids transfers used to train generalized models |
+| Is explicit consent enough? | Necessary but not sufficient. It doesn't cure training by the downstream client, and the addendum has no personal-use exception (secondary source) |
+| Does Formelab need technical restrictions? | Yes, below |
+
+### 7.3 Conservative design (recommended)
+
+1. **Provenance on every record.** App data written by an automation from a Gmail message carries
+   `source = 'gmail'` (a column on `kv` rows written by automations, or a reserved key prefix).
+2. **Excluded from MCP by default.** `src/appmcp.ts` filters out Gmail-sourced records and fields.
+   This needs no setting, so the Formelab connector's `kv_get`/`kv_list` and every per-app MCP
+   address return them only if step 3 applies.
+3. **Owner opt-in per app, structured fields only.** An owner may allow AI clients to read
+   *structured* lead fields (name, phone, property, status, dates) that an automation extracted.
+   Raw message bodies and quoted email text are never exposed through MCP. The opt-in screen says
+   plainly that the AI client's own data rules apply.
+4. **Bounded storage.** Raw bodies are kept only on the inbound row, for 30 days (aligned with the
+   addendum's derived-data limit), then trimmed to the structured fields. Everything goes on
+   disconnect.
+5. **For "let my AI read my email"**, point people to Google's own Workspace MCP servers, which
+   Google governs and admins control, instead of relaying mail through Formelab.
+6. **Privacy page** (`src/privacy.ts`): add a Google user data section that includes the required
+   Limited Use statement, says what Gmail data is read, stored and for how long, and confirms no
+   training and no selling. This is needed even for Internal.
+7. **No Formelab AI on Gmail data** until a separate review. AI steps (later phases) run with the
+   user's key and are excluded from Gmail-derived input until that review.
+
+This keeps Formelab eligible for public verification later: Google's reviewers check the privacy
+page, scope minimization and data handling, and this design already meets them.
+
+---
+
+## 8. Google-side costs
+
+| Adoption (mailboxes) | Design | Google cost per month | Gmail quota units per day (moderate) |
+|---|---|---|---|
+| AXCRM, 3 to 10 | D (polling) | **$0** | 15,000 to 49,000 |
+| 100 | D | $0 | 0.5 M |
+| 1,000 | D | $0 | 4.9 M (heavy 11 M) |
+| 10,000 | push (Pub/Sub) | $0 light, $2 moderate, $10 heavy | about 25 M |
+| 100,000 | push | $5 light, $25 moderate, $100 heavy | about 250 M: **over the reported 80 M/day overage threshold** |
+
+- Polling: 2,880 units per mailbox per day plus fetches and sends, so 3,300 to 11,000 units per
+  mailbox per day. Push removes the polling term. Per-user limits (6,000 units per user per minute
+  for new projects) are far away.
+- **Gmail overage** is announced for "later in 2026", with 90 days' notice and rates unpublished.
+  **With no billing account on the project, there is nothing for Google to charge**: requests
+  would fail at quota instead. That is a real hard cap, and the reason to keep billing off until
+  push is needed. (Inference from how Cloud billing works; confirm when Google publishes the
+  overage rules.)
+- Pub/Sub (later): $40 per TiB beyond 10 GiB free, 1 KB minimum per message; 2 KB per notification
+  modeled.
+- **Compliance**: $0 while Internal. A public External Gmail client needs restricted-scope
+  verification (no Google fee) and an annual CASA assessment by an authorized lab. The lab sets the
+  fee; it wasn't checked and is commonly reported as hundreds to a few thousand dollars a year
+  (unverified).
+- **One-time**: $0 cash. About an hour of your console and Admin work (section 11).
+
+Cloudflare costs and the combined model are in the
+[architecture doc, section 8](2026-12-03-background-automation.md#8-infrastructure-cost-projections).
+
+---
+
+## 9. AXCRM validation
+
+| Step | How it works | Exists today | Missing |
+|---|---|---|---|
+| 1. Tenant inquires on a listing site | Outside Formelab | | |
+| 2. Inquiry arrives in Gmail | The agent's licensed joinax.com mailbox | Yes | Decide which mailbox(es) (G5) |
+| 3. Formelab is notified | Cron poll, ≤ 1 minute (push later) | Nothing | Cron tick, Gmail connection, sync loop |
+| 4. Fetch the message | `messages.get`, decrypt token in the Worker | Token encryption, lazy refresh pattern (`src/sheets.ts`) | Gmail client, `connections` table |
+| 5. Identify lead and property | Deterministic parsers per source (sender domain + patterns), property match on address and listing ID from app data | Nothing server-side | `match`/`extract` steps; parsers for each listing site. Lead emails contain zero-width characters that break naive text matching, so normalize first |
+| 6. Create or update the lead | `kv.set`/`kv.update` under the app's rules | App data, rules engine | Server-side writes by automations, with provenance |
+| 7. Send the intro email | Template + outbox + dry run | Nothing | `email.send` step, outbox, `gmail.send` |
+| 8. Capture replies | Known `threadId` = reply; appended to the lead | Nothing | Thread association in the sync loop |
+| 9. Phone push with the app closed | `sendNotification` with a system sender | **Yes** (shipped Dec 3, tested on iPhone) | A "system" sender variant |
+| 10. Manage in AXCRM and AI client | AXCRM app UI; MCP per section 7.3 | Per-app MCP | Provenance filter; the AXCRM app itself |
+
+**No paid AI is needed.** Every step is deterministic. **Unresolved dependencies**: listing-site
+formats change, so parsers need a test corpus of real (redacted) lead emails and a "couldn't parse"
+path that still creates a lead and notifies. Also needed: which mailboxes connect, and the Admin
+console settings (section 11).
+
+---
+
+## 10. Setup steps: CLI versus console
+
+None of these have been run. Option D needs only rows 1 to 6 and 12 to 13.
+
+| # | Step | How | Notes |
+|---|---|---|---|
+| 1 | Create project `formelab-gmail` under org `335018516914` | CLI: `gcloud projects create formelab-gmail --organization=335018516914` | You have Project Creator (live) |
+| 2 | Enable Gmail API | CLI: `gcloud services enable gmail.googleapis.com --project formelab-gmail` | No billing needed |
+| 3 | Branding and audience **Internal** | **Console only**: Google Auth Platform → Branding, Audience | The CLI path (IAP OAuth API) is shut down |
+| 4 | Data access: `openid`, `email`, `gmail.readonly`, `gmail.send` | **Console only** | |
+| 5 | Web clients: production redirect `https://app.formelab.ai/connections/gmail/callback`; staging `https://app.formelab-staging.com/connections/gmail/callback` | **Console only** | Secrets go straight into `wrangler secret put`, never into chat |
+| 6 | Admin console: Gmail API access; trust the two client IDs if Gmail is Restricted | **Admin console only** | |
+| 7 | Billing account (push only) | Console (reopen the closed account or create one; payment method) | Not needed for D |
+| 8 | Pub/Sub API, topics (push only) | CLI | Later |
+| 9 | Publisher grant for `gmail-api-push@system.gserviceaccount.com` | CLI | Later |
+| 10 | Push service account and Token Creator for the Pub/Sub agent | CLI | Later |
+| 11 | Push subscriptions with OIDC | CLI | Later |
+| 12 | Worker secrets `GMAIL_CLIENT_ID`, `GMAIL_CLIENT_SECRET` (staging, then production) | `wrangler secret put` | You run it |
+| 13 | Gmail API quota caps lowered | Console (APIs → Gmail → Quotas) | A real cap, unlike budgets |
+
+Offline tokens, refresh, polling, recovery, several mailboxes, revocation and protection of existing
+integrations are all code (sections 5 and 6).
+
+---
+
+## 11. Manual steps for you
+
+**Before approval (read-only, about 10 minutes).** Screenshots without secrets; hide client IDs
+if you like:
+
+1. Google Cloud console → project **formelab-511505** → Google Auth Platform → **Audience**: user type
+   and publishing status.
+2. Same project → **Clients**: each client's name and authorized redirect URIs. *This answers whether
+   the WorkOS Google client lives here* (a redirect to WorkOS's domain or your auth domain).
+3. Same project → **Data access** (scopes) and **Verification center** (status).
+4. WorkOS dashboard → Authentication → Google OAuth: whether it uses your own client, and the client
+   ID's prefix only, enough to match it to step 2.
+5. Admin console → Security → Access and data control → **API controls**: the Gmail row of
+   "Manage Google services" (Restricted or not), and the "trust domain-owned apps" setting.
+6. Admin console → Billing → Subscriptions: the Workspace edition, to confirm Gmail licenses for the
+   AXCRM mailboxes.
+7. Cloudflare: add **Billing Read** to the existing account token (it expires Dec 28, 2026), or send
+   screenshots of Billing → Subscriptions and Billing → Notifications. These are the only
+   Cloudflare facts not checked live.
+
+**After approval (setup):** section 10, rows 1 to 6 and 12 to 13, in that order. I'll give exact
+click paths and confirm each result with you. Rows 7 to 11 wait for push.
+
+---
+
+## 12. Decisions
+
+| # | Decision | Recommendation |
 |---|---|---|
-| P1 | A Google Cloud project under the joinax.com organization, linked to a billing account (Pub/Sub is pay-as-you-go; whether the free tier works without billing is unverified, so plan on linking one) | You |
-| P2 | Gmail API and Cloud Pub/Sub API enabled on it | You |
-| P3 | Google Auth Platform: audience **Internal**; app name Formelab; support and developer contact; scopes `openid`, `email`, `gmail.readonly`, `gmail.send` | You |
-| P4 | Web clients: production redirect `https://app.formelab.ai/connections/gmail/callback`; staging `https://app.formelab-staging.com/connections/gmail/callback` (path to be fixed in implementation) | You |
-| P5 | Topics `gmail-production` and `gmail-staging`; `roles/pubsub.publisher` for `gmail-api-push@system.gserviceaccount.com` on each | You |
-| P6 | Service account `formelab-gmail-push`; Pub/Sub service agent gets Token Creator on it | You |
-| P7 | Push subscriptions: production endpoint `https://formelab.ai/_hooks/google/pubsub`, staging `https://formelab-staging.com/_hooks/google/pubsub`; authentication on with the service account; audience = the endpoint URL; ack deadline 30 s; exponential retry | You |
-| P8 | Workspace Admin console: check whether Gmail is a restricted service; if so, trust the two client IDs | You (Workspace admin) |
-| P9 | Billing budget alerts; reduced Gmail API quota caps | You |
-| P10 | Worker secrets per env (section 5.5); no changes to Sheets secrets | You, with `wrangler secret put` |
-| P11 | Code: `connections`, `connection_grants`, `outbox`, Gmail connect and callback, push endpoint with OIDC check, watch renewal and catch-up in the cron tick | Implementation (after approval) |
-| P12 | Local dev: Pub/Sub can't push to localhost, so dev replays captured notifications against `/_hooks/google/pubsub`; tests mock Google | Implementation |
+| G1 | Option **D**: new Internal project, Gmail API only, polling; no billing, Pub/Sub or service accounts | Approve |
+| G2 | One Gmail project with production and staging clients (vs two projects) | One project |
+| G3 | Keep Google billing off until push is needed | Yes; it is the hard cap |
+| G4 | `formelab-511505` stays External and unchanged | Yes |
+| G5 | Which mailboxes connect first (each agent's own, or a shared licensed leads mailbox) | Your call; the design supports both |
+| G6 | Gmail-derived records excluded from MCP by default; owner opt-in for structured fields only (7.3) | Approve |
+| G7 | New email automations start in dry run (6.3) | Approve |
+| G8 | Public Gmail later: a new External project with push, verification and CASA | Decide at the first outside customer |
 
 ---
 
-## 9. Manual steps for you
+## 13. Sources
 
-**Now (read-only, to replace inferences with facts).** Run these on your own machine signed in as
-ramzy@joinax.com and paste the output, or grant this session a read-only identity (Organization
-Viewer, Security Reviewer, Billing Account Viewer). None of them changes anything:
+Official (checked Dec 3, 2026 through search; direct fetches blocked here):
 
-```bash
-gcloud organizations list
-```
-
-```bash
-gcloud projects list --format="table(projectId,name,parent.type,parent.id,createTime)"
-```
-
-```bash
-gcloud billing accounts list
-```
-
-For the project that holds the Sheets clients (replace `PROJECT_ID`):
-
-```bash
-gcloud billing projects describe PROJECT_ID
-```
-
-```bash
-gcloud services list --enabled --project PROJECT_ID
-```
-
-```bash
-gcloud pubsub topics list --project PROJECT_ID
-```
-
-```bash
-gcloud iam service-accounts list --project PROJECT_ID
-```
-
-`gcloud` doesn't show OAuth consent settings, so also send screenshots (no secrets) of these pages:
-
-- Google Auth Platform → Audience: user type and publishing status.
-- Google Auth Platform → Clients: client names and redirect URIs. Hide the client IDs if you like.
-- Google Auth Platform → Data access: the scopes.
-- Admin console → Security → Access and data control → API controls: the Gmail service setting and
-  whether domain-owned apps are trusted.
-
-**After approval (setup):** P1 to P10 in section 8. I'll write the exact click-path and commands
-for those when you approve, and confirm each step's result with you.
-
----
-
-## 10. Open questions and decisions
-
-| # | Question or decision | Recommendation |
-|---|---|---|
-| G1 | Approve **option B**: a new Internal project under joinax.com for Gmail, leaving the Sheets project alone | Approve |
-| G2 | One Gmail project with production and staging clients and topics, or two projects | One project (simpler); two if you want staging fully separate |
-| G3 | Which billing account to link (any Cloud billing account active now?) | One with budget alerts at $1, $5, $20 |
-| G4 | Is the Formelab Sheets project inside the joinax.com organization, and is its audience External? | Please confirm with the screenshots above |
-| G5 | Gmail through per-app MCP to AI clients (section 6.3): allow with owner opt-in and disclosure | Allow for joinax.com with opt-in; legal review before external launch |
-| G6 | Public Gmail later: new External project, or verify the Sheets project for both scopes | Decide at first outside customer; leaning new project |
-| G7 | Workspace 2SV enforcement (since Oct 20, 2026) for any Cloud Identity accounts: make sure the account that will own the project has 2SV | Confirm |
-
-### Updated decisions from the original proposal
-
-- **D1 (how AXCRM reads Gmail): option b, refined.** Formelab owns a new **Internal** project in
-  the joinax.com organization (option B here). No Google verification or CASA, long-lived tokens,
-  no effect on Sheets. Option a (verified External client) moves to the public launch. Option c
-  (forwarding, no read scope) stays as the fallback only if Admin policy blocks the Internal app.
-- **D8 (access needed): updated.** Google: the read-only commands and screenshots in section 9, or
-  a read-only identity; then the setup steps P1 to P10 done by you after approval. Cloudflare,
-  still needed: a read-only API token (Account Analytics, Billing read) and billing alerts. No
-  write access to Google or Cloudflare is needed for me at any point; setup steps are yours.
-
----
-
-## 11. Official documentation
-
-Checked Dec 3, 2026 through web search of the official pages (direct fetches blocked here).
-
-- Gmail push notifications: <https://developers.google.com/workspace/gmail/api/guides/push>
-- `users.watch` (scopes, topic project rule, expiration): <https://developers.google.com/workspace/gmail/api/reference/rest/v1/users/watch>
-- Gmail sync and `history.list` 404 recovery: <https://developers.google.com/workspace/gmail/api/guides/sync>
+- Gmail push and `users.watch` (topic in the client's project, renewal): <https://developers.google.com/workspace/gmail/api/guides/push>
+- Gmail sync and history 404 recovery: <https://developers.google.com/workspace/gmail/api/guides/sync>
 - Gmail quota and planned overage charges: <https://developers.google.com/workspace/gmail/api/reference/quota>
-- Gmail scopes: <https://developers.google.com/workspace/gmail/api/auth/scopes>
-- OAuth production readiness and Internal apps: <https://developers.google.com/identity/protocols/oauth2/production-readiness/overview>
-- OAuth app verification FAQ: <https://support.google.com/cloud/answer/13463817>
-- Manage app audience (Testing 7-day expiry, `org_internal`): <https://support.google.com/cloud/answer/15549945>
-- Restricted scope verification: <https://developers.google.com/identity/protocols/oauth2/production-readiness/restricted-scope-verification>
-- Security assessment (CASA): <https://support.google.com/cloud/answer/13465431>
-- Workspace API user data and developer policy: <https://developers.google.com/workspace/workspace-api-user-data-developer-policy>
-- Workspace blog on AI and API policy: <https://workspace.google.com/blog/ai-and-machine-learning/api-policy-protections>
-- Admin: control which apps access Workspace data: <https://support.google.com/a/answer/13152743>
-- Pub/Sub push authentication: <https://docs.cloud.google.com/pubsub/docs/authenticate-push-subscriptions>
-- Pub/Sub pricing: <https://cloud.google.com/pubsub/pricing>
+- Gmail scopes (restricted, security assessment when stored or transmitted): <https://developers.google.com/workspace/gmail/api/auth/scopes>
+- OAuth verification FAQ (Internal apps): <https://support.google.com/cloud/answer/13463817>
+- Security assessment (CASA, annual): <https://support.google.com/cloud/answer/13465431>
+- Workspace API user data and developer policy (Limited Use, AI training): <https://developers.google.com/workspace/workspace-api-user-data-developer-policy>
+- Workspace AI Tools Addendum: <https://workspace.google.com/terms/ai-tools/>
+- AI agent protections announcement: <https://workspace.google.com/blog/product-announcements/built-for-trust-and-control-new-ai-agent-protections-and-developer-tools-in-google-workspace>
+- MCP servers, CLI and usage tiers: <https://workspaceupdates.googleblog.com/2026/11/mcp-servers-cli-standardized-usage-tiers-now-available.html>, <https://developers.google.com/workspace/guides/quota-usage-tiers>
+- Admin: control which apps access Workspace data: <https://knowledge.workspace.google.com/admin/apps/control-which-apps-access-google-workspace-data>
+- Gmail sending limits: <https://knowledge.workspace.google.com/admin/gmail/gmail-sending-limits-in-google-workspace>
+- Pub/Sub pricing: <https://cloud.google.com/pubsub/pricing>; push authentication: <https://docs.cloud.google.com/pubsub/docs/authenticate-push-subscriptions>
 
-Secondary, used only where marked unverified: [Gmail quota change on May 1, 2026](https://github.com/ronboger/mishmail/issues/16),
-[Nylas Gmail quota guide](https://cli.nylas.com/guides/gmail-api-quotas-2026),
-[topic-project mismatch reports](https://github.com/superset-sh/superset/pull/8586).
+Secondary (used only where marked unverified):
 
----
-
-## 12. Recommended implementation sequence
-
-1. **You:** the read-only checks in section 9; decisions G1 to G7.
-2. **You:** create the Internal project and resources (P1 to P9) in staging configuration first;
-   budget alerts before anything else.
-3. **Build (after approval), staging only:** `connections` and `connection_grants`, Gmail
-   connect and callback, push endpoint with OIDC verification, watch and renewal, `history.list`
-   sync, inbound dedupe, `outbox` with idempotent send. Feature flag `automations`, admins only.
-4. **Prove it on staging** with a joinax.com test mailbox:
-   - replayed notifications produce no duplicates;
-   - a killed Worker between send and record doesn't resend;
-   - a dropped notification is caught by the sweep;
-   - a revoked token pauses cleanly;
-   - Sheets connections still work.
-5. **Production:** add the production client and topic secrets, turn the flag on for you, build
-   AXCRM on the automation engine.
-6. **Later:** Connections page with multiple mailboxes and grants for everyone at joinax.com;
-   decide G6 before any outside customer.
+- Message-ID rewriting: [Mixmax](https://www.mixmax.com/engineering/moving-to-the-gmail-api), [pl_mail PR](https://github.com/karatektus/pl_mail/pull/706), [TabMail issue](https://github.com/TabMail/tabmail-ios/issues/1546), [ConnectOnion](https://docs.connectonion.com/blog/gmail-kept-the-body-and-changed-the-id)
+- Addendum analysis: [Cloud Security Alliance note](https://labs.cloudsecurityalliance.org/research/csa-research-note-platform-agent-access-chokepoints-20261129/)
+- Refresh-token limits: [Formstack](https://help.formstack.com/hc/en-us/articles/44593146748051-Google-Account-Token-Limitations)
+- Gmail quota changes for new projects: [mishmail issue](https://github.com/ronboger/mishmail/issues/16)
