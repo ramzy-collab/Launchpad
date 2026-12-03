@@ -743,14 +743,14 @@ Workflows, Dynamic Workers code steps, DO sharding, credits, user-owned Cloudfla
 
 | # | Decision | Options | Recommendation |
 |---|---|---|---|
-| **D1** | **How AXCRM reads Gmail** | **a.** Formelab's own Google client, go through verification and CASA (needed eventually for public launch). **b.** User-owned Google client: the person creates an OAuth client and Pub/Sub topic in their own Google Cloud project; if their mailbox is Google Workspace and the client is "Internal", no Google verification is needed. **c.** No reading scope: a Gmail filter forwards inquiries to a Formelab inbound address (Cloudflare Email Routing, free), and replies go out with `gmail.send` (sensitive, no assessment). Simpler approvals, but no thread ids and the user sets up a filter | **b for AXCRM now** if `joinax.com` is on Google Workspace (please confirm), **a** started in parallel only when a second outside customer needs Gmail. **c** as the fallback if Workspace isn't available |
+| **D1** | **How AXCRM reads Gmail** | **a.** Formelab's own Google client, go through verification and CASA (needed eventually for public launch). **b.** User-owned Google client: the person creates an OAuth client and Pub/Sub topic in their own Google Cloud project; if their mailbox is Google Workspace and the client is "Internal", no Google verification is needed. **c.** No reading scope: a Gmail filter forwards inquiries to a Formelab inbound address (Cloudflare Email Routing, free), and replies go out with `gmail.send` (sensitive, no assessment). Simpler approvals, but no thread ids and the user sets up a filter | **Updated Dec 3, 2026** ([Google infrastructure audit](2026-12-03-google-infrastructure-audit.md)): joinax.com is on Workspace, so Formelab owns a new **Internal** Google project in the joinax.com organization for Gmail (no verification or CASA, long-lived tokens, Sheets project untouched). **a** waits for the public launch; **c** only if Workspace admin policy blocks the Internal app |
 | D2 | Declarative steps first, code later | A then B (section 5.1) vs B now on a beta product | A first |
 | D3 | Queue + D1 now, Workflows and DO later | | Yes |
 | D4 | Default limits (section 10.1), especially the 15-minute minimum and 10,000 runs | | Approve as listed |
 | D5 | Unify `connectors` and `service_keys` into `connections` over time, keeping SDK calls | | Yes, new providers go straight into `connections`; migrate the rest in phase 2 |
 | D6 | No usage pricing yet; meter from day one | | Yes |
 | D7 | User-owned Cloudflare accounts | | Not now (section 16) |
-| D8 | Access for phase 0: a read-only Cloudflare API token, billing alerts, and the Google Cloud project details | | Needed before phase 1 |
+| D8 | Access for phase 0: a read-only Cloudflare API token, billing alerts, and the Google Cloud project details | | **Updated Dec 3, 2026:** Google read-only checks and screenshots listed in the [audit](2026-12-03-google-infrastructure-audit.md#9-manual-steps-for-you); Google setup done by you after approval; Cloudflare read-only token and billing alerts still needed |
 
 ---
 
