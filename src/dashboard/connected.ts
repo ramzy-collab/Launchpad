@@ -470,11 +470,11 @@ export async function gmailPage(c: Context<AppEnv>): Promise<Response> {
           return `<li><span class="cx-app">${e((a.title[0] ?? "?").toUpperCase())}</span><span class="cx-app-txt"><strong>${e(a.title)}</strong><span>${
             changed ? "Its automations changed since you allowed them. Nothing runs until you approve." : use ? (g.send ? "Reads new mail and may send replies" : "Reads new mail in the background") : "Not using this mailbox"
           }</span></span>
-          ${changed ? apiBtn("Approve changes", "PUT", path, { cls: "cta", body: {}, done: "Approved. New mail is handled again.", confirm: [`Approve ${a.title}'s new automations?`, "Check them in its formelab.json first: they decide what is saved and who replies go to.", "Approve"] }) : ""}
+          ${changed ? apiBtn("Approve changes", "PUT", path, { cls: "cta", body: { approve: a.hash }, done: "Approved. New mail is handled again.", confirm: [`Approve ${a.title}'s new automations?`, "Check them in its formelab.json first: they decide what is saved and who replies go to.", "Approve"] }) : ""}
           ${
             use
               ? apiBtn("Stop", "PUT", path, { body: { read: false, send: false, background: false }, done: "The app no longer uses this mailbox." })
-              : apiBtn("Use this mailbox", "PUT", path, { body: { read: true, background: true }, done: "The app now handles new mail.", confirm: [`Let ${a.title} read new mail?`, `It runs its automations on new emails in ${m.account}, also when nobody has it open. Emails already there are left alone.`, "Allow"] })
+              : apiBtn("Use this mailbox", "PUT", path, { body: { read: true, background: true, approve: a.hash }, done: "The app now handles new mail.", confirm: [`Let ${a.title} read new mail?`, `It runs its automations on new emails in ${m.account}, also when nobody has it open. Emails already there are left alone.`, "Allow"] })
           }
           ${
             use && m.canSend

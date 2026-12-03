@@ -267,9 +267,17 @@ export async function setGrant(env: Env, user: User, id: string, siteId: string,
   const c = await ownConnection(env, user, id);
   const site = await getSiteById(env, siteId);
   if (!site || site.owner_email !== user.email) throw err(404, "not_found", "That app isn't yours.", "Only an app's owner can give it a mailbox.");
-  const cur = await env.DB.prepare("SELECT can_read, can_send, background FROM connection_grants WHERE connection_id = ? AND site_id = ?")
+  const cur = await env.DB.prepare("SELECT can_read, can_send, background, approved_hash FROM connection_grants WHERE connection_id = ? AND site_id = ?")
     .bind(id, siteId)
-    .first<{ can_read: number; can_send: number; background: number }>();
+    .first<{ can_read: number; can_send: number; background: number; approved_hash: string | null }>();
+  // Approving binds to the automations the owner was shown (their hash), never to whatever is live now.
+  let approvedHash = cur?.approved_hash ?? null;
+  if (body.approve !== undefined) {
+    if (body.approve !== (await automationsHash(await siteAutomations(env, site)))) {
+      throw err(409, "automations_changed", "The app's automations changed since this page loaded.", "Reload the page, check them, and approve again.");
+    }
+    approvedHash = body.approve as string;
+  }
   const flag = (k: string, was: number | undefined) => (body[k] === undefined ? (was ?? 0) : body[k] === true ? 1 : body[k] === false ? 0 : NaN);
   const g = { read: flag("read", cur?.can_read), send: flag("send", cur?.can_send), background: flag("background", cur?.background) };
   if (Object.values(g).some(Number.isNaN)) throw err(400, "bad_request", "read, send and background must be true or false.", "Send JSON like {\"read\": true}.");
@@ -284,7 +292,7 @@ export async function setGrant(env: Env, user: User, id: string, siteId: string,
       `INSERT INTO connection_grants (connection_id, site_id, can_read, can_send, background, approved_hash, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?7, ?6, ?6)
        ON CONFLICT(connection_id, site_id) DO UPDATE SET can_read = ?3, can_send = ?4, background = ?5, approved_hash = ?7, updated_at = ?6`,
     )
-      .bind(id, siteId, g.read, g.send, g.background, at, await automationsHash(await siteAutomations(env, site)))
+      .bind(id, siteId, g.read, g.send, g.background, at, approvedHash)
       .run();
   }
   // A mailbox nobody polled starts again from its current point: nothing from the gap is handled.

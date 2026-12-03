@@ -161,6 +161,8 @@ async function setup() {
   return { me, ns, siteId: site.id };
 }
 const mailbox = async (me: string) => (await env.DB.prepare("SELECT * FROM connections WHERE owner_email = ?").bind(me).first<{ id: string; history_id: string | null; status: string; ciphertext: string; scopes: string }>())!;
+/** The hash of the automations the Gmail page shows for the app (what "approve" must carry). */
+const shownHash = async (me: string, siteId: string) => (await (await call("/_api/admin/gmail", { as: me })).json<{ apps: { id: string; hash: string }[] }>()).apps.find((a) => a.id === siteId)!.hash;
 const grant = (me: string, cid: string, siteId: string, json: unknown) => call(`/_api/admin/gmail/mailboxes/${cid}/apps/${siteId}`, { as: me, method: "PUT", json });
 const runs = (siteId: string) => env.DB.prepare("SELECT trigger, status, automation, error FROM automation_runs WHERE site_id = ? ORDER BY created_at").bind(siteId).all<{ trigger: string; status: string; automation: string | null; error: string | null }>().then((r) => r.results);
 const outbox = (siteId: string) => env.DB.prepare("SELECT * FROM outbox WHERE site_id = ?").bind(siteId).all<{ id: string; status: string; to_email: string; subject: string; body: string; updated_at: number }>().then((r) => r.results);
@@ -271,7 +273,7 @@ describe("Gmail: background automations", () => {
     const s = await setup();
     await connect(s.me);
     const c = await mailbox(s.me);
-    expect((await grant(s.me, c.id, s.siteId, { read: true, background: true })).status).toBe(200);
+    expect((await grant(s.me, c.id, s.siteId, { read: true, background: true, approve: await shownHash(s.me, s.siteId) })).status).toBe(200);
     return { ...s, cid: c.id };
   }
   const lead = (id: string, threadId = `t-${id}`) => ({ id, threadId, from: "Zillow <leads@zillow.com>", subject: "New lead for 12 Elm St", body: "Name: Grace​ Hopper\nPhone: 617-555-0100", internalDate: Date.now() + 1000 });
@@ -349,8 +351,15 @@ describe("Gmail: background automations", () => {
     await tick();
     expect(await runs(siteId)).toEqual([]);
     expect(await outbox(siteId)).toEqual([]);
-    // The owner looks and approves: new mail is handled again.
-    expect((await grant(me, cid, siteId, {})).status).toBe(200);
+    // Toggling something else doesn't approve; a stale hash (the page before the change) is refused.
+    const stale = await env.DB.prepare("SELECT approved_hash FROM connection_grants WHERE site_id = ?").bind(siteId).first<{ approved_hash: string }>();
+    expect((await grant(me, cid, siteId, { background: true })).status).toBe(200);
+    expect((await grant(me, cid, siteId, { approve: stale!.approved_hash })).status).toBe(409);
+    arrive(lead("m1b"));
+    await tick();
+    expect(await runs(siteId)).toEqual([]);
+    // The owner looks at the new automations and approves what they saw: new mail is handled again.
+    expect((await grant(me, cid, siteId, { approve: await shownHash(me, siteId) })).status).toBe(200);
     arrive(lead("m2"));
     await tick();
     expect((await runs(siteId)).map((r) => r.status)).toEqual(["done"]);
@@ -409,7 +418,7 @@ describe("Gmail: sending (with the live flag, against the fake Google)", () => {
     g.scope = `openid ${READ} ${SEND}`;
     await connect(s.me);
     const c = await mailbox(s.me);
-    expect((await grant(s.me, c.id, s.siteId, { read: true, background: true, send: true })).status).toBe(200);
+    expect((await grant(s.me, c.id, s.siteId, { read: true, background: true, send: true, approve: await shownHash(s.me, s.siteId) })).status).toBe(200);
     await call(`/_api/admin/features/gmail_live_send/users`, { as: OWNER, method: "POST", json: { email: s.me } });
     expect((await call(`/_api/admin/gmail/apps/${s.siteId}/automations/new_lead`, { as: s.me, method: "PATCH", json: { mode: "live" } })).status).toBe(200);
     await tick();
