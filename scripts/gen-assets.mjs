@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const assets = {
   SDK_JS: "src/sdk.js",
+  SDK_NOTIFICATIONS_JS: "src/sdk-notifications.js",
   GUIDE_MD: "src/guide.md",
   DASHBOARD_JS: "src/dashboard/dashboard.js",
   VIZ_JS: "src/dashboard/viz.js",
@@ -23,6 +24,7 @@ const assets = {
   CHANGELOG_MD: "CHANGELOG.md",
   INSTALL_JS: "src/dashboard/install.js",
   SW_JS: "src/dashboard/sw.js",
+  PUSH_SW_JS: "src/push-sw.js",
 };
 // Images and fonts, bundled as base64 (the app icons for installing Formelab on a device).
 const binaryAssets = {
@@ -43,7 +45,7 @@ export function generateAssets() {
     hash.update(body);
     // Every app loads the SDK: it's sent without its comment lines or indentation (it's ES5, with no
     // multi-line strings, so neither changes what it does).
-    if (name === "SDK_JS") body = body.replace(/^[ \t]*\/\/.*\n/gm, "").replace(/^[ \t]+/gm, "");
+    if (name === "SDK_JS" || name === "SDK_NOTIFICATIONS_JS") body = body.replace(/^[ \t]*\/\/.*\n/gm, "").replace(/^[ \t]+/gm, "");
     out += `export const ${name} = ${JSON.stringify(body)};\n`;
   }
   for (const [name, rel] of Object.entries(binaryAssets)) {

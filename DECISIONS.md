@@ -920,3 +920,42 @@ Choices made while building v1, including where the build differs from the spec 
   started from, so a publish made during the build isn't overwritten. The build prompt no longer
   says every app lets everyone write its data.
 
+
+## Push notifications (src/push.ts, behind the `notifications` flag)
+
+- **Standard Web Push, sent from the Worker.** No OneSignal, Firebase SDK or other service: VAPID
+  (RFC 8292) and aes128gcm payload encryption (RFC 8291), posted straight to each browser's push
+  service. The library is `@block65/webcrypto-web-push`: it uses only Web Crypto and `fetch`, so it
+  runs on Workers. `web-push` (the usual Node choice) needs Node's `https` module and ECDH from
+  `node:crypto`. A test decrypts each push with the browser-side key to prove the encryption.
+- **One VAPID key pair per environment, made on first use** (`platform_keys`), its private half
+  encrypted with `SECRETS_KEK` (AAD `platform:vapid`). No wrangler secret to set and nothing per app.
+  Browsers bind each subscription to this public key: replacing the row would silently orphan every
+  subscription, so there's no rotation path yet; the SDK re-subscribes when it sees a different key.
+  The subject is `https://DOMAIN` (Apple requires https: or mailto:).
+- **Endpoints only on known push services** (Apple, Google, Mozilla, Microsoft). The browser
+  supplies the endpoint and Formelab POSTs to it, so an open list would be an SSRF and spam relay.
+  A new browser's service would need adding to `PUSH_HOSTS`.
+- **Who can send:** owner and editors to anyone who can open the app; everyone else only themselves,
+  unless `formelab.json` gives their role `notifications` under `sources.connectors` (reusing the
+  existing per-role grant for services instead of a new rules section). Recipients are checked with
+  `appAccess` at send time, so removing someone stops notifications at once; subscriptions aren't
+  deleted on removal (they'd come back with access). Senders who aren't managers only learn counts.
+- **Delivery is synchronous** within the request (sends go out in parallel; at most 50 people per
+  send and 10 devices each): the caller gets real results, and no queue is needed. 429 and 5xx are
+  retried once after at most 2 seconds; 404 and 410 delete the device; 5 failures in a row drop it.
+- **Service worker without conflicts.** `/_platform/sw.js` is served with
+  `Service-Worker-Allowed: /` so it can take scope `/` from under `/_platform/`, and has no `fetch`
+  handler, so pages load exactly as before. An app with its own worker at `/` keeps it: the SDK
+  asks that worker (postMessage) whether it imported `/_platform/push-sw.js`, and refuses with
+  `worker_conflict` rather than replacing it. Both scripts are public (browsers fetch workers and
+  imports themselves) and hold nothing about the app or person.
+- **The SDK stays small.** Every app loads `sdk.js`, so notifications add only a ~1 KB loader; the
+  rest is `/_platform/notifications.js`, fetched on first use. `subscribe()` and
+  `requestPermission()` call `Notification.requestPermission()` before loading anything, because
+  iOS only asks during the tap. The SDK size test's budget went from 7 KB to 7.5 KB for the loader.
+- **iPhone:** web push needs iOS 16.4+ and the app opened from the Home Screen. `status()` reports
+  `needsInstall` and `subscribe()` fails with `install_required` in Safari tabs. Every push shows a
+  notification, since iOS revokes push for workers that receive one silently.
+- **Not verified here:** delivery through real push services to a closed app on a physical iPhone.
+  Tests use a simulated push service. See the test plan's "Closed-app delivery on iPhone".

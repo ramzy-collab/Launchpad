@@ -122,6 +122,8 @@ async function eraseAccount(env: Env, email: string, workosId: string | null, ex
     env.DB.prepare("DELETE FROM tokens WHERE owner_email = ?").bind(email),
     env.DB.prepare("DELETE FROM service_keys WHERE owner_email = ?").bind(email),
     env.DB.prepare("DELETE FROM kv_user WHERE email = ?").bind(email),
+    env.DB.prepare("DELETE FROM push_subscriptions WHERE email = ?").bind(email),
+    env.DB.prepare("DELETE FROM push_prefs WHERE email = ?").bind(email),
     env.DB.prepare("DELETE FROM feature_flag_users WHERE email = ?").bind(email),
     env.DB.prepare("DELETE FROM waitlist WHERE email = ?").bind(email),
     env.DB.prepare("DELETE FROM users WHERE email = ?").bind(email),

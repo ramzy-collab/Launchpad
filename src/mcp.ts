@@ -14,6 +14,7 @@ import { GUIDE_MD } from "./generated/assets";
 import { canManageSite, canViewSite } from "./auth";
 import { aiOrigin } from "./hosts";
 import { listResponses } from "./responses";
+import { sendFromOutside } from "./push";
 import { kvDelete, kvGet, kvList, kvSet } from "./kv";
 import { audit } from "./audit";
 import {
@@ -305,6 +306,28 @@ export function buildServer(ctx: Ctx, beforeTools?: (server: McpServer) => void,
           const { site } = await requireManageableSite(ctx, await siteIdByMount(ctx, namespace, mount_path));
           return { note: UNTRUSTED_RESPONSES, ...(await listResponses(ctx.env, site.id, { limit, before })) };
         }),
+    );
+  }
+
+  // Behind the notifications flag: notify people who use an app, on their phones and computers.
+  if (features.has("notifications")) {
+    server.registerTool(
+      "send_notification",
+      {
+        description:
+          "Send a push notification to people who use an app, on every device where they turned notifications on in it (formelab.notifications.subscribe), even while the app is closed. " +
+          "Owners and editors only. Recipients must be able to open the app. Returns how many devices it reached. Only send when the user asked you to.",
+        inputSchema: {
+          namespace: z.string(),
+          mount_path: z.string(),
+          to: z.array(z.string()).min(1).max(50).describe("Emails of the people to notify"),
+          title: z.string().max(120),
+          body: z.string().max(1000).optional(),
+          url: z.string().optional().describe('Path in the app to open on tap, e.g. "/leads/123" (default "/")'),
+          topic: z.string().optional().describe('Optional topic, e.g. "leads": people can turn topics off'),
+        },
+      },
+      ({ namespace, mount_path, ...message }) => run(async () => sendFromOutside(ctx, await siteIdByMount(ctx, namespace, mount_path), message, "mcp")),
     );
   }
 

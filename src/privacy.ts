@@ -17,6 +17,7 @@ const BODY = `
   <li><strong>Your account:</strong> your email address, your name if your sign-in provides one, and when you joined. Your password, if you set one, is held by our sign-in provider, WorkOS, never by Formelab.</li>
   <li><strong>Apps you publish:</strong> their files, settings and who they're shared with.</li>
   <li><strong>Data your apps save:</strong> what an app stores for everyone who uses it, what it stores for each person privately, and answers sent through its forms.</li>
+  <li><strong>Notifications:</strong> for each device where you turn on an app's notifications, the address its browser gives for delivering them, a short name like "iPhone · Home Screen app", and when it was added and last reached. Notifications are encrypted so that only your device can read them. Turning them off, removing the device, or deleting the app or your account deletes these.</li>
   <li><strong>Keys and connected services:</strong> API keys you save and the access you give to services such as Google Sheets. These are stored encrypted, and apps use them through Formelab without ever seeing them.</li>
   <li><strong>An activity log:</strong> who published, shared or changed what, and when, so owners can see what happened to their apps. It never holds the values of keys. Records of calls apps make to outside services are kept for a year.</li>
   <li><strong>Usage counts:</strong> which apps are opened and how AI tools use Formelab, so we can understand how it's used and keep it working.</li>
