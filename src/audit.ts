@@ -5,7 +5,7 @@ import type { Env } from "./env";
 import { now } from "./env";
 
 /** The activity rows written on every call apps make (not by people changing things), kept for a year. */
-export const HIGH_VOLUME_ACTIONS = ["proxy", "gemini", "sheets"] as const;
+export const HIGH_VOLUME_ACTIONS = ["proxy", "gemini", "sheets", "notify"] as const;
 const HIGH_VOLUME_KEEP_MS = 365 * 86_400_000;
 
 /** Records an action. `detail` must never contain secret values; `detail.siteId` ties it to an app. */
@@ -189,6 +189,13 @@ export function describeActivity(row: AuditRow): string {
       return `Removed the secret ${d.name}`;
     case "proxy":
       return `Called ${d.host} with ${d.connector ? `the connector ${d.connector}` : `the secret ${d.secret}`} (${outcome(d.status)})`;
+    case "notify": {
+      const how = d.via === "api" ? " through the API" : d.via === "mcp" ? " through an AI tool" : "";
+      const reach = d.sent ? `reached ${plural(d.sent, "device")}` : "reached no devices";
+      const gone = d.removed ? `, removed ${plural(d.removed, "device")} that turned notifications off` : "";
+      const failed = d.failed ? `, ${plural(d.failed, "device")} couldn't be reached` : "";
+      return `Sent a notification to ${d.recipients === 1 ? "1 person" : `${d.recipients} people`}${how} (${reach}${gone}${failed})`;
+    }
     case "gemini":
       return d.status === 200 ? `Asked Gemini${d.tokens ? ` (${d.tokens} tokens)` : ""}` : `Asked Gemini, which failed (${outcome(d.status, "no answer")})`;
     case "ai_build":

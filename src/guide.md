@@ -278,6 +278,60 @@ window.addEventListener("formelab:installchange", update); // canInstall() chang
 steps instead, "Tap Share, then Add to Home Screen" on an iPhone or iPad, "File → Add to Dock" in
 Safari on a Mac. Hide the button when `installed()` is true.
 
+<!-- flag:notifications -->
+### `formelab.notifications`: push notifications
+
+The app can send notifications to the phones and computers of people who use it, **even while the
+app is closed**. Formelab does the rest: no keys, no service to sign up for, no server. Each person
+turns notifications on for each device, from a button in the app.
+
+```js
+const s = await formelab.notifications.status();
+// { supported, available, signedIn, needsInstall, permission, subscribed }
+
+// From a tap or click (browsers only ask in answer to one). Asks permission, then saves this device.
+button.onclick = async () => {
+  try {
+    await formelab.notifications.subscribe();
+  } catch (e) {
+    show(e.message, e.hint); // e.code: install_required, permission_denied, unsupported, subscribe_failed, worker_conflict, ...
+  }
+};
+
+// Send. to: an email or a list (default: yourself). url: the page a tap opens.
+await formelab.notifications.send({ to: "ada@example.com", title: "New lead", body: "Sam Lee wants a quote.", url: "/leads/123", topic: "leads" });
+// -> { people, sent, failed, removed }
+
+await formelab.notifications.unsubscribe();          // this device only
+await formelab.notifications.devices.list();         // this person's devices in the app
+await formelab.notifications.preferences.set({ muted: false, topicsOff: ["marketing"] });
+formelab.notifications.onMessage((n) => refresh());  // a notification arrived while the app is open
+```
+
+- **Who can send to whom.** The app's owner and editors can notify anyone who can open the app.
+  Everyone else can notify only themselves, unless the access rules give their role
+  `"notifications"`: `"sources": { "connectors": { "notifications": { "rep": "all" } } }`.
+  People who can't open the app are skipped, so removing someone stops their notifications.
+  Guests (public link) can't turn notifications on or send.
+- **iPhone and iPad (iOS 16.4 or later):** notifications only work once the app is on the Home
+  Screen and opened from its icon. In Safari, `status().needsInstall` is true and `subscribe()`
+  fails with `install_required`: show "Tap Share, then Add to Home Screen". Android, Chrome, Edge,
+  Firefox and Safari on a Mac work in the browser too.
+- **Ask at the right moment**, from a clear button ("Notify me about new leads"), never on page load.
+- **Sending from outside the app** (a webhook, a script, an AI tool): the owner or an editor calls
+  `POST /_api/deploy/sites/<id>/notifications` with a deploy token and the same body as `send()`,
+  or asks their AI (the `send_notification` tool).
+- **Limits:** title up to 120 characters, body up to 1,000; up to 50 people per send; 30 sends a
+  minute per person and 2,000 a day per app (`rate_limited`, 429).
+- **Your own service worker.** Formelab registers `/_platform/sw.js` for you. If the app already
+  registers its own worker at the app's root, add this as its first line instead, or `subscribe()`
+  fails with `worker_conflict`:
+
+  ```js
+  importScripts("/_platform/push-sw.js");
+  ```
+<!-- /flag:notifications -->
+
 <!-- flag:connected_apps -->
 ### Link previews: how your app looks when it's shared
 
@@ -841,7 +895,7 @@ only the changed files and `delete` lists paths to remove, one per line).
 ## 8. Agent checklist
 
 - [ ] One self-contained `index.html` unless the user needs more files.
-- [ ] Has `<head>`; all asset URLs are relative; nothing points at `/_api/` or `/_platform/` except the SDK script tag.
+- [ ] Has `<head>`; all asset URLs are relative; nothing points at `/_api/` or `/_platform/` except the SDK script tag<!-- flag:notifications --> (and a service worker's `importScripts("/_platform/push-sw.js")`)<!-- /flag:notifications -->.
 - [ ] No API keys or passwords anywhere in the code. Secrets go through `secrets.set` (with `hosts`) + `secrets.proxy`.
 - [ ] Data loads on page load or user action (no background jobs). Fast first paint from a cache where it helps.
 - [ ] Every SDK call is wrapped in `try/catch`, and errors show `e.message` and `e.hint` to the user.
@@ -851,6 +905,11 @@ only the changed files and `delete` lists paths to remove, one per line).
 - [ ] Form answers only the owner should see go through `formelab.responses.submit`, not KV. If people
       without a Formelab account must fill it in, `update_site` sets `public_link` and `guest_responses`.
 <!-- /flag:responses -->
+<!-- flag:notifications -->
+- [ ] Notifications are turned on from a button (`formelab.notifications.subscribe()`), with the
+      Add to Home Screen steps when `status().needsInstall` is true. Only the owner and editors send to others
+      unless `formelab.json` gives a role `"notifications"`.
+<!-- /flag:notifications -->
 - [ ] Works on a phone (responsive layout, `<meta name="viewport">`), and as an installed app (every screen has a way back).
 - [ ] **Has access rules if it saves shared data<!-- flag:connected_apps --> or uses Sheets or connectors<!-- /flag:connected_apps --> (required for new apps):** a `formelab.json` written after asking the person who should see and change each kind of record (see "Access rules")<!-- flag:connected_apps -->, with `sources` naming which roles use each spreadsheet and connector<!-- /flag:connected_apps -->. `manage_roles` only if they asked for in-app invites.
 - [ ] **Has an icon (required):** a small SVG that fits the app, linked in `<head>` as `<link rel="icon" href="data:image/svg+xml,...">` (URL-encoded SVG), or as `<link rel="icon" href="icon.svg">` with `icon.svg` in the zip. Formelab shows it on the app's tile, and the `publish` tool refuses apps without one (`icon_required`).

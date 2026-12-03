@@ -59,6 +59,31 @@
   addEventListener("beforeinstallprompt", function (e) { e.preventDefault(); bip = e; changed(); });
   addEventListener("appinstalled", function () { bip = null; changed(); });
 
+  // Push notifications: the code loads from /_platform/notifications.js when first used.
+  var pushLib = null;
+  function push(name, arg) {
+    pushLib = pushLib || new Promise(function (ok, no) {
+      var s = document.createElement("script");
+      s.src = "/_platform/notifications.js";
+      s.onload = function () { ok(window.__formelabNotifications(call)); };
+      s.onerror = function () { pushLib = null; no(new Error("Couldn't load notifications.")); };
+      document.head.appendChild(s);
+    });
+    return pushLib.then(function (p) { return p[name](arg); });
+  }
+  // Asked at once: iPhones only show the question during the tap that asked.
+  function ask() {
+    var N = window.Notification;
+    return Promise.resolve(!N ? "unsupported" : N.permission !== "default" ? N.permission : N.requestPermission());
+  }
+  function lazy(o, names, pre) {
+    names.split(" ").forEach(function (n) { o[n] = function (x) { return push(pre + n, x); }; });
+    return o;
+  }
+  var notifications = lazy({ requestPermission: ask, subscribe: function () { return push("subscribe", ask()); } }, "supported status permission unsubscribe subscribed send onMessage", "");
+  notifications.devices = lazy({}, "list remove", "devices.");
+  notifications.preferences = lazy({}, "get set", "preferences.");
+
   var formelab = {
     mount: mount,
     // The signed-in person, or null for someone who opened the app through its public link.
@@ -158,6 +183,7 @@
         });
       }
     },
+    notifications: notifications,
     app: {
       installed: function () { return navigator.standalone === true || matchMedia("(display-mode: standalone)").matches; },
       canInstall: function () { return !!bip; },

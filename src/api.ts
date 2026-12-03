@@ -32,6 +32,7 @@ import { addFlagUser, flagOn, removeFlagUser, setFlag } from "./flags";
 import { sheetsDisconnect, sheetsStatus } from "./sheets";
 import { deleteUser, findPerson, listUsers, notifyOwnersOfDeletion, setAdmin } from "./users";
 import { clearResults, saveResults } from "./testplans";
+import { sendFromOutside } from "./push";
 import { b64decode, isEmail } from "./util";
 
 export const ctxOf = (c: Context<AppEnv>): Ctx => ({
@@ -148,6 +149,8 @@ export function managementApi(kind: "admin" | "deploy") {
   api.patch("/sites/:id", async (c) => c.json(await updateSite(ctxOf(c), c.req.param("id"), await jsonBody(c))));
   api.delete("/sites/:id", async (c) => c.json(await deleteSite(ctxOf(c), c.req.param("id"))));
   api.put("/sites/:id/star", async (c) => c.json(await setStar(ctxOf(c), c.req.param("id"), (await jsonBody(c)).starred)));
+  // Push notifications from a server or script, as the app's owner or an editor (see push.ts).
+  api.post("/sites/:id/notifications", async (c) => c.json(await sendFromOutside(ctxOf(c), c.req.param("id"), await jsonBody(c), "api")));
   api.post("/sites/:id/copy", async (c) => c.json(await copySite(ctxOf(c), c.req.param("id")), 201));
   // Editors and Admins need an account: which of these don't have one, and sign-up invites for them.
   api.post("/sites/:id/people/check", async (c) => c.json(await withoutAccounts(ctxOf(c), c.req.param("id"), (await jsonBody(c)).emails)));

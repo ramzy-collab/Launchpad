@@ -12,6 +12,7 @@ import { deleteResponse, listResponses, submitResponse } from "./responses";
 import { parseJsonArray } from "./util";
 import { checkSource, checkWrite, mayRead, rulesMissing, type Rules, type Who } from "./rules";
 import { rulesOfSite } from "./sites";
+import { getPreferences, listDevices, pushPublicKey, removeDevice, sendNotification, setPreferences, subscribeDevice, unsubscribeDevice } from "./push";
 
 /**
  * The per-app runtime API on an app's own host, <host_label>.APP_DOMAIN/_api/*. The parent sets
@@ -243,6 +244,39 @@ export function runtimeApi() {
   api.delete("/responses/:id", async (c) => {
     requireManage(c, "delete its responses");
     return c.json(await deleteResponse(c.env, c.get("site").id, c.req.param("id")));
+  });
+
+  // Push notifications (see push.ts). Behind the notifications flag, which follows the app's owner.
+  // Guests never get here except GET /notifications (sign_in_required above), so each call is a signed-in person's.
+  const notificationsGate = async (c: Ctx, next: () => Promise<void>) => {
+    if (!(await flagOnForOwner(c.env, "notifications", c.get("site").owner_email))) {
+      if (c.req.method === "GET" && new URL(c.req.url).pathname === "/_api/notifications") return c.json({ available: false, publicKey: null });
+      throw err(403, "not_available", "Push notifications aren't available on Formelab yet.", "Check back soon; the app can't send notifications until then.");
+    }
+    await next();
+  };
+  api.use("/notifications", notificationsGate);
+  api.use("/notifications/*", notificationsGate);
+  api.get("/notifications", async (c) => c.json({ available: true, publicKey: await pushPublicKey(c.env) }));
+  api.post("/notifications/subscriptions", async (c) => {
+    const body = await objectBody(c, '{ "endpoint": "https://...", "keys": { ... } }', "Call formelab.notifications.subscribe().");
+    return c.json(await subscribeDevice(c.env, c.get("site"), c.get("user").email, body, c.req.header("user-agent") ?? null), 201);
+  });
+  api.post("/notifications/unsubscribe", async (c) => {
+    const body = await objectBody(c, '{ "endpoint": "https://..." }', "Call formelab.notifications.unsubscribe().");
+    return c.json(await unsubscribeDevice(c.env, c.get("site"), c.get("user").email, body));
+  });
+  api.get("/notifications/devices", async (c) => c.json(await listDevices(c.env, c.get("site"), c.get("user").email)));
+  api.delete("/notifications/devices/:id", async (c) => c.json(await removeDevice(c.env, c.get("site"), c.get("user").email, c.req.param("id"))));
+  api.get("/notifications/preferences", async (c) => c.json(await getPreferences(c.env, c.get("site"), c.get("user").email)));
+  api.put("/notifications/preferences", async (c) => {
+    const body = await objectBody(c, '{ "muted": false }', "Use formelab.notifications.preferences.set({ muted: false }).");
+    return c.json(await setPreferences(c.env, c.get("site"), c.get("user").email, body));
+  });
+  api.post("/notifications/send", async (c) => {
+    const body = await objectBody(c, '{ "to": "ada@example.com", "title": "..." }', 'Use formelab.notifications.send({ to, title, body, url }).');
+    const sender = { email: c.get("user").email, manages: !!c.get("manages"), role: c.get("role") ?? null, via: "app" as const };
+    return c.json(await sendNotification(c.env, c.get("site"), sender, body, new URL(c.req.url).origin));
   });
 
   api.get("/secrets", async (c) => c.json(await secretList(c.env, c.get("site"))));

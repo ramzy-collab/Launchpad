@@ -34,6 +34,11 @@ export const FLAGS = {
     description:
       "Apps collect form answers, sign-ups and feedback with formelab.responses, which only their owner and editors can read (app page, CSV download, get_responses). Owners can let people with the public link send them without a Formelab account. Follows the app's owner. Off: the SDK calls fail with not_available and the settings are hidden.",
   },
+  notifications: {
+    label: "Push notifications",
+    description:
+      "Apps send notifications to the phones and computers of people who use them, even while the app is closed (formelab.notifications), with no setup per app. iPhones need the app added to the Home Screen first. Follows the app's owner. Off: the SDK reports notifications as unavailable and sending fails with not_available.",
+  },
 } as const;
 
 export type FlagName = keyof typeof FLAGS;

@@ -14,7 +14,7 @@ import { homePage } from "./dashboard/home";
 import { codeGet, forgotGet, forgotPost, noAccessGet, resetGet, resetPost, signInCode, signInGet, signInPost } from "./signin";
 import type { AppEnv, Env } from "./env";
 import { forbidden, jsonError, onError, unauthorized } from "./errors";
-import { ASSET_VERSION, CONSENT_JS, DASHBOARD_JS, FORMELAB_CSS, GUIDE_MD, HOME_CSS, INSTALL_JS, VIZ_JS, SDK_JS, SIGNIN_JS, SITE_JS, THEME_JS } from "./generated/assets";
+import { ASSET_VERSION, CONSENT_JS, DASHBOARD_JS, FORMELAB_CSS, GUIDE_MD, HOME_CSS, INSTALL_JS, PUSH_SW_JS, VIZ_JS, SDK_JS, SDK_NOTIFICATIONS_JS, SIGNIN_JS, SITE_JS, THEME_JS } from "./generated/assets";
 import { AUTHORIZE_PATH, authorizeGet, authorizePost, oauthProvider } from "./oauth";
 import { runtimeApi } from "./runtime";
 import { appAccess } from "./members";
@@ -34,6 +34,21 @@ import { appPreviewPage, appShareImage, formelabPreviewPage, formelabShareImage,
 const text = (body: string, type: string, cache = "no-cache") =>
   new Response(body, {
     headers: { "content-type": type, "cache-control": cache, "x-content-type-options": "nosniff" },
+  });
+
+/**
+ * The push notifications worker. /_platform/sw.js is the whole worker formelab.notifications
+ * registers for apps without their own (scope "/", which Service-Worker-Allowed permits from
+ * /_platform/); /_platform/push-sw.js is the part apps with their own worker importScripts.
+ */
+const pushWorker = (whole: boolean) =>
+  new Response(whole ? `${PUSH_SW_JS}\nself.addEventListener("install", function () { self.skipWaiting(); });\nself.addEventListener("activate", function (e) { e.waitUntil(self.clients.claim()); });\n` : PUSH_SW_JS, {
+    headers: {
+      "content-type": "text/javascript; charset=utf-8",
+      "cache-control": "no-cache",
+      "x-content-type-options": "nosniff",
+      ...(whole ? { "service-worker-allowed": "/" } : {}),
+    },
   });
 
 /** The build guide, without the sections on features this person doesn't have yet. */
@@ -294,6 +309,10 @@ siteApp.get("/_auth/callback", appCallback);
 siteApp.get("/_platform/app-icon/:id/:version/:kind/:sig", appPwaIcon);
 // The app's link preview image, public so iMessage, Slack and others can show it (see share.ts).
 siteApp.get("/_platform/share.png", appShareImage);
+// Push notifications' service worker (see push.ts and push-sw.js). Public: browsers fetch workers and
+// their imports on their own, and the scripts hold nothing about the app or the person.
+siteApp.get("/_platform/sw.js", () => pushWorker(true));
+siteApp.get("/_platform/push-sw.js", () => pushWorker(false));
 
 // "Anyone with the link" (see sites.ts publicLinkUrl): the link drops a cookie holding its secret on
 // this host and opens the app. Visitors it lets in are guests: they can look, not change anything.
@@ -374,6 +393,7 @@ siteApp.use("*", async (c, next) => {
 });
 
 siteApp.get("/_platform/sdk.js", () => text(SDK_JS, "text/javascript; charset=utf-8", "public, max-age=300"));
+siteApp.get("/_platform/notifications.js", () => text(SDK_NOTIFICATIONS_JS, "text/javascript; charset=utf-8", "public, max-age=300"));
 siteApp.get("/_platform/guide.md", guide);
 siteApp.get("/_platform/manifest.webmanifest", appManifest);
 siteApp.all("/_platform/*", notFoundPage);

@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#15382f">
+<meta name="description" content="Test real push notifications from Formelab on iPhone, Android and computers.">
+<title>Push Lab</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='15' fill='%2315382f'/%3E%3Cpath d='M32 12c-8 0-12 7-12 15v10l-5 7h34l-5-7V27c0-8-4-15-12-15zm-5 37a5 5 0 0 0 10 0' fill='none' stroke='%23f6d78c' stroke-width='4' stroke-linejoin='round'/%3E%3C/svg%3E">
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;background:#f5f5ef;color:#15382f;font-family:ui-sans-serif,system-ui,-apple-system,sans-serif}
+  .wrap{max-width:520px;margin:auto;padding:32px 20px 48px}
+  small{letter-spacing:.13em;text-transform:uppercase;font-weight:700;color:#657b72}
+  h1{font-size:40px;letter-spacing:-.05em;margin:10px 0}
+  p{color:#586c63;line-height:1.55}
+  .card{background:#fff;border:1px solid #dce4dc;border-radius:20px;padding:20px;margin-top:16px}
+  .line{display:flex;justify-content:space-between;gap:14px;padding:10px 0;border-bottom:1px solid #edf0e9;font-size:14px}
+  .line:last-child{border:0}
+  .value{font-weight:700;text-align:right;overflow-wrap:anywhere}
+  button{width:100%;padding:15px;border:0;border-radius:13px;font-size:16px;font-weight:700;margin-top:12px;background:#15382f;color:#fff;cursor:pointer}
+  button.secondary{background:#e7ede7;color:#15382f}
+  button:disabled{opacity:.45;cursor:default}
+  button:focus-visible{outline:3px solid #f6d78c;outline-offset:2px}
+  .banner{background:#f6d78c;color:#15382f;border-radius:14px;padding:14px 16px;font-weight:700;margin-top:16px}
+  .note{font-size:13px}
+  ul{list-style:none;margin:8px 0 0;padding:0}
+  li{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid #edf0e9;font-size:14px}
+  li button{width:auto;margin:0;padding:8px 12px;font-size:14px}
+  label{display:flex;gap:10px;align-items:center;margin-top:12px;font-size:15px}
+  #log{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;color:#42574d;background:#f2f5f0;padding:12px;border-radius:12px;min-height:45px;margin-top:12px}
+  @media (prefers-color-scheme:dark){
+    body{background:#101a17;color:#e8efe9}
+    .card{background:#17241f;border-color:#26372f}
+    p,.line,li{color:#b9c8bf}
+    .line,li{border-color:#26372f}
+    button{background:#f6d78c;color:#15382f}
+    button.secondary{background:#26372f;color:#e8efe9}
+    #log{background:#101a17;color:#b9c8bf}
+  }
+</style>
+</head>
+<body>
+<main class="wrap">
+  <small>Formelab push notifications</small>
+  <h1>Push Lab <span aria-hidden="true">🔔</span></h1>
+  <p>Turn on notifications on this device, close the app, then send one from another device or from Claude. It should arrive while the app is closed.</p>
+  <div id="opened" class="banner" role="status" hidden></div>
+
+  <section class="card" aria-labelledby="h-device">
+    <small id="h-device">This device</small>
+    <div id="checks"></div>
+    <p id="install" class="note" hidden>On iPhone and iPad: tap Share, then Add to Home Screen, and open Push Lab from its new icon.</p>
+    <button id="enable">Turn on notifications</button>
+    <button id="disable" class="secondary" hidden>Turn off on this device</button>
+  </section>
+
+  <section class="card" aria-labelledby="h-send">
+    <small id="h-send">Send a test</small>
+    <p class="note">Goes to every device where you turned notifications on in Push Lab. To test a closed app, close Push Lab on your iPhone first, then send from a computer.</p>
+    <button id="send">Send me a notification</button>
+    <label><input type="checkbox" id="mute"> Mute Push Lab on all my devices</label>
+  </section>
+
+  <section class="card" aria-labelledby="h-devices">
+    <small id="h-devices">My devices</small>
+    <ul id="devices"><li>Loading…</li></ul>
+  </section>
+
+  <section class="card" aria-labelledby="h-log">
+    <small id="h-log">Log</small>
+    <div id="log" role="log" aria-live="polite">Ready.</div>
+  </section>
+</main>
+<script src="/_platform/sdk.js"></script>
+<script>
+  const $ = (id) => document.getElementById(id);
+  const n = formelab.notifications;
+  const log = (s) => { $("log").textContent = new Date().toLocaleTimeString() + "  " + s + "\n" + $("log").textContent; };
+  const fail = (e) => log("Error: " + e.message + (e.hint ? " " + e.hint : "") + (e.code ? " [" + e.code + "]" : ""));
+
+  const q = new URLSearchParams(location.search);
+  if (q.get("opened") === "push") {
+    $("opened").hidden = false;
+    $("opened").textContent = "Opened from a notification sent at " + new Date(Number(q.get("at"))).toLocaleTimeString() + ".";
+    history.replaceState(null, "", "/");
+  }
+
+  function row(name, value) {
+    const line = document.createElement("div");
+    line.className = "line";
+    const a = document.createElement("span"); a.textContent = name;
+    const b = document.createElement("span"); b.className = "value"; b.textContent = value;
+    line.append(a, b);
+    return line;
+  }
+
+  async function refresh() {
+    try {
+      const s = await n.status();
+      $("checks").replaceChildren(
+        row("Opened from Home Screen", formelab.app.installed() ? "Yes" : "No"),
+        row("Notifications supported", s.supported ? "Yes" : s.needsInstall ? "After Add to Home Screen" : "No"),
+        row("Permission", s.permission),
+        row("Turned on here", s.subscribed ? "Yes" : "No")
+      );
+      $("install").hidden = !s.needsInstall;
+      $("enable").hidden = s.subscribed;
+      $("enable").disabled = !s.supported && !s.needsInstall;
+      $("disable").hidden = !s.subscribed;
+      const prefs = await n.preferences.get();
+      $("mute").checked = prefs.muted;
+      const list = await n.devices.list();
+      $("devices").replaceChildren(...(list.length ? list.map((d) => {
+        const li = document.createElement("li");
+        const label = document.createElement("span");
+        label.textContent = d.device + " · added " + new Date(d.createdAt).toLocaleDateString() + (d.lastSentAt ? " · last reached " + new Date(d.lastSentAt).toLocaleTimeString() : "");
+        const remove = document.createElement("button");
+        remove.className = "secondary";
+        remove.textContent = "Remove";
+        remove.setAttribute("aria-label", "Remove " + d.device);
+        remove.onclick = async () => { try { await n.devices.remove(d.id); log("Removed " + d.device + "."); refresh(); } catch (e) { fail(e); } };
+        li.append(label, remove);
+        return li;
+      }) : [Object.assign(document.createElement("li"), { textContent: "No devices yet." })]));
+    } catch (e) { fail(e); }
+  }
+
+  $("enable").onclick = async () => {
+    try {
+      const d = await n.subscribe();
+      log("Notifications on for " + d.device + ".");
+    } catch (e) { fail(e); }
+    refresh();
+  };
+  $("disable").onclick = async () => {
+    try { await n.unsubscribe(); log("Notifications off on this device."); } catch (e) { fail(e); }
+    refresh();
+  };
+  $("send").onclick = async () => {
+    const at = Date.now();
+    try {
+      const r = await n.send({ title: "Push Lab", body: "Sent at " + new Date(at).toLocaleTimeString() + ". Tap to open Push Lab.", url: "/?opened=push&at=" + at, tag: "push-lab" });
+      log("Sent: reached " + r.sent + " device(s)" + (r.removed ? ", removed " + r.removed + " gone" : "") + (r.failed ? ", " + r.failed + " failed" : "") + ".");
+    } catch (e) { fail(e); }
+    refresh();
+  };
+  $("mute").onchange = async () => {
+    try { await n.preferences.set({ muted: $("mute").checked }); log($("mute").checked ? "Muted." : "Unmuted."); } catch (e) { fail(e); }
+  };
+  n.onMessage((m) => { log("Arrived while open: " + m.title + ". " + m.body); refresh(); });
+
+  // Push Lab keeps its own worker, which imports Formelab's push handling.
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js", { scope: "/" }).then(refresh, (e) => { fail(e); refresh(); });
+  else refresh();
+</script>
+</body>
+</html>
