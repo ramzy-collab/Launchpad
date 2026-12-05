@@ -388,10 +388,11 @@
   var toastTimer;
   function toast(message, isError) {
     if (!toastEl) { show(message, isError); return; }
-    toastEl.textContent = message;
+    toastEl.textContent = "";
     toastEl.className = "toast" + (isError ? " error" : "");
     toastEl.hidden = false;
-    requestAnimationFrame(function () { toastEl.classList.add("on"); });
+    // Filled once visible: screen readers skip text that arrives together with the region.
+    requestAnimationFrame(function () { toastEl.textContent = message; toastEl.classList.add("on"); });
     clearTimeout(toastTimer);
     toastTimer = setTimeout(function () {
       toastEl.classList.remove("on");
@@ -401,11 +402,17 @@
 
   // A message to show on the next page, after a reload or navigation.
   var FLASH_KEY = "formelab:flash";
+  var FOCUS_KEY = "formelab:focus";
   function flashNext(message) { try { sessionStorage.setItem(FLASH_KEY, message); } catch (e) {} }
   (function () {
     var m = null;
     try { m = sessionStorage.getItem(FLASH_KEY); sessionStorage.removeItem(FLASH_KEY); } catch (e) {}
-    if (m) setTimeout(function () { toast(m); }, 300);
+    // Back on the control that was used, so a screen reader keeps its place, then the outcome.
+    var f = null;
+    try { f = sessionStorage.getItem(FOCUS_KEY); sessionStorage.removeItem(FOCUS_KEY); } catch (e) {}
+    var el = f && document.getElementById(f);
+    if (el) el.focus();
+    if (m) setTimeout(function () { toast(m); }, el ? 600 : 300);
   })();
 
   function copyText(text, message) {
@@ -636,7 +643,8 @@
       });
       (document.querySelector("main") || document.body).appendChild(dlg);
       dlg.showModal();
-      (input || yes).focus();
+      // A destructive question starts on Cancel, so Enter alone doesn't delete or disconnect.
+      (input || (opts.danger ? dlg.querySelector("[data-ask-no]") : yes)).focus();
     });
   }
 
@@ -777,6 +785,7 @@
       // Generic: data-method, data-path (under the management API), optional data-body (JSON) and data-done.
       p = api(btn.dataset.method, btn.dataset.path, btn.dataset.body ? JSON.parse(btn.dataset.body) : undefined).then(function () {
         show(btn.dataset.done || "Saved.");
+        if (btn.id) try { sessionStorage.setItem(FOCUS_KEY, btn.id); } catch (e) {}
         reloadSoon();
       });
     } else if (action === "token-revoke") {

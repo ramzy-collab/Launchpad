@@ -330,7 +330,10 @@ async function execute(s: Session, run: RunRow): Promise<Outcome> {
     progress.automation && automations[progress.automation]
       ? progress.automation
       : Object.keys(automations).find((n) => automations[n]!.on === run.trigger && !setting(n)?.paused && matches(automations[n]!, mail));
-  if (!name) return { status: "skipped", note: "No automation matched" };
+  if (!name) {
+    const paused = Object.keys(automations).find((n) => automations[n]!.on === run.trigger && setting(n)?.paused && matches(automations[n]!, mail));
+    return { status: "skipped", note: paused ? `${paused} is paused` : "No automation matched" };
+  }
   const a = automations[name]!;
   const done = new Set(progress.done ?? []);
   const step = async (key: string, fn: () => Promise<void>) => {
@@ -373,14 +376,16 @@ async function execute(s: Session, run: RunRow): Promise<Outcome> {
       const to = normEmail(r.to ? render(r.to, vars) : mail.replyToEmail);
       if (!isEmail(to) || to === conn.account_email) return;
       const subject = r.subject ? render(r.subject, vars) : /^re:/i.test(mail.subject) ? mail.subject : `Re: ${mail.subject}`;
-      const live = setting(name)?.mode === "live" && (await liveAllowed(env, conn, grant));
+      // A live automation that can't send right now still drafts the reply, and says why it wasn't sent.
+      const blocked = setting(name)?.mode === "live" ? await whyNotLive(env, conn, grant, site) : "dry_run";
+      const live = blocked === null;
       const at = now();
       // once_per makes the reply idempotent: a retry or a second message in the thread adds nothing.
       await env.DB.prepare(
-        `INSERT OR IGNORE INTO outbox (id, site_id, connection_id, automation, run_id, once_key, to_email, subject, body, thread_id, in_reply_to, refs, send_id, status, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?15)`,
+        `INSERT OR IGNORE INTO outbox (id, site_id, connection_id, automation, run_id, once_key, to_email, subject, body, thread_id, in_reply_to, refs, send_id, status, created_at, updated_at, error)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?15, ?16)`,
       )
-        .bind(randomId("ob_"), site.id, conn.id, name, run.id, `${name}:${render(r.once_per, vars)}`.slice(0, 300), to, subject.slice(0, 500), render(r.body, vars), mail.threadId, mail.messageId || null, mail.references || null, randomId("fs_", 24), live ? "pending" : "dry_run", at)
+        .bind(randomId("ob_"), site.id, conn.id, name, run.id, `${name}:${render(r.once_per, vars)}`.slice(0, 300), to, subject.slice(0, 500), render(r.body, vars), mail.threadId, mail.messageId || null, mail.references || null, randomId("fs_", 24), live ? "pending" : "dry_run", at, live || blocked === "dry_run" ? null : blocked)
         .run();
     });
   }
@@ -402,6 +407,14 @@ async function execute(s: Session, run: RunRow): Promise<Outcome> {
 /** Real email goes out only with the owner's gmail_live_send flag, the app's send grant and Google's send scope. */
 const liveAllowed = async (env: Env, conn: ConnRow, grant: Pick<Grant, "can_send"> | null) =>
   !!grant?.can_send && canSend(conn) && (await flagOnForOwner(env, "gmail_live_send", conn.owner_email));
+
+/** Why a live automation's reply can't go out now (shown on the email), or null when it can. */
+async function whyNotLive(env: Env, conn: ConnRow, grant: Pick<Grant, "can_send"> | null, site: SiteRow): Promise<string | null> {
+  if (!canSend(conn)) return "Not sent: Google hasn't allowed sending from this mailbox. Choose Allow sending.";
+  if (!grant?.can_send) return `Not sent: ${site.title || site.mount_path} isn't allowed to send from this mailbox. Choose Allow replies.`;
+  if (!(await flagOnForOwner(env, "gmail_live_send", conn.owner_email))) return "Not sent: sending real emails is turned off.";
+  return null;
+}
 
 // ---------------------------------------------------------------------------
 // Outbox: pending → sending → sent | failed | uncertain → sent | needs_review

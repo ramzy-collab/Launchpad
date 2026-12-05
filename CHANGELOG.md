@@ -2,6 +2,17 @@
 
 Everything that has changed in Formelab, newest first. Shown in the admin panel under Changelog.
 
+## 2026-12-05
+
+- **Fixes from the Gmail automations test run.**
+  - A reply set to send for real that couldn't go out (the app wasn't allowed to send, Google sending was off, or sending real emails was turned off) stayed a dry run with no reason. The email now says why, and the automation reads "set to send for real, but the app can't send yet".
+  - An app that may send but whose mailbox lost Google's send permission read "may send replies". It now says it can't send and to choose Allow sending.
+  - A paused automation's skipped runs said "No automation matched". They now say it's paused.
+  - Screen readers: after Pause, Resume and the other Gmail page buttons, focus comes back to the same button and the outcome is read out. Buttons name what they act on ("Pause new_lead in Lead inbox"), and the app's initial isn't read. Messages shown after a reload are read out on every page.
+  - An opened email on the Gmail page no longer makes the page scroll sideways at phone width.
+  - Questions before a destructive action (Disconnect, Delete) start on Cancel, so Enter alone doesn't go ahead.
+- **Test plan:** [Gmail automations](/test-plans/2026-12-03-gmail-automations), CN-01, RP-04, LS-02, UX-02, UX-03 and RG-06 updated.
+
 ## 2026-12-03
 
 - **Gmail automations (staging).** joinax.com people can connect their Gmail mailboxes (Connected apps, then Gmail) and let their apps handle new email in the background, with nobody in the app: Formelab checks each mailbox every minute and runs the app's automations from its `formelab.json` (match an email, pull out values, save a record, reply in the same thread, notify the owner). Replies to a thread the app handled are detected. Reading is asked for first; sending only when you choose Allow sending, and each app needs its own OK. Replies are dry runs, shown on the Gmail page and never sent, until real sending is turned on. An email whose sending went unanswered is checked in Sent and never sent twice on its own. Records made from email (keys starting `gmail:`) can't be read by AI tools. If an app's automations change, they stop until the owner approves them again. Behind the new **Gmail** feature, with **Gmail live sending** as the switch for real emails (off). Staging only for now.

@@ -73,7 +73,7 @@ A test lead email: from Lead sender to Owner's mailbox, subject `QA lead 1` (a n
 
 | ID | Steps | Expected |
 |---|---|---|
-| `CN-01` | As Owner, choose **Connect Gmail**. | Google's page opens for the "Formelab Gmail Internal" app and asks only to read email (and your email address), not to send. |
+| `CN-01` | As Owner, choose **Connect Gmail**. | Google's page names the app "Formelab" (the consent screen's app name) and asks only to read email (and your email address), not to send. If you allowed it before, Google may skip the permission list; that's fine. |
 | `CN-02` | Choose Owner's joinax.com account and allow. | Back on the Gmail page: "Gmail is connected." The mailbox shows with **Connected**, "Sending: Not allowed", and Last checked. |
 | `CN-03` | Reload. | The mailbox is still there. Nothing on the page shows a token or code. |
 | `CN-04` | As Owner, choose **Connect Gmail** again and pick a personal gmail.com account. | "Only accounts at an allowed company domain can connect Gmail here." No new mailbox. |
@@ -114,7 +114,7 @@ Close every Formelab tab before each "send" step, to prove nothing depends on th
 | `RP-01` | In Lead sender's mailbox, reply to the test lead thread (the original from PO-02) with "Saturday works". Wait 2 minutes. | Recent runs: "Lead inbox: lead_reply done". The lead in Lead inbox has a replies list with that text. |
 | `RP-02` | Look at Emails. | Still one email for that thread: no second dry-run reply. |
 | `RP-03` | Send three test leads quickly (QA lead 7, 8, 9). Wait 3 minutes. | Exactly three runs and three dry-run emails, one per thread. Reload twice: the counts don't grow. |
-| `RP-04` | Pause `new_lead` in Automations. Send a test lead. Wait 2 minutes. | Its run is skipped. **Resume** brings it back for the next email. |
+| `RP-04` | Pause `new_lead` in Automations. Send a test lead. Wait 2 minutes. | Its run is skipped with "new_lead is paused". **Resume** brings it back for the next email. |
 
 ## 8. Mailbox state: sending, reconnect, disconnect
 
@@ -133,7 +133,7 @@ Close every Formelab tab before each "send" step, to prove nothing depends on th
 | ID | Steps | Expected |
 |---|---|---|
 | `LS-01` | Ramzy turns `gmail_live_send` on for Owner only. Reload the Gmail page. | The dry-run note is gone. `new_lead` shows **Send for real**. |
-| `LS-02` | Choose **Send for real** and confirm. Send one test lead from Lead sender. Wait 2 minutes. | Lead sender gets one reply, in the same thread, from Owner's mailbox. Emails shows "Sent". |
+| `LS-02` | Check Lead inbox reads "Reads new mail and may send replies" (if not: **Allow sending** on the mailbox, then **Allow replies** on Lead inbox). Choose **Send for real** and confirm; `new_lead` reads "replies for real". Send one test lead from Lead sender. Wait 2 minutes. | Lead sender gets one reply, in the same thread, from Owner's mailbox. Emails shows "Sent". |
 | `LS-03` | Reply again in that thread. | No second automatic reply (once per thread). |
 | `LS-04` | Ramzy turns `gmail_live_send` off. Send a new test lead. | No email is sent; the reply shows "Dry run, not sent" or "Not sent". |
 
@@ -150,8 +150,8 @@ Close every Formelab tab before each "send" step, to prove nothing depends on th
 | ID | Steps | Expected |
 |---|---|---|
 | `UX-01` | Open the Gmail page at 375 px wide. | No sideways scrolling. Buttons wrap and are easy to tap. |
-| `UX-02` | Use only the keyboard: Tab through the page, open an email row (Enter), use **Use this mailbox** and its question. | Every control is reachable, focus is visible, and Escape closes the question. |
-| `UX-03` | With VoiceOver or NVDA, read the page. | Each mailbox section is announced by its address; buttons have clear names; the outcome message after connecting is read out. |
+| `UX-02` | Use only the keyboard: Tab through the page, open an email row (Enter), use **Use this mailbox** and its question, then open **Disconnect**'s question. | Every control is reachable, focus is visible, and Escape closes the question. Disconnect's question starts on **Cancel**. |
+| `UX-03` | With VoiceOver or NVDA, read the page, then press **Pause** and **Resume** on `new_lead`. | Each mailbox section is announced by its address. Buttons say what they act on ("Pause new_lead in Lead inbox"), and the app's initial isn't read. After each press the page reloads, focus is back on the same button, and the outcome ("Paused.") is read out. |
 | `UX-04` | Switch the system to dark mode, then light. | Text is readable in both; chips and the flash message have enough contrast. |
 
 ## 12. Regression checks
@@ -163,7 +163,7 @@ Close every Formelab tab before each "send" step, to prove nothing depends on th
 | `RG-03` | Publish Plain app again, and an app with `formelab.json` without automations. | Both publish as before. |
 | `RG-04` | Publish Lead inbox with `"save": {"key": "lead:1", ...}` in an automation. | Refused: save.key must start with "gmail:". |
 | `RG-05` | Ask Claude (Formelab MCP) to list and read another app's ordinary data. | Works as before. |
-| `RG-06` | Open the privacy page. | The Google user data section mentions Gmail and still names the Limited Use requirements. |
+| `RG-06` | Open the privacy page on staging (`https://formelab-staging.com/privacy`; production only once this is deployed there). | The Google user data section mentions Gmail and still names the Limited Use requirements. |
 
 ## 13. How to report
 
