@@ -373,6 +373,23 @@ describe("Gmail: background automations", () => {
     expect((await runs(siteId))[0]!.status).toBe("dead");
   });
 
+  it("says an automation is paused, not that nothing matched", async () => {
+    const { me, siteId } = await ready();
+    await tick();
+    expect((await call(`/_api/admin/gmail/apps/${siteId}/automations/new_lead`, { as: me, method: "PATCH", json: { paused: true } })).status).toBe(200);
+    arrive(lead("m1"));
+    await tick();
+    expect((await runs(siteId))[0]).toMatchObject({ status: "skipped", error: "new_lead is paused" });
+  });
+
+  it("names every action button for screen readers and keeps the app's initial out of them", async () => {
+    const { me } = await ready();
+    const page = await (await call("/app/connected/gmail", { as: me })).text();
+    expect(page).toContain('aria-label="Pause new_lead in crm"');
+    expect(page).toMatch(/id="act-[^"]+-pause"/);
+    expect(page).toContain('<span class="cx-app" aria-hidden="true">');
+  });
+
   it("keeps live sending off without the gmail_live_send flag", async () => {
     const { me, siteId } = await ready();
     const res = await call(`/_api/admin/gmail/apps/${siteId}/automations/new_lead`, { as: me, method: "PATCH", json: { mode: "live" } });
@@ -424,6 +441,24 @@ describe("Gmail: sending (with the live flag, against the fake Google)", () => {
     await tick();
     return s;
   }
+
+  it("a live automation whose app can't send drafts the reply and says why (staging LS-02)", async () => {
+    const { me, siteId } = await live();
+    const { id } = await mailbox(me);
+    // As after a disconnect and reconnect: the app reads, but wasn't given sending again.
+    expect((await grant(me, id, siteId, { send: false })).status).toBe(200);
+    arrive({ id: "m1", threadId: "t-1", from: "Zillow <leads@zillow.com>", subject: "Lead", body: "Name: Ada", internalDate: Date.now() + 1000 });
+    await tick();
+    await tick();
+    expect(g.sent).toHaveLength(0);
+    const [o] = await env.DB.prepare("SELECT status, error FROM outbox WHERE site_id = ?").bind(siteId).all<{ status: string; error: string }>().then((r) => r.results);
+    expect(o!.status).toBe("dry_run");
+    expect(o!.error).toContain("isn't allowed to send from this mailbox. Choose Allow replies.");
+    const page = await (await call("/app/connected/gmail", { as: me })).text();
+    expect(page).toContain("the app can't send yet");
+    expect(page).toContain("It can't send replies.");
+    expect(page).not.toContain("Reads new mail and may send replies");
+  });
 
   it("sends once in the thread with threading headers", async () => {
     const { me, siteId } = await live();

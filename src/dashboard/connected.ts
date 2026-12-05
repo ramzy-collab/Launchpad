@@ -443,8 +443,12 @@ const EMAIL_STATUS: Record<string, string> = {
   cancelled: "Not sent",
 };
 
-const apiBtn = (label: string, method: string, path: string, o: { body?: unknown; done: string; cls?: string; confirm?: [string, string, string]; pressed?: boolean; danger?: boolean }) =>
-  `<button type="button" class="${o.cls ?? "secondary"}" data-action="api-call" data-method="${method}" data-path="${e(path)}"${o.body !== undefined ? ` data-body="${e(JSON.stringify(o.body))}"` : ""} data-done="${e(o.done)}"${
+/**
+ * A button that calls the management API, then reloads. `focus` names it across the reload (the
+ * page puts focus back on it, so a screen reader keeps its place); `aria` is its full spoken name.
+ */
+const apiBtn = (label: string, method: string, path: string, o: { body?: unknown; done: string; cls?: string; confirm?: [string, string, string]; pressed?: boolean; danger?: boolean; focus?: string; aria?: string }) =>
+  `<button type="button" class="${o.cls ?? "secondary"}"${o.focus ? ` id="${e(`act-${(path + "-" + o.focus).replace(/[^a-zA-Z0-9_-]/g, "-")}`)}"` : ""}${o.aria ? ` aria-label="${e(o.aria)}"` : ""} data-action="api-call" data-method="${method}" data-path="${e(path)}"${o.body !== undefined ? ` data-body="${e(JSON.stringify(o.body))}"` : ""} data-done="${e(o.done)}"${
     o.confirm ? ` data-confirm-title="${e(o.confirm[0])}" data-confirm-text="${e(o.confirm[1])}" data-confirm-yes="${e(o.confirm[2])}"${o.danger ? ' data-danger="true"' : ""}` : ""
   }${o.pressed !== undefined ? ` aria-pressed="${o.pressed}"` : ""}>${e(label)}</button>`;
 
@@ -467,20 +471,27 @@ export async function gmailPage(c: Context<AppEnv>): Promise<Response> {
           const path = `/gmail/mailboxes/${encodeURIComponent(m.id)}/apps/${encodeURIComponent(a.id)}`;
           const use = g.read && g.background;
           const changed = use && g.hash !== a.hash;
-          return `<li><span class="cx-app">${e((a.title[0] ?? "?").toUpperCase())}</span><span class="cx-app-txt"><strong>${e(a.title)}</strong><span>${
-            changed ? "Its automations changed since you allowed them. Nothing runs until you approve." : use ? (g.send ? "Reads new mail and may send replies" : "Reads new mail in the background") : "Not using this mailbox"
-          }</span></span>
-          ${changed ? apiBtn("Approve changes", "PUT", path, { cls: "cta", body: { approve: a.hash }, done: "Approved. New mail is handled again.", confirm: [`Approve ${a.title}'s new automations?`, "Check them in its formelab.json first: they decide what is saved and who replies go to.", "Approve"] }) : ""}
+          const state = changed
+            ? "Its automations changed since you allowed them. Nothing runs until you approve."
+            : !use
+              ? "Not using this mailbox"
+              : g.send && m.canSend
+                ? "Reads new mail and may send replies"
+                : g.send
+                  ? "Reads new mail. It can't send: Google sending is off for this mailbox, choose Allow sending."
+                  : "Reads new mail in the background. It can't send replies.";
+          return `<li><span class="cx-app" aria-hidden="true">${e((a.title[0] ?? "?").toUpperCase())}</span><span class="cx-app-txt"><strong>${e(a.title)}</strong><span>${state}</span></span>
+          ${changed ? apiBtn("Approve changes", "PUT", path, { focus: "use", aria: `Approve changes for ${a.title}`, cls: "cta", body: { approve: a.hash }, done: "Approved. New mail is handled again.", confirm: [`Approve ${a.title}'s new automations?`, "Check them in its formelab.json first: they decide what is saved and who replies go to.", "Approve"] }) : ""}
           ${
             use
-              ? apiBtn("Stop", "PUT", path, { body: { read: false, send: false, background: false }, done: "The app no longer uses this mailbox." })
-              : apiBtn("Use this mailbox", "PUT", path, { body: { read: true, background: true, approve: a.hash }, done: "The app now handles new mail.", confirm: [`Let ${a.title} read new mail?`, `It runs its automations on new emails in ${m.account}, also when nobody has it open. Emails already there are left alone.`, "Allow"] })
+              ? apiBtn("Stop", "PUT", path, { focus: "use", aria: `Stop ${a.title} using this mailbox`, body: { read: false, send: false, background: false }, done: "The app no longer uses this mailbox." })
+              : apiBtn("Use this mailbox", "PUT", path, { focus: "use", aria: `Let ${a.title} use this mailbox`, body: { read: true, background: true, approve: a.hash }, done: "The app now handles new mail.", confirm: [`Let ${a.title} read new mail?`, `It runs its automations on new emails in ${m.account}, also when nobody has it open. Emails already there are left alone.`, "Allow"] })
           }
           ${
             use && m.canSend
               ? g.send
-                ? apiBtn("Stop sending", "PUT", path, { body: { send: false }, done: "The app can't send from this mailbox now." })
-                : apiBtn("Allow replies", "PUT", path, { body: { send: true }, done: "The app may send replies. They stay dry runs until you turn one live.", confirm: [`Let ${a.title} send from ${m.account}?`, "Its replies go out from this mailbox. Each automation starts as a dry run: you see the email, nothing is sent.", "Allow replies"] })
+                ? apiBtn("Stop sending", "PUT", path, { focus: "send", aria: `Stop ${a.title} sending`, body: { send: false }, done: "The app can't send from this mailbox now." })
+                : apiBtn("Allow replies", "PUT", path, { focus: "send", aria: `Allow ${a.title} to send replies`, body: { send: true }, done: "The app may send replies. They stay dry runs until you turn one live.", confirm: [`Let ${a.title} send from ${m.account}?`, "Its replies go out from this mailbox. Each automation starts as a dry run: you see the email, nothing is sent.", "Allow replies"] })
               : ""
           }</li>`;
         })
@@ -503,9 +514,11 @@ export async function gmailPage(c: Context<AppEnv>): Promise<Response> {
       a.automations
         .map((x) => {
           const path = `/gmail/apps/${encodeURIComponent(a.id)}/automations/${encodeURIComponent(x.name)}`;
-          return `<li><span class="cx-app-txt"><strong>${e(a.title)}: ${e(x.name)}</strong><span>${x.on === "gmail.reply" ? "On replies" : "On new emails"}${x.replies ? `, replies ${x.mode === "live" ? "for real" : "as a dry run"}` : ""}${x.paused ? ", paused" : ""}${x.failures ? `, ${x.failures} failed in a row` : ""}</span></span>
-          ${x.replies && o.liveSending ? apiBtn(x.mode === "live" ? "Back to dry run" : "Send for real", "PATCH", path, { body: { mode: x.mode === "live" ? "dry_run" : "live" }, done: "Saved.", ...(x.mode === "live" ? {} : { confirm: [`Send real emails from ${x.name}?`, "Its replies go out from your mailbox from now on.", "Send for real"] as [string, string, string] }) }) : ""}
-          ${apiBtn(x.paused ? "Resume" : "Pause", "PATCH", path, { body: { paused: !x.paused }, done: x.paused ? "Resumed." : "Paused." })}</li>`;
+          const canReply = o.mailboxes.some((m) => m.canSend && m.grants.some((g) => g.siteId === a.id && g.send));
+          const replies = x.mode !== "live" ? "replies as a dry run" : !o.liveSending ? "set to send for real, but sending is turned off, so replies stay dry runs" : canReply ? "replies for real" : "set to send for real, but the app can't send yet (see Apps above), so replies stay dry runs";
+          return `<li><span class="cx-app-txt"><strong>${e(a.title)}: ${e(x.name)}</strong><span>${x.on === "gmail.reply" ? "On replies" : "On new emails"}${x.replies ? `, ${replies}` : ""}${x.paused ? ", paused" : ""}${x.failures ? `, ${x.failures} failed in a row` : ""}</span></span>
+          ${x.replies && o.liveSending ? apiBtn(x.mode === "live" ? "Back to dry run" : "Send for real", "PATCH", path, { focus: "mode", aria: `${x.mode === "live" ? "Back to dry run" : "Send for real"}: ${x.name} in ${a.title}`, body: { mode: x.mode === "live" ? "dry_run" : "live" }, done: "Saved.", ...(x.mode === "live" ? {} : { confirm: [`Send real emails from ${x.name}?`, "Its replies go out from your mailbox from now on.", "Send for real"] as [string, string, string] }) }) : ""}
+          ${apiBtn(x.paused ? "Resume" : "Pause", "PATCH", path, { focus: "pause", aria: `${x.paused ? "Resume" : "Pause"} ${x.name} in ${a.title}`, body: { paused: !x.paused }, done: x.paused ? "Resumed." : "Paused." })}</li>`;
         })
         .join(""),
     )
@@ -514,9 +527,9 @@ export async function gmailPage(c: Context<AppEnv>): Promise<Response> {
   const emailRows = emails
     .map((m) => {
       const r = m as { id: string; title: string | null; mount_path: string; automation: string; to_email: string; subject: string; body: string | null; status: string; error: string | null; created_at: number };
-      return `<li><details><summary><strong>${e(r.subject)}</strong> to ${e(r.to_email)} <span class="chip">${e(EMAIL_STATUS[r.status] ?? r.status)}</span> <span class="muted">${e(fmtTime(r.created_at))}</span></summary>
+      return `<li><details class="cx-mail-row"><summary><strong>${e(r.subject)}</strong> to ${e(r.to_email)} <span class="chip">${e(EMAIL_STATUS[r.status] ?? r.status)}</span> <span class="muted">${e(fmtTime(r.created_at))}</span></summary>
         <p class="muted">${e(r.title || r.mount_path)}, ${e(r.automation)}${r.error ? `. ${e(r.error)}` : ""}</p>
-        ${r.body ? `<pre class="cx-code">${e(r.body)}</pre>` : ""}
+        ${r.body ? `<pre class="cx-code cx-mail">${e(r.body)}</pre>` : ""}
         ${
           r.status === "needs_review"
             ? `<p class="cx-actions">${apiBtn("Don't send", "POST", `/gmail/emails/${encodeURIComponent(r.id)}`, { body: { action: "cancel" }, done: "It won't be sent." })}${
