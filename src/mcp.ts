@@ -455,8 +455,9 @@ export function buildServer(ctx: Ctx, beforeTools?: (server: McpServer) => void,
     "fetch",
     {
       description:
-        "Fetch one item returned by search: an app's details and its index.html source (source only for apps you own or edit), or the full Formelab guide.",
-      inputSchema: { id: z.string().describe("An id from search, e.g. \"site:s_abc123\" or \"guide\"") },
+        "Fetch one item returned by search: an app's details and its index.html source (source only for apps you own or edit), or the full Formelab guide. " +
+        "A large index.html comes in parts: the result names the id that fetches the next part.",
+      inputSchema: { id: z.string().describe("An id from search, e.g. \"site:s_abc123\" or \"guide\"; \"site:s_abc123@200000\" fetches index.html from that character on") },
       annotations: { readOnlyHint: true },
     },
     ({ id }) => run(() => fetchItem(ctx, id)),
@@ -526,7 +527,9 @@ async function fetchItem(ctx: Ctx, id: string) {
       metadata: { type: "guide" },
     };
   }
-  const m = /^site:(s_[a-z2-7]+)$/.exec(id);
+  // "site:<id>@<offset>" pages through a large index.html, for clients that offer only search
+  // and fetch (ChatGPT outside Developer Mode, or one whose tool list predates read_file).
+  const m = /^site:(s_[a-z2-7]+)(?:@(\d{1,9}))?$/.exec(id);
   const site = m ? await getSiteById(ctx.env, m[1]!) : null;
   const ns = site ? await getNamespace(ctx.env, site.namespace) : null;
   if (!site || !ns || !canViewSite(ctx.user, site, ns)) throw notFound("Item");
@@ -534,9 +537,16 @@ async function fetchItem(ctx: Ctx, id: string) {
   // The source only of apps the person owns or edits (see readFile).
   const manages = canManageSite(ctx.user, site, ns);
   const obj = manages ? await ctx.env.BUCKET.get(versionPrefix(site) + "index.html") : null;
-  let source = obj ? await obj.text() : "";
-  const truncated = source.length > SOURCE_LIMIT;
-  if (truncated) source = source.slice(0, SOURCE_LIMIT);
+  const whole = obj ? await obj.text() : "";
+  const start = Math.min(Number(m?.[2] ?? 0), whole.length);
+  const end = Math.min(whole.length, start + SOURCE_LIMIT);
+  const source = whole.slice(start, end);
+  const partial = start > 0 || end < whole.length;
+  const label = partial ? `index.html, characters ${start}-${end} of ${whole.length}` : "index.html";
+  const next =
+    end < whole.length
+      ? `More follows: fetch id "site:${site.id}@${end}" for the next part, or call read_file with namespace "${site.namespace}", mount_path "${site.mount_path}" and offset ${end}.`
+      : partial ? "This is the end of index.html." : null;
   const text = [
     `Title: ${view.title ?? "(none)"}`,
     `URL: ${view.url}`,
@@ -547,7 +557,7 @@ async function fetchItem(ctx: Ctx, id: string) {
     `Updated: ${new Date(view.updatedAt).toISOString()}`,
     "",
     ...(manages
-      ? [UNTRUSTED_FILE, `index.html${truncated ? " (first 200 KB; read_file returns all of it)" : ""}:`, source]
+      ? [UNTRUSTED_FILE, ...(next ? [next] : []), `${label}:`, source]
       : [`Owner: ${view.ownerEmail}`, "This app was shared with you: its source isn't shown, since only its owner and editors can see it through Formelab. Open the URL to use it."]),
   ].join("\n");
   return {
