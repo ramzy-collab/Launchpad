@@ -29,6 +29,13 @@ APP_DOMAIN = "formelab.app"
 ENVIRONMENT = "production"
 # Sender for notification emails, on a domain onboarded to Cloudflare Email Service (README 1.8).
 EMAIL_FROM = "Formelab <hello@formelab.ai>"
+# Gmail connections (src/gmail.ts): only these Workspace domains. GMAIL_CLIENT_ID/SECRET are secrets.
+GMAIL_ALLOWED_DOMAINS = "joinax.com"
+
+# Background automations (src/automations.ts). Does nothing until the Gmail secrets are set and the
+# gmail flag is on for someone.
+[triggers]
+crons = ["* * * * *"]
 
 [[d1_databases]]
 binding = "DB"
@@ -108,7 +115,7 @@ EMAIL_FROM = "Formelab staging <hello@formelab-staging.com>"
 # Gmail connections (src/gmail.ts): only these Workspace domains. GMAIL_CLIENT_ID/SECRET are secrets.
 GMAIL_ALLOWED_DOMAINS = "joinax.com"
 
-# Background automations (src/automations.ts): staging only until production is approved.
+# Background automations (src/automations.ts).
 [env.staging.triggers]
 crons = ["* * * * *"]
 

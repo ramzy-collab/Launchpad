@@ -4,6 +4,7 @@ Everything that has changed in Formelab, newest first. Shown in the admin panel 
 
 ## 2026-12-05
 
+- **Gmail automations on production.** The background check now runs every minute on production too, for joinax.com accounts only. It does nothing until the production Gmail client is added and the **Gmail** feature is turned on for someone; **Gmail live sending** stays off.
 - **Fixes from the Gmail automations test run.**
   - A reply set to send for real that couldn't go out (the app wasn't allowed to send, Google sending was off, or sending real emails was turned off) stayed a dry run with no reason. The email now says why, and the automation reads "set to send for real, but the app can't send yet".
   - An app that may send but whose mailbox lost Google's send permission read "may send replies". It now says it can't send and to choose Allow sending.
