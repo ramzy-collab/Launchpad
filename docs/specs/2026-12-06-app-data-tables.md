@@ -1,6 +1,6 @@
 # App Data: relational tables for Formelab apps
 
-Status: **design for review. No code.** Written Dec 6, 2026. Implements backlog item E-1 (FL-01) of
+Status: **design approved (decisions in section 15, Dec 6, 2026). No code yet.** Written Dec 6, 2026. Implements backlog item E-1 (FL-01) of
 the [AXCRM platform investigation](2026-12-05-axcrm-platform-investigation.md), and lays the ground
 for Actions (E-2, FL-06), Jobs (E-4, FL-05), Gmail import (E-6, FL-04) and App Files (E-9, FL-07).
 
@@ -152,7 +152,7 @@ starting with `_`.
   (`src/members.ts`). `rolesIn` (`src/rules.ts:291`) learns to read tables, so roles named only in
   tables can be given.
 
-### 3.4 Limits (defaults; decision)
+### 3.4 Limits (defaults, decision 2)
 
 | Limit | Value |
 |---|---|
@@ -267,7 +267,7 @@ Kept-for-30-days columns and tables let an owner undo with a republish of the ol
 
 ### 5.3 Size of a rebuild
 
-A table rebuild copies every row in one batch. Above a threshold (decision: 20,000 rows) it runs
+A table rebuild copies every row in one batch. Above a threshold (20,000 rows, decision 5) it runs
 as a background job in pages, the table being read-only meanwhile. First release: refuse rebuilds
 above the threshold and say so.
 
@@ -398,7 +398,7 @@ anything else is built on it.
   Gmail-derived). Actions (E-2) can mark specific non-sensitive columns to log values, such as
   `stage` from and to.
 - Written in the same batch as the change.
-- Kept 400 days (decision), pruned by the hourly housekeeping (`housekeeping`, `src/automations.ts:535`).
+- Kept 400 days (decision 4), pruned by the hourly housekeeping (`housekeeping`, `src/automations.ts:535`).
 - Shown on the app's Activity tab next to today's control-plane lines, and as a per-row history for
   managers (`formelab.db.history("leads", id)`).
 - Reads by AI tools are counted in `mcp_calls` as today; reads by people aren't logged.
@@ -477,24 +477,22 @@ the thread id), and the copy refuses otherwise.
 | Forging Gmail provenance or laundering it | Clients can't write `gmail` columns; email-text placeholders only into `gmail` columns; AI tools never get `gmail` columns |
 | Expensive queries | Order only on indexes; limits on conditions, `in`, includes and page size; per-person rate limit; plan checks in tests |
 | Noisy tenant fills a shard | Row and byte limits per app; shard size monitoring; moves (4.4) |
-| Destructive migration by an editor | Confirmation hash; kept columns and tables 30 days; owner email when an editor confirms one (decision) |
+| Destructive migration by an editor | Only owners can confirm (decision 3); confirmation hash; kept columns and tables 30 days |
 | Audit tampering | Audit table not reachable by any API write; same-batch writes |
 | Concurrent writes | `ifVersion`; atomic batches |
 
 ---
 
-## 15. Decisions for Ramzy
+## 15. Decisions (made by Ramzy, Dec 6, 2026)
 
-1. Approve the shard pool (one App Data database per environment to start) and creating
-   `formelab-appdata-0` and `formelab-staging-appdata-0` when building starts.
-2. The limits in section 3.4.
-3. May editors confirm destructive schema changes, or owners only? (Recommendation: owners only.)
-4. Audit retention: 400 days?
-5. Rebuild threshold for the first release: refuse table rebuilds above 20,000 rows?
-6. Should `count` with `group` ship in the first release (it's what the pipeline summary needs)?
-   (Recommendation: yes.)
-
----
+| # | Question | Decision |
+|---|---|---|
+| 1 | Where tables live | **Separate shard pool**: one App Data database per environment to start (`formelab-appdata-0`, `formelab-staging-appdata-0`), created when building starts |
+| 2 | Default limits | **As in section 3.4** (30 tables, 60 columns, 100,000 rows and 500 MB per app, raisable per app by an admin; 200 rows per query; 50 writes per batch; 120 calls per person per minute) |
+| 3 | Who confirms destructive schema changes | **Owners only**. Editors can add tables, columns and indexes |
+| 4 | Audit retention | **400 days** |
+| 5 | Table rebuilds in the first release | **Refused above 20,000 rows**; background rebuilds come later |
+| 6 | Grouped counts | **In the first release** (`count` with `group` on one column) |
 
 ## 16. Build plan
 
