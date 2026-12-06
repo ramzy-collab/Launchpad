@@ -9,6 +9,8 @@
 // https://app.DOMAIN/connections/gmail/callback (docs/specs/2026-12-03-google-infrastructure-audit.md).
 import type { Context } from "hono";
 import { audit } from "./audit";
+import { isListed } from "./auth";
+import { sendEmail } from "./email";
 import type { AppEnv, Env, User } from "./env";
 import { now } from "./env";
 import { err } from "./errors";
@@ -17,7 +19,7 @@ import { decryptSecret, encryptSecret } from "./secrets";
 import { cookieHeader, readCookie } from "./session";
 import { automationsHash, type Automations } from "./automationspec";
 import { getSiteById, rulesOfSite, type SiteRow } from "./sites";
-import { b64decode, b64encode, b64url, base32, isEmail, normEmail, randomBytes, randomId, sha256Hex } from "./util";
+import { b64decode, b64encode, b64url, base32, escapeHtml, isEmail, normEmail, randomBytes, randomId, sha256Hex } from "./util";
 
 const AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN_URL = "https://oauth2.googleapis.com/token";
@@ -277,14 +279,30 @@ export async function approvalHash(env: Env, site: SiteRow): Promise<string> {
   return automationsHash({ automations, sending, jobs } as unknown as Automations);
 }
 
-/** What an app may do with a mailbox. Only the owner of both decides. */
+/**
+ * Members' mailboxes (Gmail import spec, section 8): besides the app's owner, someone named on the
+ * app (its allowed emails or editors) may offer their own mailbox to it. Only by name: an app open
+ * to every Formelab member doesn't make everyone a member.
+ */
+export const mayOffer = (site: Pick<SiteRow, "owner_email" | "allowed_emails" | "editors">, email: string) =>
+  site.owner_email === email || isListed(site.allowed_emails, email) || isListed(site.editors, email);
+
+/** A grant is in use once the app's owner accepted it, and while its mailbox's owner may still offer it. */
+export const grantUsable = (site: Pick<SiteRow, "owner_email" | "allowed_emails" | "editors">, mailboxOwner: string, g: { accepted_at?: number | null }) =>
+  g.accepted_at !== null && g.accepted_at !== undefined && mayOffer(site, mailboxOwner);
+
+/**
+ * What an app may do with a mailbox, decided by the mailbox's owner: the app's owner for their own
+ * apps, or a member offering theirs, which then waits for the app's owner to accept it.
+ */
 export async function setGrant(env: Env, user: User, id: string, siteId: string, body: Record<string, unknown>) {
   const c = await ownConnection(env, user, id);
   const site = await getSiteById(env, siteId);
-  if (!site || site.owner_email !== user.email) throw err(404, "not_found", "That app isn't yours.", "Only an app's owner can give it a mailbox.");
-  const cur = await env.DB.prepare("SELECT can_read, can_send, background, approved_hash FROM connection_grants WHERE connection_id = ? AND site_id = ?")
+  if (!site || !mayOffer(site, user.email)) throw err(404, "not_found", "That app isn't one you use.", "You can give a mailbox to your own apps, and offer it to apps you're named on.");
+  const member = site.owner_email !== user.email;
+  const cur = await env.DB.prepare("SELECT can_read, can_send, background, approved_hash, accepted_at FROM connection_grants WHERE connection_id = ? AND site_id = ?")
     .bind(id, siteId)
-    .first<{ can_read: number; can_send: number; background: number; approved_hash: string | null }>();
+    .first<{ can_read: number; can_send: number; background: number; approved_hash: string | null; accepted_at: number | null }>();
   // Approving binds to the automations the owner was shown (their hash), never to whatever is live now.
   let approvedHash = cur?.approved_hash ?? null;
   if (body.approve !== undefined) {
@@ -304,16 +322,74 @@ export async function setGrant(env: Env, user: User, id: string, siteId: string,
     await env.DB.prepare("DELETE FROM connection_grants WHERE connection_id = ? AND site_id = ?").bind(id, siteId).run();
   } else {
     await env.DB.prepare(
-      `INSERT INTO connection_grants (connection_id, site_id, can_read, can_send, background, approved_hash, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?7, ?6, ?6)
+      `INSERT INTO connection_grants (connection_id, site_id, can_read, can_send, background, approved_hash, created_at, updated_at, accepted_at) VALUES (?1, ?2, ?3, ?4, ?5, ?7, ?6, ?6, ?8)
        ON CONFLICT(connection_id, site_id) DO UPDATE SET can_read = ?3, can_send = ?4, background = ?5, approved_hash = ?7, updated_at = ?6`,
     )
-      .bind(id, siteId, g.read, g.send, g.background, at, approvedHash)
+      // The owner's own mailbox is in use at once; a member's waits for the owner to accept it.
+      .bind(id, siteId, g.read, g.send, g.background, at, approvedHash, member ? null : at)
       .run();
+    if (member && !cur) await tellOfferedTo(env, site, user.email, c.account_email);
   }
   // A mailbox nobody polled starts again from its current point: nothing from the gap is handled.
   if (!wasPolled && g.read && g.background) await env.DB.prepare("UPDATE connections SET history_id = NULL WHERE id = ?").bind(id).run();
-  await audit(env, user.email, "gmail_grant", `${site.namespace}/${site.mount_path}`, { siteId, account: c.account_email, ...g });
-  return { ok: true, read: !!g.read, send: !!g.send, background: !!g.background };
+  await audit(env, user.email, "gmail_grant", `${site.namespace}/${site.mount_path}`, { siteId, account: c.account_email, ...g, ...(member ? { member: true } : {}) });
+  return { ok: true, read: !!g.read, send: !!g.send, background: !!g.background, accepted: member ? (cur?.accepted_at ?? null) !== null : true };
+}
+
+/** The app's owner hears that a member offered a mailbox (once per offer). */
+async function tellOfferedTo(env: Env, site: SiteRow, member: string, account: string) {
+  const app = site.title || site.mount_path || site.namespace;
+  const url = `${appOrigin(env)}/apps/${encodeURIComponent(site.id)}`;
+  const text = `${member} offered their mailbox ${account} to ${app}. Until you accept it, nothing from it reaches the app.`;
+  await sendEmail(env, { to: site.owner_email, subject: `${member} offered a mailbox to ${app}`, text: `${text}\n\n${url}`, html: `<p>${escapeHtml(text)}</p><p><a href="${url}">Review it</a></p>` }).catch(() => {});
+}
+
+/** Members' mailboxes offered to an app, for its owner (address and state only, never mail). */
+export async function offeredMailboxes(env: Env, site: SiteRow) {
+  const { results } = await env.DB.prepare(
+    `SELECT c.id, c.account_email, c.owner_email, c.status, c.scopes, g.can_read, g.can_send, g.background, g.accepted_at
+       FROM connection_grants g JOIN connections c ON c.id = g.connection_id
+      WHERE g.site_id = ? AND c.owner_email <> ? ORDER BY g.created_at`,
+  )
+    .bind(site.id, site.owner_email)
+    
+    .all<{ id: string; account_email: string; owner_email: string; status: string; scopes: string; can_read: number; can_send: number; background: number; accepted_at: number | null }>();
+  return results.map((r) => ({
+    id: r.id,
+    account: r.account_email,
+    member: r.owner_email,
+    accepted: r.accepted_at !== null,
+    onApp: mayOffer(site, r.owner_email),
+    background: !!(r.can_read && r.background),
+    send: !!r.can_send && canSend(r),
+    reconnect: r.status !== "active",
+  }));
+}
+
+/** The app's owner accepts a member's mailbox, or removes it (accepted or not). */
+export async function decideMailbox(env: Env, user: User, siteId: string, connectionId: string, accept: boolean) {
+  const site = await getSiteById(env, siteId);
+  if (!site || site.owner_email !== user.email) throw err(404, "not_found", "That app isn't yours.", "Only an app's owner can accept or remove a mailbox.");
+  const row = await env.DB.prepare(
+    "SELECT c.account_email, c.owner_email, g.accepted_at FROM connection_grants g JOIN connections c ON c.id = g.connection_id WHERE g.site_id = ? AND g.connection_id = ?",
+  )
+    .bind(siteId, connectionId)
+    .first<{ account_email: string; owner_email: string; accepted_at: number | null }>();
+  if (!row || row.owner_email === user.email) throw err(404, "not_found", "No one offered that mailbox to this app.", "Reload the page.");
+  const where = `${site.namespace}/${site.mount_path}`;
+  if (accept) {
+    if (!mayOffer(site, row.owner_email)) throw err(409, "not_on_app", `${row.owner_email} isn't on this app any more.`, "Add them to the app first, or remove the mailbox.");
+    await env.DB.prepare("UPDATE connection_grants SET accepted_at = COALESCE(accepted_at, ?), updated_at = ? WHERE site_id = ? AND connection_id = ?").bind(now(), now(), siteId, connectionId).run();
+    await audit(env, user.email, "gmail_member_accept", where, { siteId, account: row.account_email, member: row.owner_email });
+  } else {
+    await env.DB.batch([
+      env.DB.prepare("UPDATE outbox SET status = 'cancelled', error = 'Mailbox removed from the app', updated_at = ? WHERE connection_id = ? AND site_id = ? AND status IN ('pending', 'uncertain', 'needs_review')").bind(now(), connectionId, siteId),
+      env.DB.prepare("UPDATE automation_runs SET status = 'skipped', error = 'Mailbox removed from the app', updated_at = ? WHERE connection_id = ? AND site_id = ? AND status IN ('pending', 'running', 'failed')").bind(now(), connectionId, siteId),
+      env.DB.prepare("DELETE FROM connection_grants WHERE site_id = ? AND connection_id = ?").bind(siteId, connectionId),
+    ]);
+    await audit(env, user.email, "gmail_member_remove", where, { siteId, account: row.account_email, member: row.owner_email });
+  }
+  return { ok: true };
 }
 
 // ---------------------------------------------------------------------------

@@ -261,6 +261,10 @@ export function describeActivity(row: AuditRow): string {
       return `Paused the automation ${d.name ?? ""} after 10 failed runs in a row`;
     case "job_auto_paused":
       return `Paused the job ${d.name ?? ""} after 10 failed runs in a row`;
+    case "gmail_member_accept":
+      return `Accepted ${d.account ?? "a mailbox"} from ${d.member ?? "someone on the app"}: new email in it reaches the app`;
+    case "gmail_member_remove":
+      return `Removed ${d.account ?? "a mailbox"} from ${d.member ?? "someone on the app"}: the app no longer uses it`;
     case "job_pause":
       return `Paused the job ${d.name ?? ""}`;
     case "job_resume":

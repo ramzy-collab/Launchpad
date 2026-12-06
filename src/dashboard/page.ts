@@ -25,6 +25,7 @@ import { flagOnForOwner } from "../flags";
 import { appPreviewText } from "../share";
 import { peopleWithAccounts, pendingInvites, starredIds } from "../sharing";
 import type { GmailMailboxStatus, GmailProblem } from "../automations";
+import type { OfferedMailbox } from "../connections";
 import { appConnections, type AppConnections } from "../connections";
 import { listJobs } from "../appdata/jobs";
 import { listOptOuts } from "../appdata/sending";
@@ -201,12 +202,16 @@ const GMAIL_PROBLEM: Record<GmailProblem, string> = {
   not_checked_yet: "Not checked in the last few minutes.",
   automations_changed: "The app's automations changed. Approve them again before they run.",
   not_in_background: "The app can't use this mailbox in the background, so its automations don't run.",
+  waiting_for_owner: "Waiting for the app's owner to accept this mailbox.",
+  not_on_app: "You're no longer on this app, so it doesn't use this mailbox.",
 };
 
 /** The Gmail row on an app's Connected apps tab: each mailbox the app may use, and whether new email reaches it. */
-function gmailRow(site: SiteView, mailboxes: GmailMailboxStatus[], isSiteOwner: boolean): string {
-  const working = mailboxes.length > 0 && mailboxes.every((m) => m.apps.every((a) => a.working));
-  const chip = working ? `<span class="chip ok">Working</span>` : `<span class="chip off">${mailboxes.length ? "Needs attention" : "No mailbox"}</span>`;
+function gmailRow(site: SiteView, mailboxes: GmailMailboxStatus[], offered: OfferedMailbox[], isSiteOwner: boolean): string {
+  const members = offered.filter((m) => m.accepted && m.onApp && m.background).length;
+  const waiting = offered.some((m) => !m.accepted && m.onApp);
+  const working = (mailboxes.length > 0 || members > 0) && mailboxes.every((m) => m.apps.every((a) => a.working)) && !waiting;
+  const chip = working ? `<span class="chip ok">Working</span>` : `<span class="chip off">${mailboxes.length || offered.length ? "Needs attention" : "No mailbox"}</span>`;
   const fix = isSiteOwner ? `Fix it on <a href="/connected/gmail">Gmail</a>.` : `Ask ${e(site.ownerEmail)} to fix it.`;
   const body = mailboxes.length
     ? `<ul class="gmail-boxes">${mailboxes
@@ -218,15 +223,40 @@ function gmailRow(site: SiteView, mailboxes: GmailMailboxStatus[], isSiteOwner: 
           return `<li><strong>${e(m.account)}</strong>: ${state}</li>`;
         })
         .join("")}</ul>`
-    : `<span class="conn-note">This app has automations for new email, but no mailbox is connected to it, so they don't run. ${
+    : offered.length
+      ? ""
+      : `<span class="conn-note">This app has automations for new email, but no mailbox is connected to it, so they don't run. ${
         isSiteOwner ? `Give it one on <a href="/connected/gmail">Gmail</a>.` : `Ask ${e(site.ownerEmail)} to give it one.`
       }</span>`;
+  // Members' mailboxes (Gmail import spec, section 8): the owner accepts or removes each.
+  const base = `/sites/${encodeURIComponent(site.id)}/mailboxes`;
+  const memberList = offered.length
+    ? `<h4 class="conn-sub">Mailboxes from people on this app</h4><ul class="gmail-boxes">${offered
+        .map((m, i) => {
+          const state = !m.onApp
+            ? `${e(m.member)} isn't on this app any more, so it isn't used.`
+            : !m.accepted
+              ? `Offered by ${e(m.member)}. Until it's accepted, nothing from it reaches the app.`
+              : `${m.background ? "New email reaches this app's automations." : "Not used in the background."} ${m.send ? "It may send." : "It can't send."}${m.reconnect ? " Its owner needs to reconnect it." : ""}`;
+          const btns = isSiteOwner
+            ? `${!m.accepted && m.onApp ? callBtn("Accept", "POST", `${base}/${encodeURIComponent(m.id)}/accept`, { id: `mbx-accept-${i}`, aria: `Accept ${m.account} for this app`, done: "Accepted. New email in it now reaches the app.", confirm: [`Accept ${m.account}?`, `Leads from ${m.member}'s mailbox are saved in this app, under its access rules. You never see their email, only what the app's automations save.`, "Accept"] }) : ""}${callBtn(
+                "Remove",
+                "DELETE",
+                `${base}/${encodeURIComponent(m.id)}`,
+                { id: `mbx-remove-${i}`, aria: `Remove ${m.account} from this app`, done: "Removed. The app no longer uses that mailbox.", confirm: [`Remove ${m.account}?`, "Emails waiting to go out from it are dropped. What the app saved stays.", "Remove"], danger: true },
+              )}`
+            : "";
+          return `<li><strong>${e(m.account)}</strong>: ${state} ${btns}</li>`;
+        })
+        .join("")}</ul>`
+    : "";
   return `<div class="conn" data-conn="gmail">
   <span class="conn-ic">${GMAIL_LOGO}</span>
   <div class="conn-txt">
     <strong>Gmail ${chip}</strong>
     <span>Runs the app's automations on new email in ${isSiteOwner ? "your" : `${e(site.ownerEmail)}'s`} mailboxes, with nobody in the app.</span>
     ${body}
+    ${memberList}
   </div>
   ${isSiteOwner ? `<div class="conn-actions"><a class="ghost small" href="/connected/gmail" aria-label="Open Gmail">Open</a></div>` : ""}
 </div>`;
@@ -284,7 +314,7 @@ function connectionsPanel(site: SiteView, conns: AppConnections, opts: { isSiteO
   </div>
 </div>`);
   }
-  if (conns.gmail) rows.push(gmailRow(site, conns.gmail.mailboxes, opts.isSiteOwner));
+  if (conns.gmail) rows.push(gmailRow(site, conns.gmail.mailboxes, conns.gmail.offered, opts.isSiteOwner));
   for (const k of conns.keys) {
     const where = k.hosts.length ? `Only ever sent to ${k.hosts.join(", ")}, never shown in the app or to people you share it with.` : "Saved before keys listed where they may be sent, so the app can't use it until it's saved again with its hosts.";
     rows.push(`<div class="conn" data-key="${e(k.name)}">

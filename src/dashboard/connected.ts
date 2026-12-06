@@ -466,14 +466,18 @@ export async function gmailPage(c: Context<AppEnv>): Promise<Response> {
         m.status === "needs_reconnect" ? `<span class="chip shared">Reconnect needed</span>` : `<span class="chip ok">Connected</span>`;
       const grantRows = o.apps
         .map((a) => {
-          const g = m.grants.find((x) => x.siteId === a.id) ?? { read: false, send: false, background: false, hash: null };
+          const g = m.grants.find((x) => x.siteId === a.id) ?? { read: false, send: false, background: false, hash: null, accepted: false };
           const path = `/gmail/mailboxes/${encodeURIComponent(m.id)}/apps/${encodeURIComponent(a.id)}`;
           const use = g.read && g.background;
           const changed = use && g.hash !== a.hash;
           const state = changed
             ? "Its automations or emails changed since you allowed them. Nothing runs or sends until you approve."
             : !use
-              ? "Not using this mailbox"
+              ? a.member
+                ? `${a.owner}'s app. You can offer it this mailbox.`
+                : "Not using this mailbox"
+              : !g.accepted
+                ? `Offered. Waiting for ${a.owner} to accept it. Until then nothing from this mailbox reaches the app.`
               : g.send && m.canSend
                 ? "Reads new mail and may send replies"
                 : g.send
@@ -484,7 +488,9 @@ export async function gmailPage(c: Context<AppEnv>): Promise<Response> {
           ${
             use
               ? apiBtn("Stop", "PUT", path, { focus: "use", aria: `Stop ${a.title} using this mailbox`, body: { read: false, send: false, background: false }, done: "The app no longer uses this mailbox." })
-              : apiBtn("Use this mailbox", "PUT", path, { focus: "use", aria: `Let ${a.title} use this mailbox`, body: { read: true, background: true, approve: a.hash }, done: "The app now handles new mail.", confirm: [`Let ${a.title} read new mail?`, `It runs its automations on new emails in ${m.account}, also when nobody has it open. Emails already there are left alone.`, "Allow"] })
+              : a.member
+                ? apiBtn("Offer this mailbox", "PUT", path, { focus: "use", aria: `Offer this mailbox to ${a.title}`, body: { read: true, background: true, approve: a.hash }, done: `Offered. ${a.owner} is asked to accept it.`, confirm: [`Offer ${m.account} to ${a.title}?`, `Once ${a.owner} accepts, its automations run on new emails in ${m.account}, also when nobody has it open, and what they save belongs to ${a.title}. Nobody sees your email itself. You can stop it any time.`, "Offer"] })
+                : apiBtn("Use this mailbox", "PUT", path, { focus: "use", aria: `Let ${a.title} use this mailbox`, body: { read: true, background: true, approve: a.hash }, done: "The app now handles new mail.", confirm: [`Let ${a.title} read new mail?`, `It runs its automations on new emails in ${m.account}, also when nobody has it open. Emails already there are left alone.`, "Allow"] })
           }
           ${
             use && m.canSend
@@ -518,9 +524,9 @@ export async function gmailPage(c: Context<AppEnv>): Promise<Response> {
           const what = isAction ? "emails" : "replies";
           const canReply = o.mailboxes.some((m) => m.canSend && m.grants.some((g) => g.siteId === a.id && g.send));
           const replies = x.mode !== "live" ? `${what} as a dry run` : !o.liveSending ? `set to send for real, but sending is turned off, so ${what} stay dry runs` : canReply ? `${what} for real` : `set to send for real, but the app can't send yet (see Apps above), so ${what} stay dry runs`;
-          return `<li><span class="cx-app-txt"><strong>${e(a.title)}: ${e(label)}</strong><span>${x.on === "gmail.reply" ? "On replies" : isAction ? "Action, when someone or a job runs it" : "On new emails"}${x.replies ? `, ${replies}` : ""}${x.paused ? ", paused" : ""}${x.failures ? `, ${x.failures} failed in a row` : ""}</span></span>
-          ${x.replies && o.liveSending ? apiBtn(x.mode === "live" ? "Back to dry run" : "Send for real", "PATCH", path, { focus: "mode", aria: `${x.mode === "live" ? "Back to dry run" : "Send for real"}: ${label} in ${a.title}`, body: { mode: x.mode === "live" ? "dry_run" : "live" }, done: "Saved.", ...(x.mode === "live" ? {} : { confirm: [`Send real emails from ${label}?`, `Its ${what} go out from your mailbox from now on.`, "Send for real"] as [string, string, string] }) }) : ""}
-          ${isAction ? "" : apiBtn(x.paused ? "Resume" : "Pause", "PATCH", path, { focus: "pause", aria: `${x.paused ? "Resume" : "Pause"} ${x.name} in ${a.title}`, body: { paused: !x.paused }, done: x.paused ? "Resumed." : "Paused." })}</li>`;
+          return `<li><span class="cx-app-txt"><strong>${e(a.title)}: ${e(label)}</strong><span>${x.on === "gmail.reply" ? "On replies" : isAction ? "Action, when someone or a job runs it" : "On new emails"}${x.replies ? `, ${replies}` : ""}${x.paused ? ", paused" : ""}${x.failures ? `, ${x.failures} failed in a row` : ""}${a.member ? `. ${a.owner} decides these settings` : ""}</span></span>
+          ${x.replies && o.liveSending && !a.member ? apiBtn(x.mode === "live" ? "Back to dry run" : "Send for real", "PATCH", path, { focus: "mode", aria: `${x.mode === "live" ? "Back to dry run" : "Send for real"}: ${label} in ${a.title}`, body: { mode: x.mode === "live" ? "dry_run" : "live" }, done: "Saved.", ...(x.mode === "live" ? {} : { confirm: [`Send real emails from ${label}?`, `Its ${what} go out from your mailbox from now on.`, "Send for real"] as [string, string, string] }) }) : ""}
+          ${isAction || a.member ? "" : apiBtn(x.paused ? "Resume" : "Pause", "PATCH", path, { focus: "pause", aria: `${x.paused ? "Resume" : "Pause"} ${x.name} in ${a.title}`, body: { paused: !x.paused }, done: x.paused ? "Resumed." : "Paused." })}</li>`;
         })
         .join(""),
     )

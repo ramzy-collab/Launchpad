@@ -28,6 +28,9 @@ import {
   type Session,
   threadHeaders,
   approvalHash,
+  grantUsable,
+  mayOffer,
+  offeredMailboxes,
   siteAutomations,
 } from "./gmail";
 import { appOrigin, siteOrigin } from "./hosts";
@@ -151,6 +154,7 @@ interface Grant {
   can_send: number;
   background: number;
   approved_hash: string | null;
+  accepted_at: number | null;
   created_at: number;
 }
 
@@ -183,7 +187,8 @@ async function poll(s: Session) {
   const sites: { site: SiteRow; automations: Automations }[] = [];
   for (const g of grants) {
     const site = await getSiteById(env, g.site_id);
-    if (!site || site.owner_email !== conn.owner_email) continue;
+    // The owner's own mailbox, or a member's that the owner accepted while they're still on the app.
+    if (!site || !grantUsable(site, conn.owner_email, g)) continue;
     const automations = await automationsOf(env, site);
     // Changed since the owner approved them (an editor published): nothing runs until approved again.
     if (await approved(env, site, g)) sites.push({ site, automations });
@@ -435,7 +440,7 @@ async function execute(s: Session, run: RunRow): Promise<Outcome> {
   const { env, conn } = s;
   const site = await getSiteById(env, run.site_id);
   const grant = await env.DB.prepare("SELECT * FROM connection_grants WHERE connection_id = ? AND site_id = ?").bind(conn.id, run.site_id).first<Grant>();
-  if (!site || !grant?.can_read || !grant.background) return { status: "skipped", note: "The app no longer has this mailbox" };
+  if (!site || !grant?.can_read || !grant.background || !grantUsable(site, conn.owner_email, grant)) return { status: "skipped", note: "The app no longer has this mailbox" };
   const mail = await getMessage(s, run.message_id);
   // Never act on mail from before the app was given the mailbox, or on the mailbox's own messages.
   if (mail.internalDate < Math.max(grant.created_at, conn.created_at)) return { status: "skipped", note: "Arrived before the app had this mailbox" };
@@ -599,10 +604,12 @@ async function processOutbox(s: Session) {
 
 async function sendOne(s: Session, o: OutRow) {
   const { env, conn } = s;
-  const grant = await env.DB.prepare("SELECT can_send FROM connection_grants WHERE connection_id = ? AND site_id = ?").bind(conn.id, o.site_id).first<Grant>();
+  const grant = await env.DB.prepare("SELECT can_send, accepted_at FROM connection_grants WHERE connection_id = ? AND site_id = ?").bind(conn.id, o.site_id).first<Grant>();
+  const site = await getSiteById(env, o.site_id);
   const setting = await env.DB.prepare("SELECT mode FROM automation_settings WHERE site_id = ? AND name = ?").bind(o.site_id, o.automation).first<{ mode: string }>();
   const fail = (status: string, error: string) =>
     env.DB.prepare("UPDATE outbox SET status = ?, error = ?, lease_until = NULL, updated_at = ? WHERE id = ?").bind(status, error, now(), o.id).run();
+  if (!site || !grant || !grantUsable(site, conn.owner_email, grant)) return fail("cancelled", "The app no longer has this mailbox");
   if (setting?.mode !== "live" || !(await liveAllowed(env, conn, grant))) return fail("cancelled", "Sending isn't allowed for this app now");
   if (await optedOut(env, o.site_id, o.to_email)) return fail("cancelled", "Opted out");
   if ((await bumpToday(env, `gmail-send:${conn.id}`)) > CAPS.sendsPerMailboxDay) return fail("failed", `This mailbox sent ${CAPS.sendsPerMailboxDay} emails today`);
@@ -676,21 +683,27 @@ export async function gmailOverview(env: Env, user: User) {
   )
     .bind(user.email)
     .all<Grant & { connection_id: string }>();
-  const { results: sites } = await env.DB.prepare("SELECT * FROM sites WHERE owner_email = ? AND (rules LIKE '%\"automations\"%' OR rules LIKE '%\"email\":{%') ORDER BY updated_at DESC LIMIT 100")
-    .bind(user.email)
-    .all<SiteRow>();
-  const { results: settings } = await env.DB.prepare(
-    "SELECT s.* FROM automation_settings s JOIN sites x ON x.id = s.site_id WHERE x.owner_email = ?",
+  // Their own apps, and apps they're named on (members may offer their mailbox: section 8 of the import spec).
+  const { results: found } = await env.DB.prepare(
+    `SELECT * FROM sites WHERE (owner_email = ?1 OR allowed_emails LIKE ?2 OR editors LIKE ?2)
+       AND (rules LIKE '%"automations"%' OR rules LIKE '%"email":{%') ORDER BY updated_at DESC LIMIT 100`,
   )
-    .bind(user.email)
+    .bind(user.email, `%${user.email}%`)
+    .all<SiteRow>();
+  const sites = found.filter((x) => mayOffer(x, user.email));
+  const { results: settings } = await env.DB.prepare("SELECT * FROM automation_settings WHERE site_id IN (SELECT value FROM json_each(?))")
+    .bind(JSON.stringify(sites.map((x) => x.id)))
     .all<{ site_id: string; name: string; mode: string; paused: number; failures: number }>();
   const apps = [];
   for (const site of sites) {
     const automations = await automationsOf(env, site);
     const sending = await sendingActions(env, site);
     if (!Object.keys(automations).length && !sending.length) continue;
+    const member = site.owner_email !== user.email;
     apps.push({
       id: site.id,
+      member,
+      owner: site.owner_email,
       hash: await approvalHash(env, site),
       title: site.title || site.mount_path,
       path: `${site.namespace}/${site.mount_path}`,
@@ -716,7 +729,9 @@ export async function gmailOverview(env: Env, user: User) {
       canSend: canSend(c),
       lastPollAt: c.last_poll_at,
       lastError: c.last_error,
-      grants: grants.filter((g) => g.connection_id === c.id).map((g) => ({ siteId: g.site_id, read: !!g.can_read, send: !!g.can_send, background: !!g.background, hash: g.approved_hash })),
+      grants: grants
+        .filter((g) => g.connection_id === c.id)
+        .map((g) => ({ siteId: g.site_id, read: !!g.can_read, send: !!g.can_send, background: !!g.background, hash: g.approved_hash, accepted: g.accepted_at !== null })),
     })),
     apps,
   };
@@ -726,7 +741,7 @@ export async function gmailOverview(env: Env, user: User) {
 export const POLL_HEALTHY_MS = 3 * MIN;
 
 /** Why a mailbox or an app's use of it isn't working, as a fixed code: never Google's own error text. */
-export type GmailProblem = "needs_reconnect" | "backing_off" | "not_checked_yet" | "automations_changed" | "not_in_background";
+export type GmailProblem = "needs_reconnect" | "backing_off" | "not_checked_yet" | "automations_changed" | "not_in_background" | "waiting_for_owner" | "not_on_app";
 
 export interface GmailAppStatus {
   siteId: string;
@@ -763,11 +778,11 @@ export async function gmailStatus(env: Env, email: string, siteId?: string): Pro
   const mailboxes = await listMailboxes(env, email);
   if (!mailboxes.length) return [];
   const { results: grants } = await env.DB.prepare(
-    `SELECT g.*, s.namespace, s.mount_path, s.title FROM connection_grants g JOIN connections c ON c.id = g.connection_id JOIN sites s ON s.id = g.site_id
-      WHERE c.owner_email = ?1 AND s.owner_email = ?1 ${siteId ? "AND g.site_id = ?2" : ""}`,
+    `SELECT g.*, s.namespace, s.mount_path, s.title, s.owner_email, s.allowed_emails, s.editors FROM connection_grants g JOIN connections c ON c.id = g.connection_id JOIN sites s ON s.id = g.site_id
+      WHERE c.owner_email = ?1 ${siteId ? "AND g.site_id = ?2" : ""}`,
   )
     .bind(email, ...(siteId ? [siteId] : []))
-    .all<Grant & { connection_id: string; namespace: string; mount_path: string; title: string | null }>();
+    .all<Grant & { connection_id: string; namespace: string; mount_path: string; title: string | null; owner_email: string; allowed_emails: string; editors: string }>();
   const hashes = new Map<string, string>();
   const hashOf = async (id: string) => {
     if (!hashes.has(id)) {
@@ -790,7 +805,13 @@ export async function gmailStatus(env: Env, email: string, siteId?: string): Pro
     const apps: GmailAppStatus[] = [];
     for (const g of mine) {
       const automationsApproved = g.approved_hash !== null && g.approved_hash === (await hashOf(g.site_id));
-      const appProblem: GmailProblem | null = problem ?? (!g.can_read || !g.background ? "not_in_background" : !automationsApproved ? "automations_changed" : null);
+      const appProblem: GmailProblem | null =
+        problem ??
+        (!mayOffer(g, email) ? "not_on_app"
+        : g.accepted_at === null ? "waiting_for_owner"
+        : !g.can_read || !g.background ? "not_in_background"
+        : !automationsApproved ? "automations_changed"
+        : null);
       apps.push({
         siteId: g.site_id,
         app: `${g.namespace}/${g.mount_path}`,

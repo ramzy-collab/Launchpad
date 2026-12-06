@@ -1046,6 +1046,73 @@ describe("Gmail: actions and jobs that email (scheduled jobs spec, FL-05)", () =
     expect((await x.jobs()).map((j) => j.status)).toEqual(["pending"]);
   });
 
+  it("a member offers their own mailbox; nothing runs until the owner accepts; then leads come in and follow-ups go out from it", async () => {
+    const s = await setup();
+    const owner = s.me;
+    const agent = `bea-${uniq()}@joinax.com`;
+    const other = `cy-${uniq()}@joinax.com`;
+    await call("/_api/admin/whoami", { as: agent });
+    for (const flag of ["gmail", "app_tables"]) {
+      for (const who of [owner, agent]) expect((await call(`/_api/admin/features/${flag}/users`, { as: OWNER, method: "POST", json: { email: who } })).status).toBe(200);
+    }
+    const res = await publishZip(owner, s.ns, "team", { "index.html": ICON_PAGE("team"), "formelab.json": JSON.stringify(RULES(undefined, false)) }, { confirm_public: "true", allowed_emails: `${agent}` });
+    expect(res.status, await res.clone().text()).toBe(201);
+    const siteId = (await env.DB.prepare("SELECT id FROM sites WHERE namespace = ? AND mount_path = 'team'").bind(s.ns).first<{ id: string }>())!.id;
+
+    // The agent connects their own mailbox and sees the owner's app on their Gmail page.
+    g.account = agent;
+    g.scope = `openid ${READ} ${SEND}`;
+    await connect(agent);
+    const c = await mailbox(agent);
+    const page = await (await call("/app/connected/gmail", { as: agent })).text();
+    expect(page).toContain("Offer this mailbox");
+    // Someone not on the app can't offer theirs, and nobody can offer someone else's mailbox.
+    await call("/_api/admin/whoami", { as: other });
+    expect((await grant(other, c.id, siteId, { read: true, background: true })).status).toBe(404);
+    expect((await grant(agent, c.id, siteId, { read: true, background: true, send: true, approve: await shownHash(agent, siteId) })).status).toBe(200);
+
+    // Offered, not accepted: mail arriving now doesn't reach the app.
+    await tick();
+    arrive(lead("m1"));
+    await tick();
+    expect(await runs(siteId)).toEqual([]);
+    await env.DB.prepare("INSERT OR REPLACE INTO feature_flag_users (name, email, added_at) VALUES ('connected_apps', ?, 0)").bind(owner).run();
+    const conns = await (await call(`/app/apps/${siteId}`, { as: owner })).text();
+    expect(conns).toContain(`Offered by ${agent}`);
+
+    // Only the app's owner accepts.
+    expect((await call(`/_api/admin/sites/${siteId}/mailboxes/${c.id}/accept`, { as: agent, method: "POST" })).status).toBe(404);
+    expect((await call(`/_api/admin/sites/${siteId}/mailboxes/${c.id}/accept`, { as: owner, method: "POST" })).status).toBe(200);
+    expect((await env.DB.prepare("SELECT action FROM audit WHERE action = 'gmail_member_accept' AND detail LIKE ?").bind(`%${siteId}%`).first())).toBeTruthy();
+
+    // Now a lead in the agent's mailbox becomes a lead assigned to them, and the follow-up goes out from their mailbox.
+    // Real sending needs the switch for both: the owner turns the action live, and the mailbox's owner sends.
+    for (const who of [owner, agent]) await call(`/_api/admin/features/gmail_live_send/users`, { as: OWNER, method: "POST", json: { email: who } });
+    expect((await call(`/_api/admin/gmail/apps/${siteId}/automations/action:send_follow_up`, { as: owner, method: "PATCH", json: { mode: "live" } })).status).toBe(200);
+    arrive(lead("m2"));
+    await tick();
+    const { runJobs } = await import("../src/appdata/jobs");
+    const key = (await env.DB.prepare("SELECT site_key FROM app_data WHERE site_id = ?").bind(siteId).first<{ site_key: string }>())!.site_key;
+    expect((await env.APPDATA_0!.prepare(`SELECT assigned_to FROM "t_${key}_leads"`).all()).results).toEqual([{ assigned_to: agent }]);
+    await env.APPDATA_0!.prepare("UPDATE _jobs SET due_at = ? WHERE site_key = ? AND status = 'pending'").bind(Date.now() - 1000, key).run();
+    await runJobs(env);
+    await tick();
+    expect(g.sent).toHaveLength(1);
+    expect(atob(g.sent[0]!.raw.replace(/-/g, "+").replace(/_/g, "/"))).toContain(`From: ${agent}`);
+
+    // The agent taken off the app: their mailbox stops at once.
+    await env.DB.prepare("UPDATE sites SET allowed_emails = '[]' WHERE id = ?").bind(siteId).run();
+    arrive(lead("m3"));
+    await tick();
+    expect((await env.APPDATA_0!.prepare(`SELECT COUNT(*) AS n FROM "t_${key}_leads"`).first<{ n: number }>())!.n).toBe(1);
+    const { gmailStatus } = await import("../src/automations");
+    expect((await gmailStatus(env, agent))[0]!.apps.find((a) => a.siteId === siteId)).toMatchObject({ working: false, problem: "not_on_app" });
+
+    // The owner removes it: the grant is gone and nothing waits to go out from it.
+    expect((await call(`/_api/admin/sites/${siteId}/mailboxes/${c.id}`, { as: owner, method: "DELETE" })).status).toBe(200);
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM connection_grants WHERE site_id = ? AND connection_id = ?").bind(siteId, c.id).first()).toEqual({ n: 0 });
+  });
+
   it("an app without emailing actions keeps its earlier approval (no re-approval on deploy)", async () => {
     const { automationsHash } = await import("../src/automationspec");
     const { approvalHash, siteAutomations } = await import("../src/gmail");
