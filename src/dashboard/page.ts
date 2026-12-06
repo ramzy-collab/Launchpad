@@ -5,7 +5,7 @@ import { describeActivity, HIGH_VOLUME_ACTIONS, siteActivity, type AuditRow } fr
 import { GUEST } from "../usage";
 import { canPublishTo, listTokens } from "../auth";
 import type { AppEnv, User } from "../env";
-import { accessOfSite, getManageableSite, listNamespaces, listOwnSites, listSharedSites, type SiteView } from "../sites";
+import { accessOfSite, getManageableSite, listNamespaces, listOwnSites, listSharedSites, rulesOfSite, type SiteRow, type SiteView } from "../sites";
 import { rulesRequired } from "../rules";
 import { ago, escapeHtml as e } from "../util";
 import { ApiError } from "../errors";
@@ -26,6 +26,8 @@ import { appPreviewText } from "../share";
 import { peopleWithAccounts, pendingInvites, starredIds } from "../sharing";
 import type { GmailMailboxStatus, GmailProblem } from "../automations";
 import { appConnections, type AppConnections } from "../connections";
+import { listJobs } from "../appdata/jobs";
+import { listOptOuts } from "../appdata/sending";
 
 export const fmtTime = (ms: number | null) => (ms ? new Date(ms).toISOString().replace("T", " ").slice(0, 16) + " UTC" : "never");
 
@@ -441,6 +443,60 @@ function memberList(members: { email: string; role: string }[], canShare: boolea
     </dialog>`;
 }
 
+const JOB_STATUS: Record<string, string> = { done: "Done", skipped: "Skipped", failed: "Failed", cancelled: "Cancelled" };
+
+/** A button that calls the management API, then reloads (dashboard.js "api-call"). */
+const callBtn = (label: string, method: string, path: string, o: { body?: unknown; done: string; aria: string; id: string; confirm?: [string, string, string]; danger?: boolean }) =>
+  `<button type="button" class="secondary" id="${e(o.id)}" aria-label="${e(o.aria)}" data-action="api-call" data-method="${method}" data-path="${e(path)}"${o.body !== undefined ? ` data-body="${e(JSON.stringify(o.body))}"` : ""} data-done="${e(o.done)}"${
+    o.confirm ? ` data-confirm-title="${e(o.confirm[0])}" data-confirm-text="${e(o.confirm[1])}" data-confirm-yes="${e(o.confirm[2])}"${o.danger ? ' data-danger="true"' : ""}` : ""
+  }>${e(label)}</button>`;
+
+/**
+ * The Jobs tab (docs/specs/2026-12-06-scheduled-jobs.md, section 10): each job with its next run,
+ * pause and resume, the latest runs, and for the owner the app's opt-out list. Null for apps that
+ * have neither jobs nor actions that email.
+ */
+async function jobsPanel(c: Context<AppEnv>, row: SiteRow, isOwner: boolean): Promise<string | null> {
+  const rules = await rulesOfSite(c.env, row).catch(() => null);
+  const logic = rules && "records" in rules ? rules : null;
+  const emails = Object.values(logic?.actions ?? {}).some((a) => a.do.some((x) => x.email));
+  if (!logic || (!Object.keys(logic.jobs ?? {}).length && !emails)) return null;
+  const { jobs, recent } = await listJobs(ctxOf(c), row.id);
+  const base = `/sites/${encodeURIComponent(row.id)}`;
+  const jobRows = jobs
+    .map((j) => {
+      const facts = [j.schedule, j.waiting ? `${j.waiting} waiting` : "Nothing waiting", j.next ? `next ${fmtTime(j.next)}` : "", j.paused ? "Paused" : "", j.failures ? `${j.failures} failed in a row` : ""].filter(Boolean).join(". ");
+      return `<li><span class="cx-app-txt"><strong>${e(j.name)}</strong><span>${e(j.description)}</span><span class="muted">${e(facts)}.</span></span>
+        ${callBtn(j.paused ? "Resume" : "Pause", "PATCH", `${base}/jobs/${encodeURIComponent(j.name)}`, { id: `job-${j.name}`, aria: `${j.paused ? "Resume" : "Pause"} the job ${j.name}`, body: { paused: !j.paused }, done: j.paused ? "Resumed. Runs that are too late are skipped." : "Paused. Its runs wait until you resume it." })}</li>`;
+    })
+    .join("");
+  const runRows = recent
+    .slice(0, 20)
+    .map((x) => {
+      const r = x as { job: string; row_id: string; status: string; reason: string | null; updated_at: number };
+      return `<li><span>${e(r.job)} <span class="chip">${e(JOB_STATUS[r.status] ?? r.status)}</span>${r.reason ? ` <span class="muted">${e(r.reason)}</span>` : ""}</span><time>${e(fmtTime(r.updated_at))}</time></li>`;
+    })
+    .join("");
+  let optouts = "";
+  if (isOwner) {
+    const list = (await listOptOuts(c.env, c.get("user"), row.id)).optouts as { email: string; reason: string | null; by: string; at: number }[];
+    const items = list
+      .map(
+        (o, i) => `<li><span class="cx-app-txt"><strong>${e(o.email)}</strong><span class="muted">${e(o.by === "formelab:reply" ? "Replied asking to stop" : (o.reason ?? "Added by an action"))}, ${e(fmtTime(o.at))}</span></span>
+        ${callBtn("Remove", "DELETE", `${base}/optouts/${encodeURIComponent(o.email)}`, { id: `optout-${i}`, aria: `Take ${o.email} off the opt-out list`, done: "Removed. The app may email them again.", confirm: [`Email ${o.email} again?`, "Only do this if they asked to hear from you again.", "Remove"], danger: true })}</li>`,
+      )
+      .join("");
+    optouts = `<h2>Opt-outs</h2>
+  <p class="muted">The app never emails these addresses. Only you see this list.</p>
+  ${items ? `<ul class="cx-apps">${items}</ul>` : `<p class="muted">Nobody has opted out.</p>`}`;
+  }
+  return `<h2>Jobs</h2>
+  ${jobRows ? `<ul class="cx-apps">${jobRows}</ul>` : `<p class="muted">This app has no jobs. Its actions can still send email.</p>`}
+  <h2>Recent runs</h2>
+  ${runRows ? `<ul class="cx-log">${runRows}</ul>` : `<p class="muted">Nothing has run yet.</p>`}
+  ${optouts}`;
+}
+
 /** An app's own page: its name and share pill, then Sharing, Update and Activity tabs. */
 export async function appSettingsPage(c: Context<AppEnv>, id: string): Promise<Response> {
   const found = await manageable(c, id);
@@ -462,6 +518,7 @@ export async function appSettingsPage(c: Context<AppEnv>, id: string): Promise<R
   // The Connected apps tab is behind the connected_apps flag (admin panel → Features). They're the
   // owner's connections, so editors see the tab whenever the owner has the feature (read-only).
   const conns = c.get("features")?.has("connected_apps") || (await flagOnForOwner(c.env, "connected_apps", site.ownerEmail)) ? await appConnections(c.env, site) : null;
+  const jobs = await jobsPanel(c, row, mine).catch(() => null);
   const provider = UPDATE_ORDER.find((b) => keys[b]);
   const access = accessOf(site);
   const isPublic = !!site.publicUrl;
@@ -578,7 +635,7 @@ export async function appSettingsPage(c: Context<AppEnv>, id: string): Promise<R
 ${rulesWarn ? `<div class="pub-warn rules-warn" role="note">${ICON.alert()}<span>${rulesWarn}</span></div>` : ""}
 
 <div class="tabbar" role="tablist" aria-label="App settings">
-  ${tab("sharing", "Sharing", true)}${conns ? tab("connected", `Connected apps <span class="tab-badge" data-conn-count>${conns.count}</span>`) : ""}${tab("update", "Update")}${tab("activity", "Activity")}
+  ${tab("sharing", "Sharing", true)}${conns ? tab("connected", `Connected apps <span class="tab-badge" data-conn-count>${conns.count}</span>`) : ""}${jobs ? tab("jobs", "Jobs") : ""}${tab("update", "Update")}${tab("activity", "Activity")}
 </div>
 
 <section class="panel" id="panel-sharing" role="tabpanel" aria-labelledby="tab-sharing">
@@ -663,7 +720,10 @@ ${
 
 `
     : ""
-}<section class="panel" id="panel-update" role="tabpanel" aria-labelledby="tab-update" hidden>
+}${jobs ? `<section class="panel" id="panel-jobs" role="tabpanel" aria-labelledby="tab-jobs" hidden>
+  ${jobs}
+</section>
+` : ""}<section class="panel" id="panel-update" role="tabpanel" aria-labelledby="tab-update" hidden>
   ${updatePanel}
 </section>
 

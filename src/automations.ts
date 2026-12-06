@@ -26,6 +26,8 @@ import {
   recover,
   sendRaw,
   type Session,
+  threadHeaders,
+  approvalHash,
   siteAutomations,
 } from "./gmail";
 import { appOrigin, siteOrigin } from "./hosts";
@@ -33,6 +35,7 @@ import { kvGet, kvSet } from "./kv";
 import { insert as dbInsert, openDb, select as dbSelect, update as dbUpdate, type AppDb, type Caller } from "./appdata/db";
 import { fromText } from "./appdata/schema";
 import { runAction } from "./appdata/actions";
+import { addOptOut, asksToStop, optedOut } from "./appdata/sending";
 import { sendNotification } from "./push";
 import { bumpCounter, bumpToday } from "./secrets";
 import { getSiteById, rulesOfSite, type SiteRow } from "./sites";
@@ -152,8 +155,8 @@ interface Grant {
 }
 
 const automationsOf = siteAutomations;
-/** Whether the app's automations are still the ones the owner approved for this mailbox. */
-const approved = async (automations: Automations, g: Pick<Grant, "approved_hash">) => g.approved_hash === (await automationsHash(automations));
+/** Whether the app's automations (and sending actions) are still the ones the owner approved for this mailbox. */
+const approved = async (env: Env, site: SiteRow, g: Pick<Grant, "approved_hash">) => g.approved_hash === (await approvalHash(env, site));
 
 const newer = (a: string, b: string | null) => b === null || BigInt(a) > BigInt(b);
 
@@ -183,7 +186,7 @@ async function poll(s: Session) {
     if (!site || site.owner_email !== conn.owner_email) continue;
     const automations = await automationsOf(env, site);
     // Changed since the owner approved them (an editor published): nothing runs until approved again.
-    if (await approved(automations, g)) sites.push({ site, automations });
+    if (await approved(env, site, g)) sites.push({ site, automations });
   }
 
   for (const m of found.added) {
@@ -195,7 +198,8 @@ async function poll(s: Session) {
     for (const { site, automations } of sites) {
       const reply = await env.DB.prepare("SELECT 1 FROM gmail_threads WHERE site_id = ? AND connection_id = ? AND thread_id = ?").bind(site.id, conn.id, m.threadId).first();
       const trigger = reply ? "gmail.reply" : "gmail.message";
-      if (!Object.values(automations).some((a) => a.on === trigger)) continue;
+      // Replies in the app's own threads always get a run: they may ask to stop (opt-out, below).
+      if (trigger !== "gmail.reply" && !Object.values(automations).some((a) => a.on === trigger)) continue;
       if ((await bumpCounter(env, `gmail-runs:${conn.owner_email}:${month()}`, monthEnd())) > CAPS.runsPerMonth) continue;
       if ((await bumpToday(env, "gmail-runs:platform")) > CAPS.platformRunsPerDay) continue;
       await env.DB.prepare(
@@ -437,9 +441,13 @@ async function execute(s: Session, run: RunRow): Promise<Outcome> {
   if (mail.internalDate < Math.max(grant.created_at, conn.created_at)) return { status: "skipped", note: "Arrived before the app had this mailbox" };
   if (mail.fromEmail === conn.account_email || mail.labelIds.includes("SENT")) return { status: "skipped", note: "Sent from this mailbox" };
 
+  // A reply asking to stop puts the sender on the app's opt-out list (scheduled jobs spec, decision 6).
+  if (run.trigger === "gmail.reply" && isEmail(mail.fromEmail) && asksToStop(`${mail.subject}\n${mail.body}`)) {
+    await addOptOut(env, site.id, mail.fromEmail, "Replied asking to stop", "formelab:reply");
+  }
   const progress = JSON.parse(run.progress) as { automation?: string; done?: string[] };
   const automations = await automationsOf(env, site);
-  if (!(await approved(automations, grant))) return { status: "skipped", note: "The app's automations changed. Approve them again on the Gmail page" };
+  if (!(await approved(env, site, grant))) return { status: "skipped", note: "The app's automations changed. Approve them again on the Gmail page" };
   const { results: settings } = await env.DB.prepare("SELECT name, mode, paused FROM automation_settings WHERE site_id = ?").bind(site.id).all<{ name: string; mode: string; paused: number }>();
   const setting = (n: string) => settings.find((x) => x.name === n);
   const name =
@@ -596,6 +604,7 @@ async function sendOne(s: Session, o: OutRow) {
   const fail = (status: string, error: string) =>
     env.DB.prepare("UPDATE outbox SET status = ?, error = ?, lease_until = NULL, updated_at = ? WHERE id = ?").bind(status, error, now(), o.id).run();
   if (setting?.mode !== "live" || !(await liveAllowed(env, conn, grant))) return fail("cancelled", "Sending isn't allowed for this app now");
+  if (await optedOut(env, o.site_id, o.to_email)) return fail("cancelled", "Opted out");
   if ((await bumpToday(env, `gmail-send:${conn.id}`)) > CAPS.sendsPerMailboxDay) return fail("failed", `This mailbox sent ${CAPS.sendsPerMailboxDay} emails today`);
   if ((await bumpToday(env, `gmail-rcpt:${conn.id}:${o.to_email}`)) > CAPS.sendsPerRecipientDay) return fail("failed", `${CAPS.sendsPerRecipientDay} emails to this person today already`);
   const hour = Math.floor(now() / (60 * MIN));
@@ -606,9 +615,18 @@ async function sendOne(s: Session, o: OutRow) {
     .run();
   if (!claimed.meta.changes) return;
   try {
+    // An action's email into an existing thread: reply to its latest message, so it threads for the recipient too.
+    if (o.thread_id && !o.in_reply_to) {
+      const h = await threadHeaders(s, o.thread_id);
+      o.in_reply_to = h.messageId;
+      o.refs = h.references;
+    }
     const raw = buildRaw({ from: conn.account_email, to: o.to_email, subject: o.subject, body: o.body, inReplyTo: o.in_reply_to, references: o.refs, sendId: o.send_id });
     const sent = await sendRaw(s, raw, o.thread_id);
     await env.DB.prepare("UPDATE outbox SET status = 'sent', gmail_message_id = ?, lease_until = NULL, error = NULL, updated_at = ? WHERE id = ?").bind(sent.id, now(), o.id).run();
+    // An email that started a new thread (an action's, with no thread given): replies in it are the
+    // app's too, so they reach its gmail.reply automations and opt-out detection.
+    if (!o.thread_id && sent.threadId) await env.DB.prepare("INSERT OR IGNORE INTO gmail_threads (site_id, connection_id, thread_id, created_at) VALUES (?, ?, ?, ?)").bind(o.site_id, conn.id, sent.threadId, now()).run();
     await usage(env, conn.owner_email, o.site_id, { emails: 1 });
   } catch (e) {
     if (!(e instanceof GmailError) || e.status === 0 || e.status >= 500) {
@@ -643,6 +661,13 @@ async function ownSite(env: Env, user: User, siteId: string) {
   return site;
 }
 
+/** The app's actions with an email step. */
+async function sendingActions(env: Env, site: SiteRow): Promise<string[]> {
+  const rules = await rulesOfSite(env, site);
+  const actions = rules && "records" in rules ? (rules.actions ?? {}) : {};
+  return Object.keys(actions).filter((n) => actions[n]!.do.some((e) => e.email));
+}
+
 /** Everything /connected/gmail shows: mailboxes, the owner's apps with automations, grants and settings. */
 export async function gmailOverview(env: Env, user: User) {
   const mailboxes = await listMailboxes(env, user.email);
@@ -651,7 +676,9 @@ export async function gmailOverview(env: Env, user: User) {
   )
     .bind(user.email)
     .all<Grant & { connection_id: string }>();
-  const { results: sites } = await env.DB.prepare("SELECT * FROM sites WHERE owner_email = ? AND rules LIKE '%\"automations\"%' ORDER BY updated_at DESC LIMIT 100").bind(user.email).all<SiteRow>();
+  const { results: sites } = await env.DB.prepare("SELECT * FROM sites WHERE owner_email = ? AND (rules LIKE '%\"automations\"%' OR rules LIKE '%\"email\":{%') ORDER BY updated_at DESC LIMIT 100")
+    .bind(user.email)
+    .all<SiteRow>();
   const { results: settings } = await env.DB.prepare(
     "SELECT s.* FROM automation_settings s JOIN sites x ON x.id = s.site_id WHERE x.owner_email = ?",
   )
@@ -660,16 +687,24 @@ export async function gmailOverview(env: Env, user: User) {
   const apps = [];
   for (const site of sites) {
     const automations = await automationsOf(env, site);
-    if (!Object.keys(automations).length) continue;
+    const sending = await sendingActions(env, site);
+    if (!Object.keys(automations).length && !sending.length) continue;
     apps.push({
       id: site.id,
-      hash: await automationsHash(automations),
+      hash: await approvalHash(env, site),
       title: site.title || site.mount_path,
       path: `${site.namespace}/${site.mount_path}`,
-      automations: Object.entries(automations).map(([name, a]) => {
-        const st = settings.find((x) => x.site_id === site.id && x.name === name);
-        return { name, on: a.on, replies: !!a.reply, mode: st?.mode ?? "dry_run", paused: !!st?.paused, failures: st?.failures ?? 0 };
-      }),
+      automations: [
+        ...Object.entries(automations).map(([name, a]) => {
+          const st = settings.find((x) => x.site_id === site.id && x.name === name);
+          return { name, on: a.on as string, replies: !!a.reply, mode: st?.mode ?? "dry_run", paused: !!st?.paused, failures: st?.failures ?? 0 };
+        }),
+        // Actions that email (scheduled jobs spec, section 5): dry run until the owner turns each live.
+        ...sending.map((name) => {
+          const st = settings.find((x) => x.site_id === site.id && x.name === `action:${name}`);
+          return { name: `action:${name}`, on: "action", replies: true, mode: st?.mode ?? "dry_run", paused: false, failures: 0 };
+        }),
+      ],
     });
   }
   return {
@@ -737,7 +772,7 @@ export async function gmailStatus(env: Env, email: string, siteId?: string): Pro
   const hashOf = async (id: string) => {
     if (!hashes.has(id)) {
       const site = await getSiteById(env, id);
-      hashes.set(id, site ? await automationsHash(await automationsOf(env, site)) : "");
+      hashes.set(id, site ? await approvalHash(env, site) : "");
     }
     return hashes.get(id)!;
   };
@@ -776,7 +811,10 @@ export async function gmailStatus(env: Env, email: string, siteId?: string): Pro
 /** Dry run or live, paused or not. Live needs the gmail_live_send flag (off on staging until a controlled test). */
 export async function setAutomation(env: Env, user: User, siteId: string, name: string, body: Record<string, unknown>) {
   const site = await ownSite(env, user, siteId);
-  if (!(await automationsOf(env, site))[name]) throw err(404, "not_found", "That app has no automation by that name.", "Publish the app with it in formelab.json first.");
+  if (name.startsWith("action:")) {
+    if (!(await sendingActions(env, site)).includes(name.slice(7))) throw err(404, "not_found", "That app has no action by that name that sends email.", "Publish the app with it in formelab.json first.");
+    if (body.paused !== undefined) throw err(400, "bad_request", "An action can't be paused, only set to dry run.", "Send {\"mode\": \"dry_run\"}.");
+  } else if (!Object.hasOwn(await automationsOf(env, site), name)) throw err(404, "not_found", "That app has no automation by that name.", "Publish the app with it in formelab.json first.");
   if (body.mode !== undefined && body.mode !== "dry_run" && body.mode !== "live") throw err(400, "bad_request", 'mode must be "dry_run" or "live".', "Send {\"mode\": \"dry_run\"}.");
   if (body.paused !== undefined && typeof body.paused !== "boolean") throw err(400, "bad_request", "paused must be true or false.", "Send {\"paused\": true}.");
   if (body.mode === "live" && !(await flagOnForOwner(env, "gmail_live_send", user.email))) {

@@ -131,7 +131,7 @@ export function parseRules(bytes: Uint8Array): Rules {
     return { everyone: "all" };
   }
 
-  onlyKeys(raw, "", ["default_role", "manage_roles", "records", "sources", "automations", "tables", "actions", "queries", "grants", "mcp", "timezone"]);
+  onlyKeys(raw, "", ["default_role", "manage_roles", "records", "sources", "automations", "tables", "actions", "queries", "grants", "jobs", "mcp", "timezone"]);
   if (raw.automations !== undefined) parseAutomations(raw.automations);
   const used = new Set<string>();
   // App Data tables (src/appdata): an app may have tables, records, or both.

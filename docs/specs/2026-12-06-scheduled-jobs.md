@@ -1,6 +1,6 @@
 # Scheduled jobs: follow-ups, reminders, sweeps and emails that happen later
 
-Status: **design approved (decisions in section 13), Dec 6, 2026.** Written Dec 6, 2026. Backlog items E-4 and
+Status: **built (section 15), design approved with the decisions in section 13, Dec 6, 2026.** Written Dec 6, 2026. Backlog items E-4 and
 E-5 (FL-05) of the [AXCRM platform investigation](2026-12-05-axcrm-platform-investigation.md).
 Builds on [App Data](2026-12-06-app-data-tables.md) and [Actions](2026-12-06-app-actions.md), both
 built. Finishes the `schedule`, `cancel` and `email` effects that Actions refuses at publish today.
@@ -218,7 +218,10 @@ CREATE INDEX _jobs_due ON _jobs(status, due_at);
 
 ## 7. Opt-outs
 
-- `_optouts(site_key, email, reason, at, by)` in the shard, one per address per app.
+- `optouts(site_id, email, reason, by, at)` in Formelab's own database (migration `0036`), one per
+  address per app, deleted with the app. Built there rather than in the App Data shard (as first
+  planned) so it also covers apps without tables and their Gmail reply steps; it holds only the
+  address, never email text.
 - Checked **when each email is sent** (in `sendOne`), for every outbox row of the app: from the
   `email` effect and from today's Gmail `reply` step. An opted-out address gets `cancelled` with
   "opted out", never sent.
@@ -321,3 +324,31 @@ isolation.
 runs once in dry run, and is cancelled by a reply, a takeover, an opt-out or an inactive listing,
 each tested; moving a showing moves its reminder; the digest runs once a day across daylight
 saving; a crash mid-job never sends twice.
+
+## 15. What was built (Dec 6, 2026)
+
+As designed in sections 3 to 12, with the decisions in section 13. Differences and limits found
+while building:
+
+- **Opt-outs live in Formelab's own database** (`optouts`, section 7), not the shard, so a reply
+  asking to stop also protects apps that only have Gmail automations. Adding an address also cancels
+  emails to it still waiting in the outbox.
+- **Replies in every thread the app emailed reach it.** The poll now records a run for every reply in
+  the app's threads (before, only when the app had a `gmail.reply` automation), so opt-out detection
+  works for every app. An email an action sends without `thread` starts a new thread, which is
+  recorded once sent.
+- **Approval covers sending actions.** For an app whose actions email, what the owner approves is
+  the digest of its automations, those actions and the jobs that run them. Apps without them keep the
+  automations-only digest, so no existing approval is lost on deploy.
+- **An agent's own mailbox can't be used by someone else's app.** Giving an app a mailbox needs one
+  person to own both (Gmail spec). So `"from": "{{subject.assigned_to}}"` only sends when the lead is
+  assigned to the app's owner; for anyone else the email is skipped, the action still runs, and the
+  owner is told once a month per mailbox. Letting agents connect their mailbox to an app they use is
+  a separate decision (FL-04).
+- **At most once, not at least once, for email.** The outbox row is added right after the action's
+  data is saved. If the worker stops between the two, the action's changes are kept and that one
+  email isn't queued. A retry of the job is refused by the action's own checks or its idempotency
+  key, so it never sends twice.
+- Auto-pause after 10 failures, the daily cap and daylight-saving times are covered by automated
+  tests (`test/jobs.test.ts`), not the browser plan.
+

@@ -25,15 +25,15 @@ export const DB_PER_MINUTE = 120;
 /** Who is calling, and through what (for access, provenance and the audit). */
 export interface Caller {
   who: Who;
-  /** app: the app's page; ai: an AI tool (never sees or filters on gmail columns); automation and import: the platform. */
-  via: "app" | "ai" | "automation" | "import";
+  /** app: the app's page; ai: an AI tool (never sees or filters on gmail columns); automation, import and job: the platform. */
+  via: "app" | "ai" | "automation" | "import" | "job";
   /** The AI tool's name, for the audit. */
   client?: string | null;
   /** Who the audit and created_by/updated_by name: an email, "guest", or formelab:automation:<name>. */
   actor: string;
 }
 
-const platform = (c: Caller) => c.via === "automation" || c.via === "import";
+const platform = (c: Caller) => c.via === "automation" || c.via === "import" || c.via === "job";
 
 export interface AppDb {
   env: Env;

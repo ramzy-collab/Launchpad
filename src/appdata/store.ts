@@ -77,6 +77,14 @@ export async function ensureShard(db: D1Database, shard: number) {
       "CREATE TABLE IF NOT EXISTS _action_keys (site_key TEXT NOT NULL, action TEXT NOT NULL, key TEXT NOT NULL, email TEXT NOT NULL, result TEXT, at INTEGER NOT NULL, PRIMARY KEY (site_key, action, email, key))",
     ),
     db.prepare("CREATE INDEX IF NOT EXISTS _action_keys_at ON _action_keys (at)"),
+    // Scheduled jobs (docs/specs/2026-12-06-scheduled-jobs.md, section 6): one pending (or paused) run per job and row.
+    db.prepare(
+      "CREATE TABLE IF NOT EXISTS _jobs (id TEXT PRIMARY KEY, site_key TEXT NOT NULL, job TEXT NOT NULL, row_id TEXT NOT NULL, due_at INTEGER NOT NULL, input TEXT, status TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, lease_until INTEGER, progress TEXT, reason TEXT, scheduled_by TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)",
+    ),
+    db.prepare("CREATE UNIQUE INDEX IF NOT EXISTS _jobs_one_pending ON _jobs (site_key, job, row_id) WHERE status IN ('pending', 'paused')"),
+    db.prepare("CREATE INDEX IF NOT EXISTS _jobs_due ON _jobs (status, due_at)"),
+    db.prepare("CREATE INDEX IF NOT EXISTS _jobs_site ON _jobs (site_key, status, due_at)"),
+    db.prepare("CREATE INDEX IF NOT EXISTS _jobs_row ON _jobs (site_key, row_id)"),
   ]);
   ready.add(String(shard));
 }
@@ -484,6 +492,8 @@ export async function dropAppData(env: Env, siteId: string) {
   stmts.push(db.prepare(`ALTER TABLE ${q(auditName(row.site_key))} RENAME TO ${q(`_dropped_${row.site_key}__audit_${stamp}`)}`));
   stmts.push(db.prepare("DELETE FROM _counts WHERE site_key = ?").bind(row.site_key));
   stmts.push(db.prepare("DELETE FROM _grants WHERE site_key = ?").bind(row.site_key), db.prepare("DELETE FROM _action_keys WHERE site_key = ?").bind(row.site_key));
+  // Nothing runs for a deleted app.
+  stmts.push(db.prepare("DELETE FROM _jobs WHERE site_key = ?").bind(row.site_key));
   await db.batch(stmts);
 }
 
@@ -509,6 +519,8 @@ export async function appDataHousekeeping(env: Env) {
       .all<{ tbl: string; col: string }>();
     for (const { tbl, col } of cols) if (old(col)) stmts.push(db.prepare(`ALTER TABLE ${q(tbl)} DROP COLUMN ${q(col)}`));
     stmts.push(db.prepare("DELETE FROM _grants WHERE expires_at < ?").bind(t), db.prepare("DELETE FROM _action_keys WHERE at < ?").bind(t - DAY));
+    // Finished job runs are kept 30 days for the Jobs list; the audit keeps their outcome longer.
+    stmts.push(db.prepare("DELETE FROM _jobs WHERE status IN ('done', 'skipped', 'failed', 'cancelled') AND updated_at < ?").bind(t - KEEP_MS));
     for (const stmt of stmts) {
       try {
         await db.batch([db.prepare("PRAGMA defer_foreign_keys = ON"), stmt]);

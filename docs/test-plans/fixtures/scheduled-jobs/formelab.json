@@ -1,0 +1,114 @@
+{
+  "default_role": "agent",
+  "manage_roles": ["admin"],
+  "timezone": "America/New_York",
+  "tables": {
+    "leads": {
+      "owner_column": "assigned_to",
+      "columns": {
+        "assigned_to": { "type": "email" },
+        "name": { "type": "text", "max": 120 },
+        "email": { "type": "email" },
+        "stage": { "type": "text", "enum": ["new", "contacted", "won"], "default": "new" },
+        "stale": { "type": "boolean", "default": false },
+        "call_at": { "type": "timestamp" },
+        "reminded": { "type": "boolean", "default": false }
+      },
+      "indexes": [["stage"]],
+      "access": { "read": { "admin": "all", "agent": "own" } }
+    }
+  },
+  "actions": {
+    "add_lead": {
+      "description": "Add a lead for yourself and follow up in 2 minutes.",
+      "input": { "name": { "type": "text", "required": true, "max": 120 }, "email": { "type": "email", "required": true } },
+      "roles": { "admin": "all", "agent": "all" },
+      "do": [
+        { "insert": "leads", "values": { "name": "{{input.name}}", "email": "{{input.email}}", "assigned_to": "{{user.email}}" }, "as": "lead" },
+        { "schedule": "follow_up", "subject": "{{inserted.lead.id}}", "in": "PT2M" }
+      ],
+      "returns": { "lead": "inserted.lead" }
+    },
+    "snooze": {
+      "description": "Move the lead's follow-up to 10 minutes from now.",
+      "input": { "lead_id": { "type": "ref", "table": "leads", "required": true } },
+      "roles": { "admin": "all", "agent": "own" },
+      "subject": "lead_id",
+      "do": [{ "schedule": "follow_up", "subject": "{{subject.id}}", "in": "PT10M" }]
+    },
+    "mark_won": {
+      "description": "Mark a lead won. Stops all its jobs.",
+      "input": { "lead_id": { "type": "ref", "table": "leads", "required": true } },
+      "roles": { "admin": "all", "agent": "own" },
+      "subject": "lead_id",
+      "do": [
+        { "update": "subject", "set": { "stage": "won" } },
+        { "cancel": "*", "subject": "{{subject.id}}" }
+      ]
+    },
+    "book_call": {
+      "description": "Book a call and get a reminder 2 minutes before.",
+      "input": { "lead_id": { "type": "ref", "table": "leads", "required": true }, "at": { "type": "timestamp", "required": true } },
+      "roles": { "admin": "all", "agent": "own" },
+      "subject": "lead_id",
+      "do": [
+        { "update": "subject", "set": { "call_at": "{{input.at}}" } },
+        { "schedule": "call_reminder", "subject": "{{subject.id}}", "at": "{{input.at}}", "before": "PT2M" }
+      ]
+    },
+    "do_not_contact": {
+      "description": "Never email this lead again.",
+      "input": { "lead_id": { "type": "ref", "table": "leads", "required": true } },
+      "roles": { "admin": "all", "agent": "own" },
+      "subject": "lead_id",
+      "do": [
+        { "optout": "{{subject.email}}", "reason": "Asked by phone (test)" },
+        { "cancel": "follow_up", "subject": "{{subject.id}}" }
+      ]
+    },
+    "delete_lead": {
+      "description": "Delete a lead for good.",
+      "input": { "lead_id": { "type": "ref", "table": "leads", "required": true } },
+      "roles": { "admin": "all" },
+      "subject": "lead_id",
+      "do": [{ "delete": "subject" }],
+      "destructive": true
+    },
+    "send_follow_up": {
+      "description": "Email the lead once, if still new and not opted out.",
+      "input": { "lead_id": { "type": "ref", "table": "leads", "required": true } },
+      "roles": { "system": "all" },
+      "subject": "lead_id",
+      "require": [
+        { "where": { "stage": "new" }, "message": "The lead moved on." },
+        { "not_optedout": "{{subject.email}}", "message": "The lead opted out." }
+      ],
+      "do": [
+        { "email": { "from": "{{subject.assigned_to}}", "to": "{{subject.email}}", "subject": "QA follow-up", "body": "Hi {{subject.name}}, this is a test follow-up from Job test." } },
+        { "update": "subject", "set": { "stage": "contacted" } }
+      ]
+    },
+    "remind_call": {
+      "description": "Mark the call reminder as sent.",
+      "input": { "lead_id": { "type": "ref", "table": "leads", "required": true } },
+      "roles": { "system": "all" },
+      "subject": "lead_id",
+      "do": [{ "update": "subject", "set": { "reminded": true } }]
+    },
+    "flag_stale": {
+      "description": "Flag a lead that is still new.",
+      "input": { "lead_id": { "type": "ref", "table": "leads", "required": true } },
+      "roles": { "system": "all" },
+      "subject": "lead_id",
+      "do": [{ "update": "subject", "set": { "stale": true } }]
+    }
+  },
+  "queries": {
+    "waiting_leads": { "description": "New leads not flagged yet.", "table": "leads", "where": { "stage": "new", "stale": false } }
+  },
+  "jobs": {
+    "follow_up": { "description": "Email a new lead 2 minutes later.", "action": "send_follow_up", "subject": "leads", "late": "PT1H" },
+    "call_reminder": { "description": "Remind before a booked call.", "action": "remind_call", "subject": "leads", "late": "PT1H" },
+    "stale_sweep": { "description": "Flag leads still new, every hour.", "action": "flag_stale", "every": "hour", "at": ":00", "for_each": { "query": "waiting_leads", "max": 2 } }
+  }
+}
