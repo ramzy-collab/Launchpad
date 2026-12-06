@@ -42,7 +42,7 @@ describe("formelab.json", () => {
   it("accepts the guide's examples", () => {
     const section = GUIDE_MD.slice(GUIDE_MD.indexOf("## 4. Access rules"), GUIDE_MD.indexOf("## 5. Patterns"));
     const examples = [...section.matchAll(/```json\n([\s\S]*?)```/g)].map((m) => m[1]!);
-    expect(examples).toHaveLength(6); // the 4th is the flagged Tables example, the 5th the flagged Actions one, the 6th the flagged Gmail automations one
+    expect(examples).toHaveLength(7); // the 4th is the flagged Tables example, the 5th the flagged Actions one, the 6th scheduled jobs, the 7th the flagged Gmail automations one
     for (const json of examples) expect(() => rules(json)).not.toThrow();
   });
 

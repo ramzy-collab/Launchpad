@@ -96,7 +96,9 @@ export function describeActivity(row: AuditRow): string {
       const invites = d.confirmedPublic ? ", and accepted that people using it can invite anyone" : "";
       const actions = list(d.actionsChanged) ? `. Actions added or changed: ${list(d.actionsChanged)}` : "";
       const removed = list(d.removedData) ? `. Removed (kept 30 days): ${list(d.removedData)}` : "";
-      return `${what} (${plural(d.files, "file")}, ${size(d.bytes)})${invites}${actions}${removed}`;
+      const jc = d.jobsCancelled && typeof d.jobsCancelled === "object" ? Object.entries(d.jobsCancelled as Record<string, number>).map(([n, k]) => `${n} (${plural(k, "waiting run")} cancelled)`) : [];
+      const jobs = jc.length ? `. Jobs removed: ${jc.join(", ")}` : "";
+      return `${what} (${plural(d.files, "file")}, ${size(d.bytes)})${invites}${actions}${removed}${jobs}`;
     }
     case "update_site": {
       const parts: string[] = [];
@@ -257,6 +259,16 @@ export function describeActivity(row: AuditRow): string {
       return "Disconnected an AI app";
     case "automation_auto_paused":
       return `Paused the automation ${d.name ?? ""} after 10 failed runs in a row`;
+    case "job_auto_paused":
+      return `Paused the job ${d.name ?? ""} after 10 failed runs in a row`;
+    case "job_pause":
+      return `Paused the job ${d.name ?? ""}`;
+    case "job_resume":
+      return `Resumed the job ${d.name ?? ""}`;
+    case "optout_add":
+      return d.by === "formelab:reply" ? "Stopped emailing someone who replied asking to stop" : `Added an address to the opt-out list${d.reason ? ` (${d.reason})` : ""}`;
+    case "optout_remove":
+      return "Took an address off the opt-out list";
     case "automation_save_failed":
       return `The automation ${d.name ?? ""} couldn't save a record from an email (${d.error ?? "error"})`;
     default:

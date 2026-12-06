@@ -262,6 +262,21 @@ export async function siteAutomations(env: Env, site: SiteRow): Promise<Automati
   return (rules && "records" in rules && rules.automations) || {};
 }
 
+/**
+ * What the owner approves when giving an app a mailbox: its automations and, once it has them, its
+ * actions that send email and the jobs that run those actions (scheduled jobs spec, section 5).
+ * Apps with neither keep the automations-only digest, so existing approvals stay valid.
+ */
+export async function approvalHash(env: Env, site: SiteRow): Promise<string> {
+  const rules = await rulesOfSite(env, site);
+  const has = rules && "records" in rules ? rules : null;
+  const automations = has?.automations ?? {};
+  const sending = Object.fromEntries(Object.entries(has?.actions ?? {}).filter(([, a]) => a.do.some((e) => e.email)));
+  const jobs = Object.fromEntries(Object.entries(has?.jobs ?? {}).filter(([, j]) => Object.hasOwn(sending, j.action)));
+  if (!Object.keys(sending).length) return automationsHash(automations);
+  return automationsHash({ automations, sending, jobs } as unknown as Automations);
+}
+
 /** What an app may do with a mailbox. Only the owner of both decides. */
 export async function setGrant(env: Env, user: User, id: string, siteId: string, body: Record<string, unknown>) {
   const c = await ownConnection(env, user, id);
@@ -273,7 +288,7 @@ export async function setGrant(env: Env, user: User, id: string, siteId: string,
   // Approving binds to the automations the owner was shown (their hash), never to whatever is live now.
   let approvedHash = cur?.approved_hash ?? null;
   if (body.approve !== undefined) {
-    if (body.approve !== (await automationsHash(await siteAutomations(env, site)))) {
+    if (body.approve !== (await approvalHash(env, site))) {
       throw err(409, "automations_changed", "The app's automations changed since this page loaded.", "Reload the page, check them, and approve again.");
     }
     approvedHash = body.approve as string;
@@ -443,6 +458,17 @@ type Part = { mimeType?: string; headers?: { name: string; value: string }[]; bo
 export async function getMessage(s: Session, id: string): Promise<Mail> {
   const m = await api<{ id: string; threadId: string; internalDate?: string; labelIds?: string[]; snippet?: string; payload?: Part }>(s, `/messages/${encodeURIComponent(id)}?format=full`);
   return parseMessage(m);
+}
+
+/** The latest message of a thread, to reply to it: its Message-ID and References (built for the reply). */
+export async function threadHeaders(s: Session, threadId: string): Promise<{ messageId: string | null; references: string | null }> {
+  const t = await api<{ messages?: { payload?: Part }[] }>(s, `/threads/${encodeURIComponent(threadId)}?format=metadata&metadataHeaders=Message-ID&metadataHeaders=References`);
+  const last = t.messages?.[t.messages.length - 1];
+  const header = (n: string) => last?.payload?.headers?.find((h) => h.name.toLowerCase() === n)?.value ?? null;
+  const id = header("message-id");
+  if (!id) return { messageId: null, references: null };
+  const refs = header("references");
+  return { messageId: id, references: refs ? `${refs} ${id}` : id };
 }
 
 /** Sends a raw RFC 822 message (base64url), in `threadId` when given. Returns Gmail's message id. */

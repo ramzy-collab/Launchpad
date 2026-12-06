@@ -841,3 +841,216 @@ describe("Gmail: automations saving into tables (App Data)", () => {
     expect(logged.results).toHaveLength(1);
   });
 });
+
+describe("Gmail: actions and jobs that email (scheduled jobs spec, FL-05)", () => {
+  const RULES = (body = "Hi {{subject.name}}, are you still looking?", inThread = true) => ({
+    tables: {
+      leads: {
+        owner_column: "assigned_to",
+        columns: {
+          assigned_to: { type: "email" },
+          thread: { type: "text", max: 64, unique: true, source: "gmail" },
+          email: { type: "email", source: "gmail" },
+          name: { type: "text", max: 120 },
+          stage: { type: "text", enum: ["new", "replied"], default: "new" },
+        },
+        access: { read: { agent: "own" } },
+      },
+    },
+    actions: {
+      create_lead: {
+        description: "Make a lead from an email and follow up in a day.",
+        input: { thread: { type: "text", required: true, max: 64, source: "gmail" }, email: { type: "email", source: "gmail" }, name: { type: "text", max: 120 }, owner: { type: "email" } },
+        roles: { system: "all" },
+        require: [{ not_exists: { table: "leads", where: { thread: "{{input.thread}}" } } }],
+        do: [
+          { insert: "leads", values: { thread: "{{input.thread}}", email: "{{input.email}}", name: "{{input.name}}", assigned_to: "{{input.owner}}" }, as: "lead" },
+          { schedule: "follow_up", subject: "{{inserted.lead.id}}", in: "P1D" },
+        ],
+      },
+      record_reply: {
+        description: "Note that the lead replied.",
+        input: { thread: { type: "text", required: true, max: 64, source: "gmail" } },
+        roles: { system: "all" },
+        do: [{ upsert: "leads", on: "thread", values: { thread: "{{input.thread}}", stage: "replied" } }],
+      },
+      send_follow_up: {
+        description: "Email the lead once if they haven't replied.",
+        input: { lead_id: { type: "ref", table: "leads", required: true } },
+        roles: { system: "all" },
+        subject: "lead_id",
+        require: [
+          { where: { stage: "new" }, message: "The lead replied." },
+          { not_optedout: "{{subject.email}}", message: "The lead opted out." },
+        ],
+        do: [{ email: { from: "{{subject.assigned_to}}", to: "{{subject.email}}", subject: "Following up", body, ...(inThread ? { thread: "{{subject.thread}}" } : {}) } }],
+      },
+    },
+    jobs: { follow_up: { description: "Follow up a day after a lead arrives.", action: "send_follow_up", subject: "leads" } },
+    automations: {
+      new_lead: { on: "gmail.message", match: { from: "zillow\\.com" }, extract: { name: "Name:\\s*(.+)" }, action: { name: "create_lead", input: { thread: "{{message.thread_id}}", email: "{{message.from_email}}", name: "{{name}}", owner: "{{mailbox}}" } } },
+      lead_reply: { on: "gmail.reply", action: { name: "record_reply", input: { thread: "{{message.thread_id}}" } } },
+    },
+  });
+  const lead = (id: string, from = "Zillow <leads@zillow.com>") => ({ id, threadId: `t-${id}`, from, subject: "New lead", body: "Name: Grace Hopper", internalDate: Date.now() + 1000 });
+
+  async function ready(opts: { send?: boolean; live?: boolean; newThread?: boolean } = {}) {
+    const s = await setup();
+    expect((await call(`/_api/admin/features/app_tables/users`, { as: OWNER, method: "POST", json: { email: s.me } })).status).toBe(200);
+    const publish = (rules: unknown) => publishZip(s.me, s.ns, "crm", { "index.html": ICON_PAGE("crm"), "formelab.json": JSON.stringify(rules) });
+    const res = await publish(RULES(undefined, !opts.newThread));
+    expect(res.status, await res.clone().text()).toBe(200);
+    g.scope = `openid ${READ} ${SEND}`;
+    await connect(s.me);
+    const c = await mailbox(s.me);
+    expect((await grant(s.me, c.id, s.siteId, { read: true, background: true, send: opts.send ?? true, approve: await shownHash(s.me, s.siteId) })).status).toBe(200);
+    if (opts.live) {
+      await call(`/_api/admin/features/gmail_live_send/users`, { as: OWNER, method: "POST", json: { email: s.me } });
+      expect((await call(`/_api/admin/gmail/apps/${s.siteId}/automations/action:send_follow_up`, { as: s.me, method: "PATCH", json: { mode: "live" } })).status).toBe(200);
+    }
+    await tick(); // cursor
+    const { runJobs } = await import("../src/appdata/jobs");
+    const key = (await env.DB.prepare("SELECT site_key FROM app_data WHERE site_id = ?").bind(s.siteId).first<{ site_key: string }>())!.site_key;
+    const jobs = async () => (await env.APPDATA_0!.prepare("SELECT job, status, reason FROM _jobs WHERE site_key = ? AND job = 'follow_up' ORDER BY created_at").bind(key).all<{ status: string; reason: string | null }>()).results;
+    const runDue = async () => {
+      await env.APPDATA_0!.prepare("UPDATE _jobs SET due_at = ? WHERE site_key = ? AND status = 'pending'").bind(Date.now() - 1000, key).run();
+      await runJobs(env);
+    };
+    const skips = async () => (await env.APPDATA_0!.prepare(`SELECT vals FROM "a_${key}" WHERE outcome = 'email_skipped'`).all<{ vals: string }>()).results.map((r) => JSON.parse(r.vals).reason as string);
+    return { ...s, publish, jobs, runDue, skips, key };
+  }
+
+  it("a new lead's follow-up runs a day later as a dry run, threaded, and shows on the Gmail page", async () => {
+    const x = await ready();
+    arrive(lead("a1"));
+    await tick();
+    expect((await x.jobs()).map((j) => j.status)).toEqual(["pending"]);
+    await x.runDue();
+    expect((await x.jobs()).map((j) => j.status)).toEqual(["done"]);
+    const [o] = await env.DB.prepare("SELECT * FROM outbox WHERE site_id = ?").bind(x.siteId).all<Record<string, string>>().then((r) => r.results);
+    expect(o).toMatchObject({ status: "dry_run", to_email: "leads@zillow.com", subject: "Following up", body: "Hi Grace Hopper, are you still looking?", thread_id: "t-a1", automation: "action:send_follow_up" });
+    await tick();
+    expect(g.sent).toHaveLength(0);
+    const page = await (await call("/app/connected/gmail", { as: x.me })).text();
+    expect(page).toContain("send_follow_up");
+    expect(page).toContain("emails as a dry run");
+  });
+
+  it("sends for real once turned live, in the lead's thread", async () => {
+    const x = await ready({ live: true });
+    arrive(lead("b1"));
+    await tick();
+    await x.runDue();
+    await tick();
+    expect(g.sent).toHaveLength(1);
+    expect(g.sent[0]!.threadId).toBe("t-b1");
+    const raw = atob(g.sent[0]!.raw.replace(/-/g, "+").replace(/_/g, "/"));
+    expect(raw).toContain("To: leads@zillow.com");
+    expect(raw).toContain("Subject: Following up");
+    // A second run of the job's action (a retry) doesn't send again.
+    await x.runDue();
+    await tick();
+    expect(g.sent).toHaveLength(1);
+  });
+
+  it("a reply stops the follow-up, and a reply asking to stop opts the sender out", async () => {
+    const x = await ready({ live: true });
+    arrive(lead("c1"));
+    await tick();
+    // The lead replies before the follow-up: it's skipped with the action's message.
+    arrive({ id: "c1-r", threadId: "t-c1", from: "Zillow <leads@zillow.com>", subject: "Re: New lead", body: "Please unsubscribe me.", internalDate: Date.now() + 2000 });
+    await tick();
+    await x.runDue();
+    expect(await x.jobs()).toEqual([expect.objectContaining({ status: "skipped", reason: "The lead replied." })]);
+    expect(g.sent).toHaveLength(0);
+    const out = await env.DB.prepare("SELECT email, by FROM optouts WHERE site_id = ?").bind(x.siteId).all().then((r) => r.results);
+    expect(out).toEqual([{ email: "leads@zillow.com", by: "formelab:reply" }]);
+    // Another lead from the same address: the opt-out stops it.
+    arrive(lead("c2"));
+    await tick();
+    await x.runDue();
+    expect((await x.jobs())[1]).toMatchObject({ status: "skipped", reason: "The lead opted out." });
+    // The owner sees the list and can take the address off it; nobody else can.
+    expect((await call(`/_api/admin/sites/${x.siteId}/optouts`, { as: OWNER })).status).toBe(404);
+    const list = await (await call(`/_api/admin/sites/${x.siteId}/optouts`, { as: x.me })).json<{ optouts: { email: string }[] }>();
+    expect(list.optouts.map((o) => o.email)).toEqual(["leads@zillow.com"]);
+    expect((await call(`/_api/admin/sites/${x.siteId}/optouts/${encodeURIComponent("leads@zillow.com")}`, { as: x.me, method: "DELETE" })).status).toBe(200);
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM optouts WHERE site_id = ?").bind(x.siteId).first<{ n: number }>())!.n).toBe(0);
+  });
+
+  it("an email that starts a new thread: a reply there asking to stop is noticed too", async () => {
+    const x = await ready({ live: true, newThread: true });
+    arrive(lead("n1"));
+    await tick();
+    await x.runDue();
+    await tick();
+    expect(g.sent).toHaveLength(1);
+    expect(g.sent[0]!.threadId).toBeUndefined();
+    arrive({ id: "n1-r", threadId: "t-new", from: "Zillow <leads@zillow.com>", subject: "Re: Following up", body: "Stop emailing me please.", internalDate: Date.now() + 3000 });
+    await tick();
+    expect(await env.DB.prepare("SELECT email, by FROM optouts WHERE site_id = ?").bind(x.siteId).all().then((r) => r.results)).toEqual([{ email: "leads@zillow.com", by: "formelab:reply" }]);
+  });
+
+  it("an email only goes into a thread the app already handled in that mailbox", async () => {
+    const x = await ready({ live: true });
+    arrive(lead("p1"));
+    await tick();
+    // Someone points the lead at another conversation in the owner's mailbox.
+    const { key } = x;
+    await env.APPDATA_0!.prepare(`UPDATE "t_${key}_leads" SET thread = 'private-thread'`).run();
+    await x.runDue();
+    await tick();
+    expect(g.sent).toHaveLength(0);
+    expect(await x.skips()).toEqual(["Not sent: that thread isn't one this app handled in that mailbox"]);
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM gmail_threads WHERE thread_id = 'private-thread'").first()).toEqual({ n: 0 });
+  });
+
+  it("the outbox never sends to an opted-out address, from an action or a Gmail reply step", async () => {
+    const x = await ready({ live: true });
+    arrive(lead("d1"));
+    await tick();
+    await x.runDue();
+    expect((await env.DB.prepare("SELECT status FROM outbox WHERE site_id = ?").bind(x.siteId).first<{ status: string }>())!.status).toBe("pending");
+    const { addOptOut } = await import("../src/appdata/sending");
+    await addOptOut(env, x.siteId, "LEADS@zillow.com", "Asked by phone", x.me);
+    await tick();
+    expect(g.sent).toHaveLength(0);
+    expect(await env.DB.prepare("SELECT status, error FROM outbox WHERE site_id = ?").bind(x.siteId).first()).toEqual({ status: "cancelled", error: "Opted out" });
+  });
+
+  it("an email whose mailbox can't send is skipped, the action still runs, and the owner is told", async () => {
+    const x = await ready({ send: false });
+    arrive(lead("e1"));
+    await tick();
+    await x.runDue();
+    expect((await x.jobs())[0]).toMatchObject({ status: "done" });
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM outbox WHERE site_id = ?").bind(x.siteId).first()).toEqual({ n: 0 });
+    expect(await x.skips()).toEqual(["Not sent: the app isn't allowed to send from it"]);
+  });
+
+  it("changing an action that emails needs the mailbox owner's approval again", async () => {
+    const x = await ready();
+    expect((await x.publish(RULES("Hello {{subject.name}}, a new text"))).status).toBe(200);
+    expect(await (await call("/app/connected/gmail", { as: x.me })).text()).toContain("Approve changes");
+    arrive(lead("f1"));
+    await tick();
+    // Nothing runs until the owner approves: no lead, no follow-up.
+    expect(await runs(x.siteId)).toEqual([]);
+    expect(await x.jobs()).toEqual([]);
+    const c = await mailbox(x.me);
+    // Approval of a stale page is refused; the page's current hash is accepted.
+    expect((await grant(x.me, c.id, x.siteId, { approve: "0".repeat(64) })).status).toBe(409);
+    expect((await grant(x.me, c.id, x.siteId, { approve: await shownHash(x.me, x.siteId) })).status).toBe(200);
+    arrive(lead("f2"));
+    await tick();
+    expect((await x.jobs()).map((j) => j.status)).toEqual(["pending"]);
+  });
+
+  it("an app without emailing actions keeps its earlier approval (no re-approval on deploy)", async () => {
+    const { automationsHash } = await import("../src/automationspec");
+    const { approvalHash, siteAutomations } = await import("../src/gmail");
+    const s = await setup();
+    const site = (await env.DB.prepare("SELECT * FROM sites WHERE id = ?").bind(s.siteId).first())!;
+    expect(await approvalHash(env, site as never)).toBe(await automationsHash(await siteAutomations(env, site as never)));
+  });
+});

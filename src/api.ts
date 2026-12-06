@@ -1,3 +1,5 @@
+import { listJobs, setJobPaused } from "./appdata/jobs";
+import { listOptOuts, removeOptOut } from "./appdata/sending";
 import { Hono, type Context } from "hono";
 import { gmailOverview, listOutbox, listRuns, resolveEmail, setAutomation } from "./automations";
 import { disconnectMailbox, setGrant } from "./gmail";
@@ -284,6 +286,11 @@ export function managementApi(kind: "admin" | "deploy") {
     api.post("/connectors/:name/identity-key", async (c) => c.json(await replaceIdentityKey(ctxOf(c), c.req.param("name"))));
     api.delete("/connectors/:name", async (c) => c.json(await deleteConnector(ctxOf(c), c.req.param("name"))));
     api.delete("/sites/:id/connectors/:name", async (c) => c.json(await detachConnector(ctxOf(c), c.req.param("id"), c.req.param("name"))));
+    // Scheduled jobs and opt-outs (docs/specs/2026-12-06-scheduled-jobs.md, section 10).
+    api.get("/sites/:id/jobs", async (c) => c.json(await listJobs(ctxOf(c), c.req.param("id"))));
+    api.patch("/sites/:id/jobs/:name", async (c) => c.json(await setJobPaused(ctxOf(c), c.req.param("id"), c.req.param("name"), await jsonBody(c))));
+    api.get("/sites/:id/optouts", async (c) => c.json(await listOptOuts(c.env, c.get("user"), c.req.param("id"))));
+    api.delete("/sites/:id/optouts/:email", async (c) => c.json(await removeOptOut(c.env, c.get("user"), c.req.param("id"), c.req.param("email"))));
     api.get("/services/gemini", async (c) => c.json(await geminiStatus(c.env, c.get("user").email)));
     api.put("/services/gemini", async (c) => c.json(await connectGemini(c.env, c.get("user"), (await jsonBody(c)).apiKey)));
     api.delete("/services/gemini", async (c) => c.json(await disconnectGemini(c.env, c.get("user"))));

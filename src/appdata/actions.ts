@@ -28,6 +28,19 @@ import {
 } from "./db";
 import { checkValue, fromStored, parseColumn, roleEntry, SYSTEM_COLUMNS, type Column, type ColumnType, type Level, type Table, type Tables } from "./schema";
 import { auditName, guard, q, sortable, tableName } from "./store";
+import { addOptOut, optedOut, queueEmails } from "./sending";
+import {
+  duration,
+  EVERY,
+  MAX_DELAY_MS,
+  MAX_FOR_EACH,
+  MAX_JOBS,
+  MAX_LATE_MS,
+  MAX_PENDING,
+  MAX_SCHEDULE_EFFECTS,
+  type EmailEffect,
+  type JobDef,
+} from "./schedule";
 
 export const MAX_ACTIONS = 40;
 export const MAX_QUERIES = 20;
@@ -54,6 +67,8 @@ export interface Precondition {
   not_exists?: { table: string; where: Condition };
   input?: Condition;
   then_required?: string[];
+  /** The address isn't on the app's opt-out list (scheduled jobs spec, section 7). */
+  not_optedout?: string;
   /** Only for these roles. */
   for?: string[];
   message?: string;
@@ -78,6 +93,17 @@ export interface Effect {
   on?: string;
   as?: string;
   if?: Condition;
+  /** Scheduled jobs (docs/specs/2026-12-06-scheduled-jobs.md, sections 4, 5 and 7). */
+  schedule?: string;
+  cancel?: string;
+  subject?: string;
+  in?: string;
+  at?: string;
+  before?: string;
+  input?: Record<string, unknown>;
+  optout?: string;
+  reason?: string;
+  email?: EmailEffect;
 }
 
 export interface ActionDef {
@@ -116,6 +142,7 @@ export interface Logic {
   actions?: Record<string, ActionDef>;
   queries?: Record<string, QueryDef>;
   grants?: Record<string, GrantDef>;
+  jobs?: Record<string, JobDef>;
   mcp?: { generic?: boolean };
   timezone?: string;
 }
@@ -308,7 +335,7 @@ const describeType = (t: Typed) => (t.type === "ref" && t.table ? `a ${t.table} 
  */
 export function parseLogic(raw: Record<string, unknown>, tables: Tables | undefined, recordTypes: string[]): string[] {
   const roles = new Set<string>();
-  const declared = ["actions", "queries", "grants"].filter((k) => raw[k] !== undefined);
+  const declared = ["actions", "queries", "grants", "jobs"].filter((k) => raw[k] !== undefined);
   if (declared.length && !tables) throw bad(`${declared[0]} need tables: declare the app's "tables" first.`);
   if (raw.timezone !== undefined) {
     try {
@@ -370,6 +397,12 @@ export function parseLogic(raw: Record<string, unknown>, tables: Tables | undefi
 
   // ---- actions ----
   const actionNames = new Set<string>();
+  /** What jobs need to know about each action. */
+  const actionInfo = new Map<string, { input: Record<string, Column>; subjectField: string | null; subjectTable: string | null; system: boolean }>();
+  /** Checks that need the jobs, which are read after the actions. */
+  const deferred: (() => void)[] = [];
+  const rawJobs = isObject(raw.jobs) ? raw.jobs : {};
+  const jobOf = (n: unknown) => (typeof n === "string" && Object.hasOwn(rawJobs, n) && isObject(rawJobs[n]) ? (rawJobs[n] as Record<string, unknown>) : null);
   if (raw.actions !== undefined) {
     if (!isObject(raw.actions)) throw bad(`actions must be an object of named actions, like {"update_lead_stage": {...}}.`);
     const names = Object.keys(raw.actions);
@@ -401,6 +434,12 @@ export function parseLogic(raw: Record<string, unknown>, tables: Tables | undefi
       const ownUsed = Object.values(a.roles).includes("own");
 
       const input = inputFields(a.input, `${w}.input`, systemOnly);
+      actionInfo.set(name, {
+        input,
+        subjectField: typeof a.subject === "string" ? a.subject : null,
+        subjectTable: typeof a.subject === "string" && input[a.subject]?.type === "ref" ? input[a.subject]!.table! : null,
+        system: (a.roles as Record<string, unknown>).system === "all",
+      });
 
       // Subject
       let subjectTable: string | null = null;
@@ -528,8 +567,8 @@ export function parseLogic(raw: Record<string, unknown>, tables: Tables | undefi
       require.forEach((p, i) => {
         const at = `${w}.require[${i}]`;
         if (!isObject(p)) throw bad(`${at} must be an object.`);
-        const kinds = ["transition", "where", "exists", "not_exists", "input"].filter((k) => p[k] !== undefined);
-        if (kinds.length !== 1) throw bad(`${at} must have exactly one of transition, where, exists, not_exists or input.`);
+        const kinds = ["transition", "where", "exists", "not_exists", "input", "not_optedout"].filter((k) => p[k] !== undefined);
+        if (kinds.length !== 1) throw bad(`${at} must have exactly one of transition, where, exists, not_exists, input or not_optedout.`);
         onlyKeys(p, at, [kinds[0]!, "message", "for", ...(kinds[0] === "input" ? ["then_required"] : [])]);
         if (p.message !== undefined) text(p.message, `${at}.message`, MAX_MESSAGE);
         if (p.for !== undefined && (!Array.isArray(p.for) || !p.for.length || !p.for.every((r) => typeof r === "string" && Object.hasOwn(a.roles as object, r)))) {
@@ -563,6 +602,11 @@ export function parseLogic(raw: Record<string, unknown>, tables: Tables | undefi
           if (typeof tn !== "string" || (!Object.hasOwn(tables, tn) && tn !== MEMBERS)) throw bad(`${at}.${k}.table must name one of the app's tables, or "${MEMBERS}".`);
           condition(e.where, Object.hasOwn(tables, tn) ? tableCols(tn) : memberCols, `${at}.${k}.where`, systemOnly);
         }
+        if (p.not_optedout !== undefined) {
+          if (typeof p.not_optedout !== "string" || !hasTemplate(p.not_optedout)) throw bad(`${at}.not_optedout must be an email address from the action, like "{{subject.email}}".`);
+          // Only compared on the server with the opt-out list: Gmail addresses may be checked.
+          valueFor({ type: "email", source: "gmail" }, "an email", p.not_optedout, `${at}.not_optedout`);
+        }
         if (p.input !== undefined) {
           const ic = p.input;
           if (!isObject(ic)) throw bad(`${at}.input must be an object of input fields.`);
@@ -576,17 +620,87 @@ export function parseLogic(raw: Record<string, unknown>, tables: Tables | undefi
       // Effects
       if (!Array.isArray(a.do) || !a.do.length || a.do.length > MAX_EFFECTS) throw bad(`${w}.do must be a list of 1 to ${MAX_EFFECTS} steps.`);
       let deletes = false;
+      let scheduling = 0;
       const asNames = new Set<string>();
       a.do.forEach((e, i) => {
         const at = `${w}.do[${i}]`;
         if (!isObject(e)) throw bad(`${at} must be an object.`);
-        const kind = ["update", "insert", "upsert", "delete", "notify", "schedule", "cancel", "email"].filter((k) => e[k] !== undefined);
-        if (kind.length !== 1) throw bad(`${at} must have exactly one of update, insert, upsert, delete or notify.`);
+        const kind = ["update", "insert", "upsert", "delete", "notify", "schedule", "cancel", "email", "optout"].filter((k) => e[k] !== undefined);
+        if (kind.length !== 1) throw bad(`${at} must have exactly one of update, insert, upsert, delete, notify, schedule, cancel, email or optout.`);
         const k = kind[0]!;
-        if (k === "schedule" || k === "cancel" || k === "email") {
-          throw bad(`${at}: the ${k} step comes with scheduled jobs, which Formelab doesn't have yet. Remove it for now.`);
-        }
         if (e.if !== undefined) condition(e.if, valueCols, `${at}.if`, systemOnly);
+        if (k === "schedule" || k === "cancel") {
+          onlyKeys(e, at, k === "schedule" ? ["schedule", "subject", "in", "at", "before", "input", "if"] : ["cancel", "subject", "if"]);
+          if (++scheduling > MAX_SCHEDULE_EFFECTS) throw bad(`${w} has more than ${MAX_SCHEDULE_EFFECTS} schedule and cancel steps.`);
+          if (typeof e.subject !== "string" || !EXACT_RE.test(e.subject)) throw bad(`${at}.subject must be one {{…}} value naming the row, like "{{subject.id}}".`);
+          const subjectName = EXACT_RE.exec(e.subject)![1]!;
+          const subjectType = typeOf(subjectName, `${at}.subject`);
+          if (subjectType.type !== "ref") throw bad(`${at}.subject: {{${subjectName}}} is ${describeType(subjectType)}, not a row's id.`);
+          if (k === "cancel" && e.cancel === "*") return;
+          const jn = e[k];
+          deferred.push(() => {
+            const job = jobOf(jn);
+            if (!job) throw bad(`${at}.${k}: the app has no job called ${show(jn)}${k === "cancel" ? ' (use "*" for all of the row\'s jobs)' : ""}.`);
+            if (job.every !== undefined) throw bad(`${at}.${k}: ${jn} repeats on its own (it has "every"), so actions don't ${k} it.`);
+            if (subjectType.table !== job.subject) throw bad(`${at}.subject must be a ${show(job.subject)} id, the table ${jn} is about; {{${subjectName}}} is ${describeType(subjectType)}.`);
+            if (k === "cancel") return;
+            const target = actionInfo.get(job.action as string);
+            const fixed = isObject(job.input) ? job.input : {};
+            if (e.input !== undefined && !isObject(e.input)) throw bad(`${at}.input must be an object of ${job.action}'s inputs.`);
+            const given = (e.input ?? {}) as Record<string, unknown>;
+            for (const [f, v] of Object.entries(given)) {
+              if (!target || !Object.hasOwn(target.input, f) || f === target.subjectField) throw bad(`${at}.input.${f} isn't one of ${job.action}'s inputs (the row is given by "subject").`);
+              valueFor(target.input[f]!, `${job.action}.${f}`, v, `${at}.input.${f}`);
+            }
+            if (target) {
+              for (const [f, col] of Object.entries(target.input)) {
+                if (f !== target.subjectField && col.required && col.default === undefined && !Object.hasOwn(given, f) && !Object.hasOwn(fixed, f)) throw bad(`${at}.input must give ${f}, which ${job.action} requires.`);
+              }
+            }
+          });
+          if (k === "schedule") {
+            if ((e.in === undefined) === (e.at === undefined)) throw bad(`${at} needs either "in" (a delay like "P1D") or "at" (a time, like "{{subject.starts_at}}").`);
+            if (e.in !== undefined) {
+              const ms = duration(e.in);
+              if (ms === null || ms < 60_000 || ms > MAX_DELAY_MS) throw bad(`${at}.in must be a delay from 1 minute to 365 days, like "PT30M", "PT2H" or "P1D".`);
+              if (e.before !== undefined) throw bad(`${at}.before goes with "at", not "in".`);
+            } else {
+              valueFor({ type: "timestamp" }, "a time", e.at, `${at}.at`);
+              if (e.before !== undefined) {
+                const ms = duration(e.before);
+                if (ms === null || ms > MAX_DELAY_MS) throw bad(`${at}.before must be a duration up to 365 days, like "PT2H".`);
+              }
+            }
+          }
+          return;
+        }
+        if (k === "optout") {
+          onlyKeys(e, at, ["optout", "reason", "if"]);
+          if (typeof e.optout !== "string" || !hasTemplate(e.optout)) throw bad(`${at}.optout must be the address to stop emailing, like "{{subject.email}}".`);
+          valueFor({ type: "email", source: "gmail" }, "an email", e.optout, `${at}.optout`);
+          if (e.reason !== undefined) text(e.reason, `${at}.reason`, 200);
+          return;
+        }
+        if (k === "email") {
+          onlyKeys(e, at, ["email", "if"]);
+          const m = e.email;
+          if (!isObject(m)) throw bad(`${at}.email must be an object like {"from": "{{subject.assigned_to}}", "to": "{{subject.email}}", "subject": "...", "body": "..."}.`);
+          onlyKeys(m, `${at}.email`, ["from", "to", "subject", "body", "thread"]);
+          for (const f of ["from", "to"] as const) if (typeof m[f] !== "string" || !m[f]) throw bad(`${at}.email.${f} must be an email address, or a {{…}} value holding one.`);
+          // From: a mailbox granted to the app. To and thread may come from Gmail (decision 3): used to send, never shown.
+          valueFor({ type: "email" }, "the sending mailbox", m.from, `${at}.email.from`);
+          valueFor({ type: "email", source: "gmail" }, "the recipient", m.to, `${at}.email.to`);
+          if (m.thread !== undefined) valueFor({ type: "text", source: "gmail" }, "the thread", m.thread, `${at}.email.thread`);
+          // The words of the email: Gmail data only in actions run by automations, as for any text.
+          const words = (v: unknown, f: string, max: number) => {
+            if (typeof v !== "string" || !v.trim() || v.length > max) throw bad(`${at}.email.${f} must be text of 1 to ${max} characters.`);
+            for (const n of namesIn(v)) typeOf(n, `${at}.email.${f}`);
+            if (!systemOnly) text(v, `${at}.email.${f}`, max);
+          };
+          words(m.subject, "subject", 200);
+          words(m.body, "body", 4000);
+          return;
+        }
         if (k === "notify") {
           onlyKeys(e, at, ["notify", "if"]);
           const n = e.notify;
@@ -773,6 +887,72 @@ export function parseLogic(raw: Record<string, unknown>, tables: Tables | undefi
       }
     }
   }
+  // ---- jobs (scheduled jobs spec, section 3) ----
+  if (raw.jobs !== undefined) {
+    if (!isObject(raw.jobs)) throw bad(`jobs must be an object of named jobs, like {"lead_follow_up": {...}}.`);
+    const names = Object.keys(raw.jobs);
+    if (names.length > MAX_JOBS) throw bad(`jobs has ${names.length} jobs; the most is ${MAX_JOBS}.`);
+    const queries = isObject(raw.queries) ? raw.queries : {};
+    for (const name of names) {
+      const w = `jobs.${name}`;
+      if (!NAME_RE.test(name)) throw bad(`the job name ${show(name)} must use lowercase letters, digits or "_", start with a letter and be at most 48 characters.`);
+      const j = raw.jobs[name];
+      if (!isObject(j)) throw bad(`${w} must be an object.`);
+      onlyKeys(j, w, ["description", "action", "subject", "input", "every", "at", "for_each", "late"]);
+      if (typeof j.description !== "string" || !j.description.trim() || j.description.length > MAX_DESCRIPTION) throw bad(`${w}.description must say what the job does, in at most ${MAX_DESCRIPTION} characters (owners see it).`);
+      const info = typeof j.action === "string" ? actionInfo.get(j.action) : undefined;
+      if (!info) throw bad(`${w}.action must name one of the app's actions.`);
+      if (!info.system) throw bad(`${w}: ${j.action} must give "system": "all" in its roles to be run by a job.`);
+      if (j.late !== undefined) {
+        const ms = duration(j.late);
+        if (ms === null || ms < 60_000 || ms > MAX_LATE_MS) throw bad(`${w}.late must be a duration from 1 minute to 7 days, like "PT6H".`);
+      }
+      const repeating = j.every !== undefined || j.at !== undefined;
+      if (repeating) {
+        if (!(EVERY as readonly string[]).includes(j.every as string)) throw bad(`${w}.every must be one of ${EVERY.map((x) => `"${x}"`).join(", ")}.`);
+        const atRe = j.every === "hour" ? /^:[0-5]\d$/ : /^([01]\d|2[0-3]):[0-5]\d$/;
+        if (typeof j.at !== "string" || !atRe.test(j.at)) throw bad(j.every === "hour" ? `${w}.at must be the minute past each hour, like ":15".` : `${w}.at must be a time of day in the app's time zone, like "08:00".`);
+        if (j.subject !== undefined) throw bad(`${w}.subject is for jobs that actions schedule for a row. A repeating job goes through rows with "for_each".`);
+        if (j.for_each !== undefined) {
+          const fe = j.for_each;
+          if (!isObject(fe)) throw bad(`${w}.for_each must be an object like {"query": "stale_leads", "max": 500}.`);
+          onlyKeys(fe, `${w}.for_each`, ["query", "max"]);
+          const qd = typeof fe.query === "string" && Object.hasOwn(queries, fe.query) ? (queries[fe.query] as Record<string, unknown>) : null;
+          if (!qd) throw bad(`${w}.for_each.query must name one of the app's queries.`);
+          if (qd.count !== undefined) throw bad(`${w}.for_each.query: ${fe.query} counts rows; a job needs a query that lists them.`);
+          if (isObject(qd.params) && Object.values(qd.params).some((p) => isObject(p) && p.required === true)) throw bad(`${w}.for_each.query: ${fe.query} has required params, which a job can't give.`);
+          if (!info.subjectTable) throw bad(`${w}: for_each runs ${j.action} once per row, so ${j.action} needs a subject.`);
+          if (qd.table !== info.subjectTable) throw bad(`${w}.for_each.query lists ${qd.table} rows, but ${j.action} is about ${info.subjectTable}.`);
+          if (fe.max !== undefined && (typeof fe.max !== "number" || !Number.isInteger(fe.max) || fe.max < 1 || fe.max > MAX_FOR_EACH)) throw bad(`${w}.for_each.max must be a whole number from 1 to ${MAX_FOR_EACH}.`);
+        } else if (info.subjectTable) {
+          throw bad(`${w}: ${j.action} is about one ${info.subjectTable} row. Add "for_each" with a query listing the rows, or use an action without a subject.`);
+        }
+      } else {
+        if (j.for_each !== undefined) throw bad(`${w}.for_each goes with "every": it's for repeating jobs.`);
+        if (!info.subjectTable) throw bad(`${w}: a job without "every" runs for one row that an action schedules, so ${j.action} needs a subject.`);
+        if (j.subject !== info.subjectTable) throw bad(`${w}.subject must be "${info.subjectTable}", the table ${j.action} is about.`);
+      }
+      if (j.input !== undefined) {
+        if (!isObject(j.input)) throw bad(`${w}.input must be an object of ${j.action}'s inputs.`);
+        for (const [f, v] of Object.entries(j.input)) {
+          if (!Object.hasOwn(info.input, f) || f === info.subjectField) throw bad(`${w}.input.${f} isn't one of ${j.action}'s inputs${info.subjectField ? " (the row is given when the job runs)" : ""}.`);
+          if (hasTemplate(v)) throw bad(`${w}.input.${f}: a job's own inputs are fixed values. Give {{…}} values in the action that schedules it.`);
+          try {
+            checkValue(info.input[f]!, v);
+          } catch (e) {
+            throw bad(`${w}.input.${f}: ${e instanceof Error ? e.message : "not a valid value"}.`);
+          }
+        }
+      }
+      if (repeating) {
+        const fixed = isObject(j.input) ? j.input : {};
+        for (const [f, col] of Object.entries(info.input)) {
+          if (f !== info.subjectField && col.required && col.default === undefined && !Object.hasOwn(fixed, f)) throw bad(`${w}.input must give ${f}, which ${j.action} requires.`);
+        }
+      }
+    }
+  }
+  for (const check of deferred) check();
   return [...roles];
 }
 
@@ -810,11 +990,13 @@ export interface Run {
 
 export interface RunOptions {
   idempotency_key?: unknown;
+  /** A job's run: its key is accepted even when the action doesn't take idempotency keys. */
+  job?: boolean;
   /** The person confirmed a destructive action (the SDK's { confirm: true }; AI tools ask through destructiveHint). */
   confirm?: boolean;
 }
 
-const platform = (c: Caller) => c.via === "automation" || c.via === "import";
+export const platform = (c: Caller) => c.via === "automation" || c.via === "import" || c.via === "job";
 const invalid = (message: string, details?: Record<string, unknown>) => err(400, "invalid_input", message, "Check the action's inputs in the guide or the tool's description.", details);
 const notAllowed = (message: string) => err(403, "not_allowed", message, "The app's access rules (formelab.json) don't let your role do that. Ask the app's owner.");
 const notFoundRow = (table: string, id: unknown) => err(404, "not_found", `There's no ${table} row ${show(id)} that you can see.`, "Check the id; the row may have been deleted.");
@@ -860,7 +1042,7 @@ async function membersOf(env: Env, site: SiteRow, defaultRole: string | undefine
 }
 
 interface GuardInfo {
-  kind: "conflict" | "precondition" | "step";
+  kind: "conflict" | "precondition" | "step" | "limit";
   message?: string;
   table?: string;
   id?: unknown;
@@ -937,7 +1119,7 @@ export async function runAction(r: Run, name: unknown, rawInput: unknown, opts: 
   // Idempotency (section 6.4): a repeat with the same key and caller gets the first run's result.
   let key: string | null = null;
   if (opts.idempotency_key !== undefined && opts.idempotency_key !== null) {
-    if (!def.idempotent) throw invalid(`${name} doesn't take an idempotency_key.`);
+    if (!def.idempotent && !opts.job) throw invalid(`${name} doesn't take an idempotency_key.`);
     if (typeof opts.idempotency_key !== "string" || !opts.idempotency_key || opts.idempotency_key.length > 200) throw invalid("idempotency_key must be text of 1 to 200 characters.");
     key = opts.idempotency_key;
     const seen = await a.db
@@ -1013,6 +1195,9 @@ export async function runAction(r: Run, name: unknown, rawInput: unknown, opts: 
       ok = typeof from === "string" && Object.hasOwn(p.transition.allowed, from) && p.transition.allowed[from]!.includes(to as string);
     } else if (p.where) {
       ok = holds(resolveCondition(p.where, ctx), (n) => ({ col: colOf(st!, n), value: subject?.[n] }));
+    } else if (p.not_optedout !== undefined) {
+      const email = normEmail(asText(resolve(p.not_optedout, ctx)));
+      ok = !email || !(await optedOut(r.env, r.site.id, email));
     } else if (p.input) {
       const cond = Object.fromEntries(Object.entries(resolveCondition(p.input, ctx)).map(([k, v]) => [k === "or" ? k : `input.${k}`, v]));
       const matched = holds(cond, valueOf);
@@ -1046,6 +1231,9 @@ export async function runAction(r: Run, name: unknown, rawInput: unknown, opts: 
   const changed = new Set<string>();
   const newValues: Record<string, unknown> = {};
   const notifies: NotifyEffect[] = [];
+  const emails: { e: EmailEffect; i: number }[] = [];
+  const optouts: { email: string; reason: string | null }[] = [];
+  let pendingCap = false;
   let reserve = 0;
   let firstRow: [string, string] | null = null;
   const writes: D1PreparedStatement[] = [];
@@ -1053,9 +1241,87 @@ export async function runAction(r: Run, name: unknown, rawInput: unknown, opts: 
   const deletes: string[] = [];
   const insertIds = Object.values(ctx.inserted);
   let insertN = 0;
+  /** The table of the row a {{…}} ref value names (checked at publish to be a row id). */
+  const refTable = (template: string): string | null => {
+    const [head, x, y] = EXACT_RE.exec(template)![1]!.split(".");
+    if (head === "subject") return x === "id" ? subjectTable : (st?.columns[x!]?.table ?? null);
+    if (head === "input") return def.input?.[x!]?.table ?? null;
+    if (head === "inserted" && y === "id") return def.do.find((d) => d.as === x)?.insert ?? null;
+    return null;
+  };
+  /** For "own" runs: a row a job is scheduled or cancelled for must be the caller's (or shared with them to change). */
+  const ownsRow = (tn: string, id: string, step: number) => {
+    const t = a.tables[tn];
+    if (lv !== "own" || !t || (!t.owner_column && !t.owner_via) || (tn === subjectTable && id === subjectRaw?.id)) return;
+    const p = ownerPredicate(a, t, caller, "write");
+    guards.push({ kind: "step", step, table: tn, id });
+    writes.push(a.db.prepare(`INSERT INTO _guard (item) SELECT ? WHERE NOT EXISTS (SELECT 1 FROM ${q(tableName(a.key, tn))} WHERE ${q("id")} = ? AND ${p.sql})`).bind(guards.length, id, ...p.binds));
+  };
   for (const { e, i } of effects) {
     if (e.notify) {
       notifies.push(e.notify);
+      continue;
+    }
+    if (e.email) {
+      emails.push({ e: e.email, i });
+      continue;
+    }
+    if (e.optout !== undefined) {
+      const email = normEmail(asText(resolve(e.optout, ctx)));
+      if (email.includes("@")) optouts.push({ email, reason: e.reason ? asText(resolve(e.reason, ctx)).slice(0, 200) : null });
+      continue;
+    }
+    if (e.schedule !== undefined || e.cancel !== undefined) {
+      const rowId = resolve(e.subject, ctx);
+      if (typeof rowId !== "string" || !rowId) throw invalid(`Step ${i + 1}: there's no row to ${e.schedule ? "schedule" : "cancel"} a job for.`);
+      const jobName = (e.schedule ?? e.cancel)!;
+      const job = jobName === "*" ? null : r.logic.jobs?.[jobName];
+      if (jobName !== "*" && (!job || !Object.hasOwn(r.logic.jobs!, jobName))) throw err(409, "not_available", `${name} uses the job ${jobName}, which the app doesn't have now.`, "Ask the app's owner to publish the app again.");
+      const rowTable = job?.subject ?? refTable(e.subject!);
+      if (rowTable) ownsRow(rowTable, rowId, i);
+      if (e.cancel !== undefined) {
+        writes.push(
+          a.db
+            .prepare(`UPDATE _jobs SET status = 'cancelled', reason = ?, updated_at = ? WHERE site_key = ? AND row_id = ? AND status IN ('pending', 'paused')${jobName === "*" ? "" : " AND job = ?"}`)
+            .bind(`Cancelled by ${name}`, ctx.now, a.key, rowId, ...(jobName === "*" ? [] : [jobName])),
+        );
+        changed.add(`jobs.${jobName === "*" ? "all" : jobName} cancelled`);
+        continue;
+      }
+      let due: number;
+      if (e.in !== undefined) due = ctx.now + duration(e.in)!;
+      else {
+        const t = resolve(e.at, ctx);
+        if (typeof t !== "number" || !Number.isFinite(t)) throw invalid(`Step ${i + 1}: there's no time to schedule ${jobName} at.`);
+        due = t - (e.before ? duration(e.before)! : 0);
+      }
+      const target = actions[job!.action];
+      const jobInput: Record<string, unknown> = {};
+      for (const [f, v] of Object.entries(e.input ?? {})) {
+        const col = target?.input?.[f];
+        if (!col) continue;
+        try {
+          jobInput[f] = fromStored(col, checkValue(col, resolve(v, ctx)));
+        } catch (x) {
+          throw invalid(`Step ${i + 1}, ${jobName} input ${f}: ${x instanceof Error ? x.message : "not a valid value"}.`);
+        }
+        // The job runs as system: a row it is handed must be one this caller may change now.
+        if (col.type === "ref" && col.table && typeof jobInput[f] === "string") ownsRow(col.table, jobInput[f] as string, i);
+      }
+      if (!pendingCap) {
+        pendingCap = true;
+        guards.push({ kind: "limit", message: `This app has ${MAX_PENDING.toLocaleString("en-US")} jobs waiting, the most it can have.` });
+        writes.push(a.db.prepare("INSERT INTO _guard (item) SELECT ? WHERE (SELECT COUNT(*) FROM _jobs WHERE site_key = ? AND status IN ('pending', 'paused')) >= ?").bind(guards.length, a.key, MAX_PENDING));
+      }
+      writes.push(
+        a.db
+          .prepare(
+            `INSERT INTO _jobs (id, site_key, job, row_id, due_at, input, status, attempts, scheduled_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?)
+             ON CONFLICT (site_key, job, row_id) WHERE status IN ('pending', 'paused') DO UPDATE SET due_at = excluded.due_at, input = excluded.input, scheduled_by = excluded.scheduled_by, attempts = 0, reason = NULL, updated_at = excluded.updated_at`,
+          )
+          .bind(`j_${sortableId()}`, a.key, jobName, rowId, Math.max(due, ctx.now), JSON.stringify(jobInput), `action:${name}`, ctx.now, ctx.now),
+      );
+      changed.add(`jobs.${jobName} scheduled`);
       continue;
     }
     const kind = e.update ? "update" : e.insert ? "insert" : e.upsert ? "upsert" : "delete";
@@ -1126,6 +1392,8 @@ export async function runAction(r: Run, name: unknown, rawInput: unknown, opts: 
         const g = writes.pop()!;
         const count = writes.pop()!;
         writes.push(g, count);
+        // A deleted row's jobs go with it (scheduled jobs spec, section 4).
+        writes.push(a.db.prepare("UPDATE _jobs SET status = 'cancelled', reason = 'The row was deleted', updated_at = ? WHERE site_key = ? AND row_id = ? AND status IN ('pending', 'paused')").bind(at, a.key, id));
       }
       firstRow ??= [tn, id];
     }
@@ -1164,6 +1432,10 @@ export async function runAction(r: Run, name: unknown, rawInput: unknown, opts: 
         await logRefused(r, op, "precondition_failed", tbl, rowId);
         throw err(409, "precondition_failed", g.message ?? `${name} can't run now.`, "Nothing was changed.");
       }
+      if (g?.kind === "limit") {
+        await logRefused(r, op, "limit", tbl, rowId);
+        throw err(429, "limit", g.message!, "Wait for jobs to run, or cancel some, then try again.");
+      }
       if (g?.kind === "step") {
         await logRefused(r, op, "not_found", g.table!, g.id);
         throw err(404, "not_found", `Step ${g.step! + 1} of ${name} found no ${g.table} row ${show(g.id)} it may change, so nothing was changed.`, "Check the id; the row may have been deleted, or it isn't yours.");
@@ -1183,6 +1455,11 @@ export async function runAction(r: Run, name: unknown, rawInput: unknown, opts: 
   if (key) {
     await a.db.prepare("UPDATE _action_keys SET result = ? WHERE site_key = ? AND action = ? AND email = ? AND key = ?").bind(JSON.stringify(result ?? null).slice(0, 64 * 1024), a.key, name, caller.actor, key).run().catch(() => {});
   }
+  const after: Promise<unknown>[] = [];
+  for (const o of optouts) after.push(addOptOut(r.env, r.site.id, o.email, o.reason ?? `Added by ${name}`, caller.actor).catch((e) => console.error("opt-out failed", e instanceof Error ? e.message : "")));
+  if (emails.length) after.push(queueEmails(r, name, emails, ctx, tbl, rowId).catch((e) => console.error("action email failed", e instanceof Error ? e.message : "")));
+  // Opt-outs and emails are part of the action's outcome: done before it returns.
+  await Promise.all(after);
   if (notifies.length) {
     const send = notify(r, notifies, ctx).catch((e) => console.error("action notify failed", e instanceof Error ? e.message : ""));
     if (r.waitUntil) r.waitUntil(send);

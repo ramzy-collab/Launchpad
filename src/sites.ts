@@ -14,6 +14,7 @@ import { appSharedEmail, namespaceSharedEmail, sendEach, shareEmailAllowance } f
 import { aiOrigin, appOrigin, siteOrigin } from "./hosts";
 import { flagOnForOwner } from "./flags";
 import { connectorNameList } from "./connectors";
+import { syncJobs } from "./appdata/jobs";
 import { appDataOf, applyAdditive, confirmSchema, dropAppData, finishSchema, planSchema, shards, unlock, type SchemaPlan } from "./appdata/store";
 import { confirmPublic, needsRules, needsSources, parseRules, RULES_FILE, rulesRequired, scanAccess, sourcesRequired, storedAccess, type Rules, type StoredAccess } from "./rules";
 
@@ -917,6 +918,11 @@ export async function publishSite(ctx: Ctx, input: PublishInput) {
     throw e;
   }
   if (dataPlan) await finishSchema(env, dataPlan, user.email);
+  // Jobs the new version no longer has stop; repeating jobs wait at their (new) next time (decision 7).
+  const jobsCancelled = await syncJobs(env, row, access.rules).catch((e) => {
+    console.error("jobs: publish sync failed", e instanceof Error ? e.message : "");
+    return {} as Record<string, number>;
+  });
   if (existing) ctx.waitUntil(deletePrefix(env.BUCKET, versionPrefix(existing)).catch(() => {}));
   await env.DB.prepare("UPDATE sites SET icon_path = ?, share_path = ? WHERE id = ? AND current_version = ?").bind(icon, share, id, version).run();
   row.icon_path = icon;
@@ -929,6 +935,7 @@ export async function publishSite(ctx: Ctx, input: PublishInput) {
     ...(confirmedPublic ? { confirmedPublic: true } : {}),
     ...(dataPlan?.lost.length ? { removedData: dataPlan.lost } : {}),
     ...(actionsChanged.length ? { actionsChanged } : {}),
+    ...(Object.keys(jobsCancelled).length ? { jobsCancelled } : {}),
   });
   const held = existing ? [] : await notifyShared(ctx, row, allowed ?? [], editors ?? []);
   const site = siteView(env, row, ctx.requestUrl);
