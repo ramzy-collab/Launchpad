@@ -1,6 +1,6 @@
 # App Data: relational tables for Formelab apps
 
-Status: **design approved (decisions in section 15, Dec 6, 2026). No code yet.** Written Dec 6, 2026. Implements backlog item E-1 (FL-01) of
+Status: **design approved (decisions in section 15, Dec 6, 2026); first phase built (section 18).** Written Dec 6, 2026. Implements backlog item E-1 (FL-01) of
 the [AXCRM platform investigation](2026-12-05-axcrm-platform-investigation.md), and lays the ground
 for Actions (E-2, FL-06), Jobs (E-4, FL-05), Gmail import (E-6, FL-04) and App Files (E-9, FL-07).
 
@@ -554,3 +554,27 @@ step 1 confirms it on staging's database before anything is built on it.
 - Provenance: AI tools never receive or filter on `gmail` columns; automations stamp them.
 - Lifecycle: app delete hides at once and drops after 30 days; export matches the data.
 - Browser test plan per `CLAUDE.md` when it ships.
+
+## 18. What the first phase built (Dec 6, 2026)
+
+Code: `src/appdata/schema.ts` (parser), `src/appdata/store.ts` (shards, schema changes, housekeeping),
+`src/appdata/db.ts` (queries and writes), `/_api/db/*` in `src/runtime.ts`, `formelab.db` in
+`src/sdk.js`, table tools in `src/appmcp.ts`, migration `0035_app_data.sql`, flag `app_tables`.
+Tests: `test/appdata.test.ts`, the table tools in `test/appmcp.test.ts`. Browser test plan:
+`docs/test-plans/2026-12-06-app-data-tables.md`.
+
+Built as designed (sections 3 to 10, 13, 14), with these differences:
+
+| Item | First phase |
+|---|---|
+| Schema diff | Against the stored schema (for what's lost and narrowing checks) **and** the shard's real tables (for what to make), so a publish that failed half way is finished by the next one. Additive changes go in before the version switch; removals after it, best effort |
+| Removing a link (`ref`) column, changing a type, a link's target or `on_delete` | Refused with a plain message ("add a new column instead"); rebuilds come later |
+| Removing a table that links to kept tables | Copied without its links (`CREATE TABLE … AS SELECT`), refused above 20,000 rows; otherwise renamed |
+| Bringing data back | Publishing a schema that has a removed column or table again (within 30 days) restores it with its data |
+| Only owners remove data | Enforced on the owner's email, whatever confirmation code is sent (the code only proves they saw the change) |
+| Row limit | A per-app counter in the shard (`_counts`), reserved in the same batch as inserts, recounted hourly (cascade deletes drift until then) |
+| `bytes` and the 500 MB limit | Not measured yet (D1 has no per-table size); `bytes` stays 0 |
+| Guests | Never receive `created_by` / `updated_by`; `hidden` can name them for roles |
+| Role lookups | Only own entries of formelab.json's maps (also fixed for records and sources) |
+| Not built yet | Section 11 (automations saving to tables), 12 (copy from kv), owner export, Activity tab view of table changes, moves between shards (4.4), staging and production shard databases (Ramzy creates them; `[env.dev]` has a local one) |
+
