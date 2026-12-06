@@ -1,0 +1,307 @@
+// App Data tables declared in formelab.json ("tables"): parsing and checks at publish.
+// Design: docs/specs/2026-12-06-app-data-tables.md, section 3.
+import { err } from "../errors";
+
+export const MAX_TABLES = 30;
+export const MAX_COLUMNS = 60;
+export const MAX_INDEXES = 10;
+export const MAX_INDEX_COLUMNS = 4;
+export const DEFAULT_TEXT_MAX = 2000;
+export const MAX_TEXT = 64 * 1024;
+export const MAX_JSON = 16 * 1024;
+const MAX_PATTERN = 500;
+
+export const TYPES = ["text", "email", "integer", "real", "boolean", "timestamp", "date", "json", "ref"] as const;
+export type ColumnType = (typeof TYPES)[number];
+export const SOURCES = ["user", "gmail", "system"] as const;
+export type Source = (typeof SOURCES)[number];
+const LEVELS = ["all", "own", "none"] as const;
+export type Level = (typeof LEVELS)[number];
+export const OPS = ["read", "create", "update", "delete"] as const;
+export type Op = (typeof OPS)[number];
+
+export interface Column {
+  type: ColumnType;
+  required?: boolean;
+  default?: string | number | boolean | null;
+  unique?: boolean;
+  max?: number;
+  min?: number;
+  enum?: string[];
+  pattern?: string;
+  /** For ref: the table it points to, in the same app, and what happens when that row is deleted. */
+  table?: string;
+  on_delete?: "restrict" | "cascade" | "set_null";
+  source?: Source;
+}
+
+export interface Table {
+  columns: Record<string, Column>;
+  indexes?: string[][];
+  owner_column?: string;
+  owner_via?: string;
+  access: Partial<Record<Op, Record<string, Level>>>;
+  readonly?: Record<string, string[]>;
+  hidden?: Record<string, string[]>;
+}
+
+export type Tables = Record<string, Table>;
+
+/** Columns every table has; none can be declared or written. */
+export const SYSTEM_COLUMNS = ["id", "created_at", "updated_at", "created_by", "updated_by", "_version"] as const;
+/** Columns that can be filtered and sorted on without being declared indexes. */
+export const SORTABLE_SYSTEM = ["id", "created_at", "updated_at"] as const;
+
+const HINT = "Fix the tables in formelab.json and publish again. The guide's Tables section shows the format.";
+const bad = (message: string) => err(400, "rules_invalid", `formelab.json: tables${message}`, HINT);
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const show = (v: unknown) => JSON.stringify(v)?.slice(0, 60) ?? String(v);
+const TABLE_RE = /^[a-z][a-z0-9_]{0,39}$/;
+const COLUMN_RE = /^[a-z][a-z0-9_]{0,39}$/;
+const ROLE_RE = /^[a-z][a-z0-9_-]{0,31}$/;
+
+function onlyKeys(o: Record<string, unknown>, where: string, allowed: string[]) {
+  for (const k of Object.keys(o)) if (!allowed.includes(k)) throw bad(`${where}.${k} isn't a known setting. Use ${allowed.map((a) => `"${a}"`).join(", ")}.`);
+}
+
+/** The same safety check automations use: a repeated group that itself repeats can take forever. */
+function pattern(v: unknown, where: string): string {
+  if (typeof v !== "string" || !v || v.length > MAX_PATTERN) throw bad(`${where} must be a pattern (a regular expression) of 1 to ${MAX_PATTERN} characters.`);
+  try {
+    new RegExp(v);
+  } catch {
+    throw bad(`${where} isn't a valid regular expression.`);
+  }
+  if (/\([^()]*[+*}][^()]*\)[+*{]/.test(v)) throw bad(`${where} repeats a group that already repeats, like (a+)+. Simplify it.`);
+  return v;
+}
+
+function column(name: string, c: unknown, where: string, tableNames: string[]): Column {
+  if (!COLUMN_RE.test(name) || (SYSTEM_COLUMNS as readonly string[]).includes(name)) {
+    throw bad(`${where}: the column name ${show(name)} must use lowercase letters, digits or "_", start with a letter, be at most 40 characters, and not be ${SYSTEM_COLUMNS.join(", ")}.`);
+  }
+  const w = `${where}.columns.${name}`;
+  if (!isObject(c)) throw bad(`${w} must be an object, like {"type": "text"}.`);
+  onlyKeys(c, w, ["type", "required", "default", "unique", "max", "min", "enum", "pattern", "table", "on_delete", "source"]);
+  const type = c.type as ColumnType;
+  if (!TYPES.includes(type)) throw bad(`${w}.type is ${show(c.type)}. Use ${TYPES.map((t) => `"${t}"`).join(", ")}.`);
+  for (const k of ["required", "unique"] as const) if (c[k] !== undefined && typeof c[k] !== "boolean") throw bad(`${w}.${k} must be true or false.`);
+  for (const k of ["max", "min"] as const) if (c[k] !== undefined && (typeof c[k] !== "number" || !Number.isFinite(c[k]))) throw bad(`${w}.${k} must be a number.`);
+  if ((c.max !== undefined || c.min !== undefined) && !["text", "integer", "real"].includes(type)) throw bad(`${w}: max and min are for text, integer and real columns.`);
+  if (type === "text" && c.max !== undefined && ((c.max as number) < 1 || (c.max as number) > MAX_TEXT)) throw bad(`${w}.max must be 1 to ${MAX_TEXT}.`);
+  if (c.enum !== undefined) {
+    if (type !== "text") throw bad(`${w}.enum is for text columns.`);
+    if (!Array.isArray(c.enum) || !c.enum.length || c.enum.length > 100 || !c.enum.every((x) => typeof x === "string" && x.length > 0 && x.length <= 100)) {
+      throw bad(`${w}.enum must be a list of 1 to 100 texts.`);
+    }
+    if (new Set(c.enum).size !== c.enum.length) throw bad(`${w}.enum lists a value twice.`);
+  }
+  if (c.pattern !== undefined) {
+    if (type !== "text") throw bad(`${w}.pattern is for text columns.`);
+    pattern(c.pattern, `${w}.pattern`);
+  }
+  if (type === "ref") {
+    if (typeof c.table !== "string" || !tableNames.includes(c.table)) throw bad(`${w}.table must name one of this app's tables (${tableNames.join(", ")}).`);
+    if (c.on_delete !== undefined && !["restrict", "cascade", "set_null"].includes(c.on_delete as string)) throw bad(`${w}.on_delete must be "restrict", "cascade" or "set_null".`);
+    if (c.on_delete === "set_null" && c.required) throw bad(`${w}: a required column can't be set to empty when its row is deleted. Use "restrict" or "cascade".`);
+  } else if (c.table !== undefined || c.on_delete !== undefined) {
+    throw bad(`${w}: table and on_delete are for ref columns.`);
+  }
+  if (c.source !== undefined && !SOURCES.includes(c.source as Source)) throw bad(`${w}.source must be "user", "gmail" or "system".`);
+  if (c.unique && type === "json") throw bad(`${w}: json columns can't be unique.`);
+  const col = c as unknown as Column;
+  if (c.default !== undefined && c.default !== null) {
+    try {
+      checkValue(col, c.default, `${w}.default`);
+    } catch (e) {
+      throw bad(`${w}.default doesn't fit the column: ${e instanceof Error ? e.message : ""}`);
+    }
+    if (type === "ref" || type === "json") throw bad(`${w}: ${type} columns can't have a default.`);
+  }
+  return col;
+}
+
+function levelMap(v: unknown, where: string, roles: Set<string>): Record<string, Level> {
+  if (v === undefined) return {};
+  if (!isObject(v)) throw bad(`${where} must be an object of roles, like {"admin": "all"}.`);
+  for (const [role, level] of Object.entries(v)) {
+    if (!ROLE_RE.test(role)) throw bad(`${where}: the role ${show(role)} must use lowercase letters, digits, "_" or "-".`);
+    if (!LEVELS.includes(level as Level)) throw bad(`${where}.${role} is ${show(level)}. Use "all", "own" or "none".`);
+    roles.add(role);
+  }
+  return v as Record<string, Level>;
+}
+
+function roleColumns(v: unknown, where: string, cols: string[], roles: Set<string>): Record<string, string[]> | undefined {
+  if (v === undefined) return undefined;
+  if (!isObject(v)) throw bad(`${where} must be an object of roles and column lists, like {"agent": ["assigned_to"]}.`);
+  for (const [role, list] of Object.entries(v)) {
+    if (!ROLE_RE.test(role)) throw bad(`${where}: the role ${show(role)} must use lowercase letters, digits, "_" or "-".`);
+    if (!Array.isArray(list) || !list.every((x) => typeof x === "string" && cols.includes(x))) throw bad(`${where}.${role} must list this table's columns.`);
+    roles.add(role);
+  }
+  return v as Record<string, string[]>;
+}
+
+/** Checks formelab.json's "tables". Returns them and the roles they name (for default_role and manage_roles). */
+export function parseTables(v: unknown): { tables: Tables; roles: string[] } {
+  if (!isObject(v)) throw bad(` must be an object of named tables, like {"leads": {"columns": {...}, "access": {...}}}.`);
+  const names = Object.keys(v);
+  if (!names.length) throw bad(" is empty. Remove it, or declare a table.");
+  if (names.length > MAX_TABLES) throw bad(` has ${names.length} tables; the most is ${MAX_TABLES}.`);
+  const roles = new Set<string>();
+  const tables: Tables = {};
+  for (const name of names) {
+    if (!TABLE_RE.test(name)) throw bad(`: the table name ${show(name)} must use lowercase letters, digits or "_", start with a letter and be at most 40 characters.`);
+    const t = v[name];
+    const where = `.${name}`;
+    if (!isObject(t)) throw bad(`${where} must be an object.`);
+    onlyKeys(t, where, ["columns", "indexes", "owner_column", "owner_via", "access", "readonly", "hidden"]);
+    if (!isObject(t.columns) || !Object.keys(t.columns).length) throw bad(`${where}.columns must name at least one column, like {"name": {"type": "text"}}.`);
+    const colNames = Object.keys(t.columns);
+    if (colNames.length > MAX_COLUMNS) throw bad(`${where} has ${colNames.length} columns; the most is ${MAX_COLUMNS}.`);
+    const columns: Record<string, Column> = {};
+    for (const c of colNames) columns[c] = column(c, t.columns[c], where, names);
+    const all = [...colNames, ...SYSTEM_COLUMNS];
+
+    let indexes: string[][] | undefined;
+    if (t.indexes !== undefined) {
+      if (!Array.isArray(t.indexes) || t.indexes.length > MAX_INDEXES) throw bad(`${where}.indexes must be a list of at most ${MAX_INDEXES} column lists, like [["stage"], ["assigned_to", "stage"]].`);
+      indexes = [];
+      const seen = new Set<string>();
+      for (const ix of t.indexes) {
+        if (!Array.isArray(ix) || !ix.length || ix.length > MAX_INDEX_COLUMNS || !ix.every((x) => typeof x === "string" && all.includes(x))) {
+          throw bad(`${where}.indexes: each index is a list of 1 to ${MAX_INDEX_COLUMNS} of this table's columns.`);
+        }
+        if (ix.some((x) => columns[x]?.type === "json")) throw bad(`${where}.indexes: json columns can't be indexed.`);
+        if (new Set(ix).size !== ix.length) throw bad(`${where}.indexes: an index lists a column twice.`);
+        const key = ix.join(",");
+        if (seen.has(key)) throw bad(`${where}.indexes lists [${key}] twice.`);
+        seen.add(key);
+        indexes.push(ix as string[]);
+      }
+    }
+
+    if (t.owner_column !== undefined && t.owner_via !== undefined) throw bad(`${where}: use owner_column or owner_via, not both.`);
+    if (t.owner_column !== undefined) {
+      if (typeof t.owner_column !== "string" || columns[t.owner_column]?.type !== "email") throw bad(`${where}.owner_column must name one of its email columns (the person each row belongs to).`);
+    }
+    if (t.owner_via !== undefined) {
+      if (typeof t.owner_via !== "string" || columns[t.owner_via]?.type !== "ref") throw bad(`${where}.owner_via must name one of its ref columns (a row is yours when the row it points to is yours).`);
+    }
+
+    if (!isObject(t.access)) throw bad(`${where}.access is missing: say who may read, create, update and delete rows, like {"read": {"admin": "all"}}.`);
+    onlyKeys(t.access, `${where}.access`, [...OPS]);
+    const access: Table["access"] = {};
+    for (const op of OPS) access[op] = levelMap(t.access[op], `${where}.access.${op}`, roles);
+    const ownUsed = OPS.some((op) => Object.values(access[op] ?? {}).includes("own"));
+    if (ownUsed && !t.owner_column && !t.owner_via) throw bad(`${where} gives "own" access but has no owner_column or owner_via (how Formelab tells whose row it is).`);
+    for (const op of OPS) if (access[op]?.guest && access[op]!.guest !== "none" && op !== "read") throw bad(`${where}.access.${op}.guest: people who open the app through its public link can only read.`);
+    if (access.read?.guest === "own") throw bad(`${where}.access.read.guest can't be "own": people who open the app through its public link aren't signed in.`);
+
+    tables[name] = {
+      columns,
+      ...(indexes ? { indexes } : {}),
+      ...(t.owner_column !== undefined ? { owner_column: t.owner_column as string } : {}),
+      ...(t.owner_via !== undefined ? { owner_via: t.owner_via as string } : {}),
+      access,
+      ...(t.readonly !== undefined ? { readonly: roleColumns(t.readonly, `${where}.readonly`, colNames, roles) } : {}),
+      ...(t.hidden !== undefined ? { hidden: roleColumns(t.hidden, `${where}.hidden`, colNames, roles) } : {}),
+    };
+  }
+  // owner_via points at a table that itself says whose rows are whose, one hop only.
+  for (const [name, t] of Object.entries(tables)) {
+    if (!t.owner_via) continue;
+    const target = tables[t.columns[t.owner_via]!.table!]!;
+    if (!target.owner_column) throw bad(`.${name}.owner_via points at ${t.columns[t.owner_via]!.table}, which has no owner_column. owner_via goes one step, to a table with an owner_column.`);
+  }
+  roles.delete("guest");
+  return { tables, roles: [...roles] };
+}
+
+// ---------------------------------------------------------------------------
+// Values
+// ---------------------------------------------------------------------------
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * Checks a value against its column and returns what's stored (booleans as 0/1, timestamps as
+ * ms, emails lower-cased, json as text). null is allowed unless the column is required. Throws Error
+ * with a plain reason; callers wrap it with the column's name.
+ */
+export function checkValue(c: Column, v: unknown, _where = ""): string | number | null {
+  if (v === null || v === undefined) {
+    if (c.required) throw new Error("it's required");
+    return null;
+  }
+  switch (c.type) {
+    case "text": {
+      if (typeof v !== "string") throw new Error("it must be text");
+      const max = c.max ?? DEFAULT_TEXT_MAX;
+      if (v.length > max) throw new Error(`it's longer than ${max} characters`);
+      if (c.min !== undefined && v.length < c.min) throw new Error(`it's shorter than ${c.min} characters`);
+      if (c.enum && !c.enum.includes(v)) throw new Error(`it must be one of ${c.enum.join(", ")}`);
+      if (c.pattern && !new RegExp(c.pattern).test(v)) throw new Error("it doesn't match the column's pattern");
+      return v;
+    }
+    case "email": {
+      if (typeof v !== "string") throw new Error("it must be an email address");
+      const e = v.trim().toLowerCase();
+      if (e.length > 254 || !EMAIL_RE.test(e)) throw new Error("it must be an email address");
+      return e;
+    }
+    case "integer":
+    case "real": {
+      if (typeof v !== "number" || !Number.isFinite(v)) throw new Error("it must be a number");
+      if (c.type === "integer" && !Number.isSafeInteger(v)) throw new Error("it must be a whole number");
+      if (c.min !== undefined && v < c.min) throw new Error(`it must be at least ${c.min}`);
+      if (c.max !== undefined && v > c.max) throw new Error(`it must be at most ${c.max}`);
+      return v;
+    }
+    case "boolean":
+      if (typeof v !== "boolean") throw new Error("it must be true or false");
+      return v ? 1 : 0;
+    case "timestamp": {
+      const ms = typeof v === "number" ? v : typeof v === "string" ? Date.parse(v) : NaN;
+      if (!Number.isSafeInteger(Math.round(ms)) || Number.isNaN(ms)) throw new Error("it must be a time: milliseconds since 1970, or a date and time like 2026-12-06T09:30:00Z");
+      return Math.round(ms);
+    }
+    case "date":
+      if (typeof v !== "string" || !DATE_RE.test(v) || Number.isNaN(Date.parse(`${v}T00:00:00Z`)) || new Date(`${v}T00:00:00Z`).toISOString().slice(0, 10) !== v) {
+        throw new Error("it must be a date like 2026-12-06");
+      }
+      return v;
+    case "json": {
+      const s = JSON.stringify(v);
+      if (s.length > MAX_JSON) throw new Error(`it's larger than ${MAX_JSON / 1024} KB`);
+      return s;
+    }
+    case "ref":
+      if (typeof v !== "string" || !/^r_[a-z2-7]{20}$/.test(v)) throw new Error("it must be the id of a row");
+      return v;
+  }
+}
+
+/** A stored value back to what apps see. */
+export function fromStored(c: Column | undefined, v: unknown): unknown {
+  if (v === null || v === undefined || !c) return v ?? null;
+  if (c.type === "boolean") return v === 1;
+  if (c.type === "json") {
+    try {
+      return JSON.parse(v as string);
+    } catch {
+      return null;
+    }
+  }
+  return v;
+}
+
+/** The role's level for an operation on a table (owners and editors: "all"). */
+export function tableLevel(t: Table, op: Op, who: { manages: boolean; guest: boolean; role: string | null; system?: boolean }): Level {
+  if (who.manages || who.system) return "all";
+  const role = who.guest ? "guest" : who.role;
+  if (!role) return "none";
+  return t.access[op]?.[role] ?? "none";
+}

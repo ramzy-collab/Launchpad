@@ -1,3 +1,4 @@
+import { appDataHousekeeping, shards } from "./appdata/store";
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { ctxOf, managementApi } from "./api";
 import { identifyBearer, identifyBrowser } from "./auth";
@@ -447,6 +448,10 @@ export default {
   /** Cron (staging: every minute): background automations. */
   async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     ctx.waitUntil(runScheduled(env));
+    // Hourly: App Data's kept columns and tables, audit retention and row counts (src/appdata/store.ts).
+    if (Date.now() % 3_600_000 < 60_000 && shards(env).length) {
+      ctx.waitUntil(appDataHousekeeping(env).catch((e) => console.error("app data housekeeping failed", e instanceof Error ? e.message : "")));
+    }
   },
   async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(req.url);
