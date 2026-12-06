@@ -8,7 +8,7 @@ import { SERVICES_SPRITE } from "./dashboard/services";
 import { appIcon } from "./icons";
 import { sheetsCallback, sheetsConnect } from "./sheets";
 import { connectedPage, connectorPage, gmailPage } from "./dashboard/connected";
-import { gmailCallback, gmailConnect } from "./gmail";
+import { appGmailAction, appGmailCallback, appGmailConnect, appGmailPage, appGmailStatus, gmailCallback, gmailConnect, gmailRelay } from "./gmail";
 import { runScheduled } from "./automations";
 import { enabledFlags, withFlags } from "./flags";
 import { accountPage, appActivityPage, appResponsesCsv, appSettingsPage, dashboardPage, installPage, keysPage, newAppPage, spacesPage } from "./dashboard/page";
@@ -248,6 +248,8 @@ function signedInHost(requireSignIn: MiddlewareHandler<AppEnv>, routes: (app: Ho
 // Its manifest, icons and service worker (pwa.ts) are public, since browsers fetch them without cookies.
 const webApp = signedInHost(requireSignIn, (app) => {
   app.get("/_auth/callback", appCallback);
+  // Google's return from a sign-in an app started goes on to that app before any sign-in here (gmail.ts).
+  app.use("/connections/gmail/callback", gmailRelay);
   for (const [path, handler] of pwaRoutes) app.get(path, handler);
   app.get("/_assets/share.png", formelabShareImage);
 });
@@ -397,6 +399,7 @@ siteApp.use("*", async (c, next) => {
   }
   const manages = access!.manages;
   c.set("user", who.user);
+  c.set("sessionId", who.sessionId);
   c.set("manages", manages);
   c.set("role", access!.role);
   // Someone opening one of the app's pages counts toward its visitors (admin panel → Metrics).
@@ -408,6 +411,12 @@ siteApp.get("/_platform/sdk.js", () => text(SDK_JS, "text/javascript; charset=ut
 siteApp.get("/_platform/notifications.js", () => text(SDK_NOTIFICATIONS_JS, "text/javascript; charset=utf-8", "public, max-age=300"));
 siteApp.get("/_platform/guide.md", guide);
 siteApp.get("/_platform/manifest.webmanifest", appManifest);
+// Each person's own Gmail for this app, on the app's own host (gmail.ts; behind the app owner's gmail flag).
+siteApp.get("/_platform/gmail", appGmailPage);
+siteApp.post("/_platform/gmail", appGmailAction);
+siteApp.get("/_platform/gmail/connect", appGmailConnect);
+siteApp.get("/_platform/gmail/callback", appGmailCallback);
+siteApp.get("/_api/gmail", appGmailStatus);
 siteApp.all("/_platform/*", notFoundPage);
 siteApp.route("/_api", runtimeApi());
 siteApp.all("/_api", () => jsonError(forbidden("Not an API endpoint.")));

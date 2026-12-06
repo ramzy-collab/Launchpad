@@ -720,8 +720,30 @@ Formelab's Connected apps → Gmail page and lets the app use the mailbox. Decla
 - When the automations change, the owner approves them again on the Gmail page before they run.
 - Patterns can't repeat a group that already repeats, like `(a+)+`.
 - `notify` sends a push notification to the owner.
-- Placeholders: your extracted names, `{{message.subject}}`, `{{message.from}}`, `{{message.from_email}}`, `{{message.from_name}}`, `{{message.date}}`, `{{message.snippet}}`, `{{message.body}}`, `{{message.thread_id}}`, `{{mailbox}}`.
+- Placeholders: your extracted names, `{{message.subject}}`, `{{message.from}}`, `{{message.from_email}}`, `{{message.from_name}}`, `{{message.to}}`, `{{message.cc}}`, `{{message.date}}`, `{{message.internal_date}}` (ms), `{{message.snippet}}`, `{{message.body}}`, `{{message.thread_id}}`, `{{message.id}}`, `{{message.message_id}}`, `{{message.in_reply_to}}`, `{{message.references}}`, `{{mailbox}}` (the receiving address) and `{{mailbox_user}}` (the person whose mailbox it is). Gmail's thread and message ids belong to one mailbox only.
+- `match.mailbox` matches the receiving address, to route by mailbox.
 - Read the saved records in the app with `formelab.kv.list("gmail:lead:")`, and give them an access rule like any record.
+
+#### Each person's own mailbox
+
+To let the people of an app (not just its owner) bring their own Gmail, list their roles under
+`"mailboxes"`. Each person connects, approves the automations and disconnects for themselves, on
+Formelab's page on the app's own address; they never need a Formelab account. Nobody can use or
+give away someone else's mailbox, the app's owner included.
+
+```json
+{
+"records": { "lead": { "prefix": "gmail:lead:", "owner_field": "agent", "read": { "admin": "all", "agent": "own" }, "write": { "admin": "all", "agent": "own" } } },
+"mailboxes": { "roles": ["agent", "admin"], "send": true }
+}
+```
+
+- `roles`: roles whose people may connect their own mailbox. The owner and editors always may.
+- `send`: whether they may also let the app send from it (replies stay dry runs until live sending is on).
+- Someone who loses the role or is removed from the app stops being served at once.
+- Give each person their own records by putting `{{mailbox_user}}` in the key, like `gmail:lead:{{mailbox_user}}:{{message.from_email}}`, with `"owner_field"` set to a field holding `{{mailbox_user}}`.
+- `formelab.gmail.status()` gives the signed-in person's own state: `{ status, email, canSend, liveSending }`, where `status` is `not_allowed`, `not_connected`, `not_in_app`, `needs_approval`, `needs_reconnect` or `active`.
+- `formelab.gmail.open(returnTo)` opens the page (connect, allow sending, approve, disconnect) and comes back to `returnTo`.
 <!-- /flag:gmail -->
 
 ## 5. Patterns

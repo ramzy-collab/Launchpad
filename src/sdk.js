@@ -134,6 +134,14 @@
       set: function (email, role) { return call("PUT", "roles/" + enc(email), { role: role }); },
       remove: function (email) { return call("DELETE", "roles/" + enc(email)); }
     },
+    // The signed-in person's own Gmail for this app ("mailboxes" in formelab.json). Never anyone else's.
+    gmail: {
+      status: function () { return call("GET", "gmail"); },
+      // Formelab's page on this app's address: connect, allow sending, approve, disconnect. Comes back to returnTo.
+      open: function (returnTo) {
+        location.assign("/_platform/gmail?return=" + enc(returnTo || location.pathname + location.search));
+      }
+    },
     // Form answers: anyone who can open the app sends them; only its owner and editors list them.
     responses: {
       submit: function (data) { return call("POST", "responses", data === undefined ? null : data); },

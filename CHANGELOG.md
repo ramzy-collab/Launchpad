@@ -2,6 +2,11 @@
 
 Everything that has changed in Formelab, newest first. Shown in the admin panel under Changelog.
 
+## 2026-12-06
+
+- **Gmail for each person in an app (staging).** An app can let its people bring their own Gmail, not just its owner: list their roles under `"mailboxes"` in `formelab.json` (for example `{"roles": ["agent", "admin"]}`). Each person connects, approves the app's automations, stops or disconnects on a Formelab page at the app's own address (`/_platform/gmail`, or `formelab.gmail.open()` from the app), and never needs a Formelab account: Google's sign-in comes straight back to the app. The app's automations then handle new email in each person's mailbox, with `{{mailbox_user}}` (whose mailbox it is) to keep each person's leads apart, plus the email's Message-ID, In-Reply-To, References, Cc and time. `match.mailbox` routes by receiving address. Only a mailbox's own person can give it to an app or take it away; the app's owner can't use it, and can drop but not send an agent's uncertain email. Someone removed from the app, or moved to a role the app doesn't list, stops being served at once. Real sending needs **Gmail live sending** on for both the person and the app's owner. `formelab.gmail.status()` tells the app the signed-in person's own state. Behind the **Gmail** feature of the app's owner. Design: `docs/specs/2026-12-06-multi-user-gmail.md`.
+- **Test plan:** [Gmail for each person in an app](/test-plans/2026-12-06-gmail-member-mailboxes), 47 browser test cases to hand to Claude Cowork.
+
 ## 2026-12-05
 
 - **Gmail automations on production.** The background check now runs every minute on production too, for joinax.com accounts only. It does nothing until the production Gmail client is added and the **Gmail** feature is turned on for someone; **Gmail live sending** stays off.

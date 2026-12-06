@@ -278,6 +278,10 @@ reassignment without the app doing anything.
 
 ## 7. Migrations (one file, `0035_gmail_members.sql`, additive only)
 
+**Phase 1 needed none.** Whether a grant is a member's is known from the app's owner and the
+mailbox's owner, so `granted_by` was left out, and the callback relay carries the app's host label
+in the OAuth `state` instead of a table. The columns and table below arrive with phases 2 and 3.
+
 ```sql
 ALTER TABLE connection_grants ADD COLUMN granted_by TEXT;          -- NULL = legacy owner grant
 CREATE TABLE gmail_rfc_ids (
@@ -364,7 +368,7 @@ synthetic joinax.com test mailboxes, `gmail_live_send` off until you approve a c
 | Phase | Builds | Acceptance criteria covered |
 |---|---|---|
 | **0. Setup** (no code) | Decisions M1 to M8 made; create 2 or 3 synthetic joinax.com mailboxes and a test AXCRM app with `agent` and `admin` roles | |
-| **1. Member mailboxes** | Migration; `mailboxes` in `formelab.json` (validated at publish); Gmail page on the app's host with the callback relay (4.5); `setGrant` for members; `grantUsable` in poll, run and send; grant cleanup on member removal; new message fields and `mailbox_user`, `match.mailbox`; audits | 1, 2, 9 (reads), 11, 12 |
+| **1. Member mailboxes** (built Dec 6, 2026; [test plan](/test-plans/2026-12-06-gmail-member-mailboxes)) | `mailboxes` in `formelab.json` (validated at publish); Gmail page on the app's host with the callback relay (4.5); `formelab.gmail.status()` and `.open()`; members may grant their own mailbox (`setGrant`); `mailboxUse` re-checked at grant, poll, run and send; grants dropped when a member is removed; app owner may drop but not send an agent's uncertain email; reconnect email points app users to the app; new message fields, `mailbox_user`, `match.mailbox`; audits `gmail_grant` (member), `gmail_grant_removed`, `gmail_denied` | 1, 2, 9 (reads), 11, 12 |
 | **2. Manual send SDK** | `formelab.gmail.status / connect / disconnect / send`; runtime endpoints; conversation write check; immediate send through `sendOne`; Message-ID recorded; outbound appended to the conversation; caps; audits | 3, 4, 8, 9, 10 |
 | **3. Cross-mailbox continuity and assignee sends** | `gmail_rfc_ids`; reply detection by Message-ID; `{{conversation}}`; `reply.from: "assignee:..."` with revalidation before send | 5, 6, 7 |
 | **4. Rollout** | Cowork runs the test plans on staging; controlled live test with two synthetic mailboxes and your approval; production behind the flags, AXCRM agents first | all |

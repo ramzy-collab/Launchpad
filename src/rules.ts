@@ -33,10 +33,17 @@ export interface Sources {
   connectors?: Record<string, Record<string, Level>>;
 }
 
+/** People in the app who may bring their own Gmail mailbox to it (docs/specs/2026-12-06-multi-user-gmail.md). */
+export interface MailboxRule {
+  roles: string[];
+  /** Whether those people may also let the app send from their mailbox. */
+  send?: boolean;
+}
+
 /** Either the one-line open rule (everyone may read and write everything) or rules per record type. */
 export type Rules =
   | { everyone: "all" }
-  | { default_role?: string; manage_roles?: string[]; records: Record<string, RecordRule>; sources?: Sources; automations?: Automations };
+  | { default_role?: string; manage_roles?: string[]; records: Record<string, RecordRule>; sources?: Sources; automations?: Automations; mailboxes?: MailboxRule };
 
 const HINT = "Fix formelab.json and publish again. The guide's Access rules section shows the format.";
 const bad = (message: string) => err(400, "rules_invalid", `formelab.json: ${message}`, HINT);
@@ -129,7 +136,7 @@ export function parseRules(bytes: Uint8Array): Rules {
     return { everyone: "all" };
   }
 
-  onlyKeys(raw, "", ["default_role", "manage_roles", "records", "sources", "automations"]);
+  onlyKeys(raw, "", ["default_role", "manage_roles", "records", "sources", "automations", "mailboxes"]);
   if (raw.automations !== undefined) parseAutomations(raw.automations);
   if (!isObject(raw.records)) throw bad(`it needs "records" (each kind of record and who may see and change it), or {"everyone": "all"}.`);
   const used = new Set<string>();
@@ -164,6 +171,18 @@ export function parseRules(bytes: Uint8Array): Rules {
   if (raw.default_role !== undefined) {
     const role = name(raw.default_role, "default_role");
     if (!used.has(role)) throw bad(`default_role ${show(role)} isn't given access to any record.`);
+  }
+  if (raw.mailboxes !== undefined) {
+    const m = raw.mailboxes;
+    if (!isObject(m)) throw bad(`mailboxes must be an object, like {"roles": ["agent"], "send": true}.`);
+    onlyKeys(m, "mailboxes", ["roles", "send"]);
+    if (!Array.isArray(m.roles) || !m.roles.length) throw bad(`mailboxes.roles must list the roles whose people may connect their own Gmail, like ["agent"].`);
+    for (const role of m.roles) {
+      name(role, "mailboxes.roles");
+      if (role === "guest") throw bad(`mailboxes.roles can't include "guest" (signed-out visitors have no mailbox).`);
+      if (!used.has(role)) throw bad(`mailboxes.roles ${show(role)} isn't given access to any record.`);
+    }
+    if (m.send !== undefined && typeof m.send !== "boolean") throw bad(`mailboxes.send must be true or false.`);
   }
   if (raw.manage_roles !== undefined) {
     if (!Array.isArray(raw.manage_roles)) throw bad(`manage_roles must be a list of roles, like ["manager"].`);

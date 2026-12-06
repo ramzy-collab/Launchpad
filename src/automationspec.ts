@@ -24,7 +24,8 @@ export interface Extract {
 }
 export interface Automation {
   on: Trigger;
-  match?: Partial<Record<Field, string>>;
+  /** Patterns on the email's fields, and on "mailbox" (the receiving address), all of which must match. */
+  match?: Partial<Record<Field | "mailbox", string>>;
   extract?: Record<string, Extract>;
   save?: { key: string; value?: Record<string, unknown>; merge?: boolean; append?: Record<string, Record<string, unknown>> };
   reply?: { body: string; subject?: string; to?: string; once_per: string };
@@ -75,13 +76,13 @@ export function parseAutomations(v: unknown): Automations {
     if (!TRIGGERS.includes(a.on as Trigger)) throw bad(`${w}.on must be "gmail.message" (a new email) or "gmail.reply" (a reply in a thread the app handled).`);
     if (a.match !== undefined) {
       if (!isObject(a.match)) throw bad(`${w}.match must be an object, like {"from": "zillow\\\\.com"}.`);
-      onlyKeys(a.match, `${w}.match`, [...MATCH_FIELDS]);
+      onlyKeys(a.match, `${w}.match`, [...MATCH_FIELDS, "mailbox"]);
       for (const [f, p] of Object.entries(a.match)) pattern(p, `${w}.match.${f}`);
     }
     if (a.extract !== undefined) {
       if (!isObject(a.extract)) throw bad(`${w}.extract must be an object of names and patterns, like {"name": "Name:\\\\s*(.+)"}.`);
       for (const [k, x] of Object.entries(a.extract)) {
-        if (!VAR_RE.test(k) || k === "message" || k === "mailbox") throw bad(`${w}.extract name ${JSON.stringify(k).slice(0, 40)} must be lowercase letters, digits or "_", and not "message" or "mailbox".`);
+        if (!VAR_RE.test(k) || k === "message" || k === "mailbox" || k === "mailbox_user") throw bad(`${w}.extract name ${JSON.stringify(k).slice(0, 40)} must be lowercase letters, digits or "_", and not "message", "mailbox" or "mailbox_user".`);
         const spec = typeof x === "string" ? { in: "body", pattern: x } : x;
         if (!isObject(spec)) throw bad(`${w}.extract.${k} must be a pattern, or {"in": "subject", "pattern": "..."}.`);
         onlyKeys(spec, `${w}.extract.${k}`, ["in", "pattern"]);
