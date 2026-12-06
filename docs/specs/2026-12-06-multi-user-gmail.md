@@ -357,7 +357,7 @@ synthetic joinax.com test mailboxes, `gmail_live_send` off until you approve a c
 | Phase | Builds | Acceptance criteria covered |
 |---|---|---|
 | **0. Setup** (no code) | Decisions M1 to M8 made; create 2 or 3 synthetic joinax.com mailboxes and a test AXCRM app with `agent` and `admin` roles | |
-| **1. Member mailboxes** | Migration; `mailboxes` in `formelab.json` (validated at publish); app-scoped Gmail pages open to app users (4.5); `setGrant` for members; `grantUsable` in poll, run and send; grant cleanup on member removal; Gmail page lists apps you are a member of; new message fields and `mailbox_user`, `match.mailbox`; audits | 1, 2, 9 (reads), 11, 12 |
+| **1. Member mailboxes** | Migration; `mailboxes` in `formelab.json` (validated at publish); app-scoped Gmail pages open to app users (4.5); `setGrant` for members; `grantUsable` in poll, run and send; grant cleanup on member removal; new message fields and `mailbox_user`, `match.mailbox`; audits | 1, 2, 9 (reads), 11, 12 |
 | **2. Manual send SDK** | `formelab.gmail.status / connect / disconnect / send`; runtime endpoints; conversation write check; immediate send through `sendOne`; Message-ID recorded; outbound appended to the conversation; caps; audits | 3, 4, 8, 9, 10 |
 | **3. Cross-mailbox continuity and assignee sends** | `gmail_rfc_ids`; reply detection by Message-ID; `{{conversation}}`; `reply.from: "assignee:..."` with revalidation before send | 5, 6, 7 |
 | **4. Rollout** | Cowork runs the test plans on staging; controlled live test with two synthetic mailboxes and your approval; production behind the flags, AXCRM agents first | all |
