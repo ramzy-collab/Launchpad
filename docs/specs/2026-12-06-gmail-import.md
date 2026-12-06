@@ -1,13 +1,13 @@
 # Gmail import: past emails into an app, and agents' own mailboxes
 
-Status: **design, decisions open (section 13), Dec 6, 2026.** Backlog item E-6 (FL-04) of the
+Status: **design approved (decisions in section 13), Dec 6, 2026.** Backlog item E-6 (FL-04) of the
 [AXCRM platform investigation](2026-12-05-axcrm-platform-investigation.md), plus the mailbox limit
 found while building [scheduled jobs](2026-12-06-scheduled-jobs.md) (section 15 there). Builds on
 [Gmail automations](2026-12-03-background-automation.md), [App Data](2026-12-06-app-data-tables.md)
 and [Actions](2026-12-06-app-actions.md), all built.
 
 Labels: **repo** (read in this repository), **unverified** (general knowledge, not re-checked
-today), **decision** (open, section 13).
+today), **decision** (made by Ramzy, section 13).
 
 ---
 
@@ -214,18 +214,18 @@ All under the management API, owner-checked on the server:
 | Quota abuse or runaway cost | 5,000 threads per import, 20,000 a month per person, one import per mailbox, live first |
 | Sample values lingering | Owner-only, deleted on start, cancel or after 7 days |
 
-## 13. Decisions (open)
+## 13. Decisions (made by Ramzy, Dec 6, 2026)
 
-| # | Question | Options (recommended first) |
+| # | Question | Decision |
 |---|---|---|
-| 1 | Members' mailboxes | **In this phase**: members offer, the owner accepts, sending from each agent's mailbox works / later, separately / never (owner mailboxes only) |
-| 2 | How far back | **90 days** / 30 days / 365 days |
-| 3 | Which mail | **All mail except Sent, Spam and Trash** (old leads are often archived) / Inbox only, like live polling |
-| 4 | What imported messages may do | **Save and actions only; email, notify and schedule dropped** / also let actions schedule jobs |
-| 5 | An old reply asking to stop | **Add the sender to the opt-out list** / ignore history |
-| 6 | Check first | **Required**: an import starts only from a dry run of the last 24 hours / optional |
-| 7 | Examples in the dry run | **Up to 10, owner only, deleted after 7 days or on start** / counts only |
-| 8 | Disconnect and undo | **Rows stay on disconnect; Undo removes rows the import added and nobody changed** / no undo / delete imported rows on disconnect |
+| 1 | Members' mailboxes | **In this phase**: members offer their mailbox, the owner accepts, either can end it; sending from each agent's mailbox works |
+| 2 | How far back | **90 days** per import |
+| 3 | Which mail | **All mail except Sent, Spam and Trash**, limited to the chosen senders and dates |
+| 4 | What imported messages may do | **Save and actions only**: `email`, `notify` and `schedule` dropped and counted |
+| 5 | An old reply asking to stop | **Adds the sender to the opt-out list** (owner can undo) |
+| 6 | Check first | **Required**: an import starts only from a dry run of the last 24 hours with the same choices |
+| 7 | Examples in the dry run | **Up to 10, mailbox owner only**, deleted on start, cancel or after 7 days |
+| 8 | Disconnect and undo | **Rows stay on disconnect; Undo import** removes rows the import added and nobody changed since |
 
 ## 14. Build plan (one PR)
 
