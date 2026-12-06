@@ -4,7 +4,7 @@ import type { Env } from "../env";
 import { now } from "../env";
 import { ApiError, err } from "../errors";
 import { flagOnForOwner } from "../flags";
-import type { Who } from "../rules";
+import type { Rules, Who } from "../rules";
 import type { SiteRow } from "../sites";
 import { b64decode, b64url, sortableId } from "../util";
 import { checkValue, fromStored, PERSON_COLUMNS, roleEntry, SYSTEM_COLUMNS, tableLevel, type Column, type Op, type Table, type Tables } from "./schema";
@@ -42,10 +42,12 @@ export interface AppDb {
   tables: Tables;
   db: D1Database;
   key: string;
+  /** Tables whose rows can be shared for a while with access grants (formelab.json "grants"). */
+  grants: Set<string>;
 }
 
-/** The app's tables, if it has any and Tables is on for its owner. */
-export async function openDb(env: Env, site: Pick<SiteRow, "id" | "owner_email">): Promise<AppDb> {
+/** The app's tables, if it has any and Tables is on for its owner. `rules` turns on its access grants. */
+export async function openDb(env: Env, site: Pick<SiteRow, "id" | "owner_email">, rules?: Rules | null): Promise<AppDb> {
   if (!(await flagOnForOwner(env, "app_tables", site.owner_email))) {
     throw err(404, "not_available", "Tables aren't available to this app.", "Ask a Formelab admin to turn on Tables for the app's owner.");
   }
@@ -53,7 +55,8 @@ export async function openDb(env: Env, site: Pick<SiteRow, "id" | "owner_email">
   if (!row) throw err(404, "no_tables", "This app has no tables.", "Declare them in formelab.json (\"tables\") and publish the app again.");
   const db = shardDb(env, row.shard);
   await ensureShard(db, row.shard);
-  return { env, site, row, tables: schemaOf(row), db, key: row.site_key };
+  const grants = new Set(rules && "records" in rules ? Object.keys(rules.grants ?? {}) : []);
+  return { env, site, row, tables: schemaOf(row), db, key: row.site_key, grants };
 }
 
 // ---------------------------------------------------------------------------
@@ -97,30 +100,45 @@ export function visibleColumns(t: Table, c: Caller): string[] {
   return [...SYSTEM_COLUMNS, ...Object.keys(t.columns)].filter((n) => !hidden.has(n) && !(c.via === "ai" && t.columns[n]?.source === "gmail"));
 }
 
-const colOf = (t: Table, name: string): Column | undefined => (Object.hasOwn(SYSTEM, name) ? SYSTEM[name] : t.columns[name]);
+export const colOf = (t: Table, name: string): Column | undefined => (Object.hasOwn(SYSTEM, name) ? SYSTEM[name] : t.columns[name]);
 
-function level(t: Table, op: Op, c: Caller) {
+export function level(t: Table, op: Op, c: Caller) {
   return tableLevel(t, op, { manages: c.who.manages, guest: c.who.guest, role: c.who.role, system: platform(c) });
 }
 
-/** SQL limiting rows to the caller's own, for "own" access. */
-function ownerPredicate(a: AppDb, t: Table, c: Caller): { sql: string; binds: unknown[] } {
+const nameOf = (a: AppDb, t: Table) => Object.keys(a.tables).find((n) => a.tables[n] === t)!;
+
+/**
+ * Rows of a table with an owner_column that are the person's: theirs, or shared with them by an
+ * unexpired access grant (section 8 of the actions spec) at `op` level ("write" grants include "read").
+ */
+function ownedRows(a: AppDb, tname: string, email: string, op: "read" | "write", grants = true): Compiled {
+  const t = a.tables[tname]!;
+  if (!grants || !a.grants.has(tname)) return { sql: `${q(t.owner_column!)} = ?`, binds: [email] };
+  return {
+    sql: `(${q(t.owner_column!)} = ? OR ${q("id")} IN (SELECT row_id FROM _grants WHERE site_key = ? AND tbl = ? AND email = ? AND expires_at > ? AND level IN (SELECT value FROM json_each(?))))`,
+    binds: [email, a.key, tname, email, now(), JSON.stringify(op === "read" ? ["read", "write"] : ["write"])],
+  };
+}
+
+/** SQL limiting rows to the caller's own, for "own" access: through owner_column, or the row owner_via points at. */
+export function ownerPredicate(a: AppDb, t: Table, c: Caller, op: "read" | "write" = "read", grants = true): Compiled {
   const email = c.who.email;
   if (!email) return { sql: "0", binds: [] };
-  if (t.owner_column) return { sql: `${q(t.owner_column)} = ?`, binds: [email] };
-  const ref = t.columns[t.owner_via!]!;
-  const parent = a.tables[ref.table!]!;
-  return { sql: `${q(t.owner_via!)} IN (SELECT ${q("id")} FROM ${q(tableName(a.key, ref.table!))} WHERE ${q(parent.owner_column!)} = ?)`, binds: [email] };
+  if (t.owner_column) return ownedRows(a, nameOf(a, t), email, op, grants);
+  const parent = t.columns[t.owner_via!]!.table!;
+  const p = ownedRows(a, parent, email, op, grants);
+  return { sql: `${q(t.owner_via!)} IN (SELECT ${q("id")} FROM ${q(tableName(a.key, parent))} WHERE ${p.sql})`, binds: p.binds };
 }
 
 /** The read filter for a table: null when the caller can't read it at all. */
-function readFilter(a: AppDb, t: Table, c: Caller): { sql: string; binds: unknown[] } | null {
+export function readFilter(a: AppDb, t: Table, c: Caller): Compiled | null {
   const l = level(t, "read", c);
   if (l === "none") return null;
   return l === "own" ? ownerPredicate(a, t, c) : { sql: "1", binds: [] };
 }
 
-function out(t: Table, raw: Record<string, unknown>, visible: string[]): Record<string, unknown> {
+export function out(t: Table, raw: Record<string, unknown>, visible: string[]): Record<string, unknown> {
   const row: Record<string, unknown> = {};
   for (const n of visible) if (n in raw) row[n] = fromStored(colOf(t, n), raw[n]);
   return row;
@@ -131,7 +149,7 @@ function out(t: Table, raw: Record<string, unknown>, visible: string[]): Record<
 // ---------------------------------------------------------------------------
 
 /** A filter value as stored, or a refusal naming where it came from. */
-function filterValue(col: Column, v: unknown, where: string): string | number {
+export function filterValue(col: Column, v: unknown, where: string): string | number {
   const fail = (what: string) => bad(`${where} must be ${what}.`);
   switch (col.type) {
     case "integer":
@@ -157,7 +175,7 @@ function filterValue(col: Column, v: unknown, where: string): string | number {
 
 const OPERATORS = ["eq", "ne", "in", "lt", "lte", "gt", "gte", "null", "prefix"] as const;
 
-interface Compiled {
+export interface Compiled {
   sql: string;
   binds: unknown[];
 }
@@ -170,7 +188,7 @@ function usable(t: Table, c: Caller, name: string, where: string): Column {
   return col;
 }
 
-function compileWhere(t: Table, c: Caller, where: unknown): Compiled {
+export function compileWhere(t: Table, c: Caller, where: unknown): Compiled {
   if (where === undefined || where === null) return { sql: "1", binds: [] };
   if (!isObject(where)) throw bad("where must be an object of columns, like {\"stage\": \"new\"}.");
   let conditions = 0;
@@ -470,16 +488,21 @@ export async function count(a: AppDb, c: Caller, tname: unknown, query: unknown 
   return results.map((r) => ({ [g]: fromStored(col, r.g), count: r.n }));
 }
 
-/** A row's change history (managers only): who changed which columns when. Values are never kept. */
+/** A row's change history (managers only): who changed which columns when. Values are kept only for an action's "audit" columns. */
 export async function history(a: AppDb, c: Caller, tname: unknown, id: unknown) {
   const [name] = table(a, tname);
   if (!c.who.manages) throw notAllowed("Only the app's owner and editors can see a row's history.");
   if (typeof id !== "string" || !id) throw bad("id must be a row's id.");
   const { results } = await a.db
-    .prepare(`SELECT at, actor, via, client, op, columns FROM ${q(auditName(a.key))} WHERE tbl = ? AND row_id = ? ORDER BY at DESC, id DESC LIMIT 100`)
+    .prepare(`SELECT at, actor, via, client, op, columns, vals, outcome FROM ${q(auditName(a.key))} WHERE tbl = ? AND row_id = ? ORDER BY at DESC, id DESC LIMIT 100`)
     .bind(name, id)
-    .all<{ at: number; actor: string; via: string; client: string | null; op: string; columns: string | null }>();
-  return results.map((r) => ({ ...r, columns: r.columns ? (JSON.parse(r.columns) as string[]) : [] }));
+    .all<{ at: number; actor: string; via: string; client: string | null; op: string; columns: string | null; vals: string | null; outcome: string | null }>();
+  return results.map((r) => ({
+    ...r,
+    columns: r.columns ? (JSON.parse(r.columns) as string[]) : [],
+    vals: r.vals ? (JSON.parse(r.vals) as Record<string, [unknown, unknown]>) : null,
+    outcome: r.outcome ?? "ok",
+  }));
 }
 
 // ---------------------------------------------------------------------------
@@ -567,8 +590,8 @@ function planWrite(a: AppDb, c: Caller, item: unknown, i: number): Planned {
       return null;
     }
     if (stored[via] === null) throw notAllowed(`You can only ${verb} ${tname} rows linked to a ${t.columns[via]!.table} row of yours.`);
-    const parent = a.tables[t.columns[via]!.table!]!;
-    return { sql: `EXISTS (SELECT 1 FROM ${q(tableName(a.key, t.columns[via]!.table!))} WHERE ${q("id")} = ? AND ${q(parent.owner_column!)} = ?)`, binds: [stored[via], c.who.email] };
+    const p = ownedRows(a, t.columns[via]!.table!, c.who.email!, "write");
+    return { sql: `EXISTS (SELECT 1 FROM ${q(tableName(a.key, t.columns[via]!.table!))} WHERE ${q("id")} = ? AND ${p.sql})`, binds: [stored[via], ...p.binds] };
   };
 
   if (op === "insert") {
@@ -585,7 +608,7 @@ function planWrite(a: AppDb, c: Caller, item: unknown, i: number): Planned {
 
   if (typeof item.id !== "string" || !item.id) throw bad(`Write ${i + 1}: id must be a row's id.`);
   const id = item.id;
-  const scope = lv === "own" ? ownerPredicate(a, t, c) : { sql: "1", binds: [] };
+  const scope = lv === "own" ? ownerPredicate(a, t, c, "write") : { sql: "1", binds: [] };
   const probe = async () =>
     !!(await a.db.prepare(`SELECT 1 FROM ${T} WHERE ${q("id")} = ? AND ${scope.sql}`).bind(id, ...scope.binds).first());
   const version: Compiled = ifVersion !== undefined ? { sql: `${q("_version")} = ?`, binds: [ifVersion] } : { sql: "1", binds: [] };
@@ -622,11 +645,11 @@ async function explain(a: AppDb, p: Planned, i: number, batch: boolean): Promise
 }
 
 /** Maps a constraint error from D1 to what the caller did wrong. */
-function constraintError(a: AppDb, message: string, planned: Planned[]): ApiError | null {
+export function constraintError(a: AppDb, message: string, deletes: boolean): ApiError | null {
   const unique = /UNIQUE constraint failed: t_[a-z2-7]{10}_([a-z0-9_]+)\.([a-z0-9_]+)/.exec(message);
   if (unique) return err(409, "duplicate", `Another ${unique[1]} row already has this ${unique[2]}.`, `${unique[1]}.${unique[2]} must be unique. Use a different value, or update the existing row.`, { table: unique[1], column: unique[2] });
   if (/FOREIGN KEY constraint failed/.test(message)) {
-    if (planned.some((p) => p.op === "delete")) {
+    if (deletes) {
       return err(409, "in_use", "Other rows link to this row, so it can't be deleted.", "Delete or change the rows that link to it first.");
     }
     return bad("A link (ref) column names a row that doesn't exist.", "Use the id of an existing row in the table the column links to.");
@@ -667,7 +690,7 @@ export async function write(a: AppDb, c: Caller, items: unknown, single = false)
       const i = Number(item[1]) - 1;
       throw await explain(a, planned[i]!, i, !single);
     }
-    const mapped = constraintError(a, message, planned);
+    const mapped = constraintError(a, message, planned.some((p) => p.op === "delete"));
     if (mapped) throw mapped;
     console.error("app data write failed", message);
     throw err(500, "internal", "Formelab couldn't save this.", "Try again.");

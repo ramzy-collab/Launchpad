@@ -782,6 +782,53 @@ describe("Gmail: automations saving into tables (App Data)", () => {
     expect(await publish(TABLE_RULES({ thread: "{{name}}" }))).toMatch(/must be exactly "\{\{message\.thread_id\}\}"/);
   });
 
+  it("runs an action as the system role, where a precondition not met is a normal outcome", async () => {
+    const base = TABLE_RULES() as Record<string, unknown> & { automations: Record<string, Record<string, unknown>> };
+    const rules = {
+      ...base,
+      actions: {
+        create_lead: {
+          description: "Make a lead from an email.",
+          input: { thread: { type: "text", required: true, max: 64 }, name: { type: "text", max: 120 }, phone: { type: "text", max: 40, source: "gmail" } },
+          roles: { system: "all" },
+          // One lead per person: a second inquiry from the same name is left alone.
+          require: [{ not_exists: { table: "leads", where: { name: "{{input.name}}" } } }],
+          do: [{ insert: "leads", values: { thread: "{{input.thread}}", name: "{{input.name}}", phone: "{{input.phone}}" } }],
+        },
+      },
+      automations: {
+        new_lead: { ...base.automations.new_lead, save: undefined, action: { name: "create_lead", input: { thread: "{{message.thread_id}}", name: "{{name}}", phone: "{{phone}}" } } },
+      },
+    };
+    const { siteId, rows } = await ready(JSON.parse(JSON.stringify(rules)));
+    arrive(lead("a1"));
+    await tick();
+    arrive({ ...lead("a2"), internalDate: Date.now() + 2000 });
+    await tick();
+    expect((await runs(siteId)).map((r) => r.status)).toEqual(["done", "done"]);
+    const all = await rows();
+    expect(all).toHaveLength(1);
+    expect(all[0]).toMatchObject({ thread: "t-a1", name: "Grace Hopper", phone: "617-555-0100", created_by: "formelab:automation:new_lead" });
+  });
+
+  it("refuses at publish an action step that isn't the system's, or takes the email's text into a plain input", async () => {
+    const s = await setup();
+    await call(`/_api/admin/features/app_tables/users`, { as: OWNER, method: "POST", json: { email: s.me } });
+    const publish = async (rules: unknown) => {
+      const res = await publishZip(s.me, s.ns, "crm", { "index.html": ICON_PAGE("crm"), "formelab.json": JSON.stringify(rules) });
+      return res.status === 400 ? (await res.json<{ error: { message: string } }>()).error.message : String(res.status);
+    };
+    const base = TABLE_RULES() as { tables: unknown };
+    const act = (roles: unknown, input: unknown) => ({
+      tables: base.tables,
+      actions: { make: { description: "x", input: { thread: { type: "text", required: true } }, roles, do: [{ insert: "leads", values: { thread: "{{input.thread}}" } }] } },
+      automations: { a: { on: "gmail.message", action: { name: "make", input } } },
+    });
+    expect(await publish(act({ agent: "all" }, { thread: "{{message.thread_id}}" }))).toMatch(/must give "system": "all"/);
+    expect(await publish(act({ system: "all" }, { thread: "{{message.body}}" }))).toMatch(/holds the email's own text/);
+    expect(await publish(act({ system: "all" }, {}))).toMatch(/must give thread/);
+  });
+
   it("a value the table refuses fails the run at once and tells the owner", async () => {
     const { siteId, rows } = await ready(TABLE_RULES({ score: "{{name}}" }));
     arrive(lead("bad-1"));

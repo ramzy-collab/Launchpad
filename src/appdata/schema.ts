@@ -67,58 +67,60 @@ function onlyKeys(o: Record<string, unknown>, where: string, allowed: string[]) 
 }
 
 /** The same safety check automations use: a repeated group that itself repeats can take forever. */
-function pattern(v: unknown, where: string): string {
-  if (typeof v !== "string" || !v || v.length > MAX_PATTERN) throw bad(`${where} must be a pattern (a regular expression) of 1 to ${MAX_PATTERN} characters.`);
+export function pattern(v: unknown, where: string, fail: (m: string) => Error = bad): string {
+  if (typeof v !== "string" || !v || v.length > MAX_PATTERN) throw fail(`${where} must be a pattern (a regular expression) of 1 to ${MAX_PATTERN} characters.`);
   try {
     new RegExp(v);
   } catch {
-    throw bad(`${where} isn't a valid regular expression.`);
+    throw fail(`${where} isn't a valid regular expression.`);
   }
-  if (/\([^()]*[+*}][^()]*\)[+*{]/.test(v)) throw bad(`${where} repeats a group that already repeats, like (a+)+. Simplify it.`);
+  if (/\([^()]*[+*}][^()]*\)[+*{]/.test(v)) throw fail(`${where} repeats a group that already repeats, like (a+)+. Simplify it.`);
   return v;
 }
 
-function column(name: string, c: unknown, where: string, tableNames: string[]): Column {
+/** One column (or, for actions and queries, one input field) checked; `where` names its place in formelab.json. */
+export function parseColumn(name: string, c: unknown, where: string, tableNames: string[], fail: (m: string) => Error = bad, extraKeys: string[] = []): Column {
   if (!COLUMN_RE.test(name) || (SYSTEM_COLUMNS as readonly string[]).includes(name)) {
-    throw bad(`${where}: the column name ${show(name)} must use lowercase letters, digits or "_", start with a letter, be at most 40 characters, and not be ${SYSTEM_COLUMNS.join(", ")}.`);
+    throw fail(`${where}: the column name ${show(name)} must use lowercase letters, digits or "_", start with a letter, be at most 40 characters, and not be ${SYSTEM_COLUMNS.join(", ")}.`);
   }
-  const w = `${where}.columns.${name}`;
-  if (!isObject(c)) throw bad(`${w} must be an object, like {"type": "text"}.`);
-  onlyKeys(c, w, ["type", "required", "default", "unique", "max", "min", "enum", "pattern", "table", "on_delete", "source"]);
+  const w = `${where}.${name}`;
+  if (!isObject(c)) throw fail(`${w} must be an object, like {"type": "text"}.`);
+  const keys = ["type", "required", "default", "unique", "max", "min", "enum", "pattern", "table", "on_delete", "source", ...extraKeys];
+  for (const k of Object.keys(c)) if (!keys.includes(k)) throw fail(`${w}.${k} isn't a known setting. Use ${keys.map((a) => `"${a}"`).join(", ")}.`);
   const type = c.type as ColumnType;
-  if (!TYPES.includes(type)) throw bad(`${w}.type is ${show(c.type)}. Use ${TYPES.map((t) => `"${t}"`).join(", ")}.`);
-  for (const k of ["required", "unique"] as const) if (c[k] !== undefined && typeof c[k] !== "boolean") throw bad(`${w}.${k} must be true or false.`);
-  for (const k of ["max", "min"] as const) if (c[k] !== undefined && (typeof c[k] !== "number" || !Number.isFinite(c[k]))) throw bad(`${w}.${k} must be a number.`);
-  if ((c.max !== undefined || c.min !== undefined) && !["text", "integer", "real"].includes(type)) throw bad(`${w}: max and min are for text, integer and real columns.`);
-  if (type === "text" && c.max !== undefined && ((c.max as number) < 1 || (c.max as number) > MAX_TEXT)) throw bad(`${w}.max must be 1 to ${MAX_TEXT}.`);
+  if (!TYPES.includes(type)) throw fail(`${w}.type is ${show(c.type)}. Use ${TYPES.map((t) => `"${t}"`).join(", ")}.`);
+  for (const k of ["required", "unique"] as const) if (c[k] !== undefined && typeof c[k] !== "boolean") throw fail(`${w}.${k} must be true or false.`);
+  for (const k of ["max", "min"] as const) if (c[k] !== undefined && (typeof c[k] !== "number" || !Number.isFinite(c[k]))) throw fail(`${w}.${k} must be a number.`);
+  if ((c.max !== undefined || c.min !== undefined) && !["text", "integer", "real"].includes(type)) throw fail(`${w}: max and min are for text, integer and real columns.`);
+  if (type === "text" && c.max !== undefined && ((c.max as number) < 1 || (c.max as number) > MAX_TEXT)) throw fail(`${w}.max must be 1 to ${MAX_TEXT}.`);
   if (c.enum !== undefined) {
-    if (type !== "text") throw bad(`${w}.enum is for text columns.`);
+    if (type !== "text") throw fail(`${w}.enum is for text columns.`);
     if (!Array.isArray(c.enum) || !c.enum.length || c.enum.length > 100 || !c.enum.every((x) => typeof x === "string" && x.length > 0 && x.length <= 100)) {
-      throw bad(`${w}.enum must be a list of 1 to 100 texts.`);
+      throw fail(`${w}.enum must be a list of 1 to 100 texts.`);
     }
-    if (new Set(c.enum).size !== c.enum.length) throw bad(`${w}.enum lists a value twice.`);
+    if (new Set(c.enum).size !== c.enum.length) throw fail(`${w}.enum lists a value twice.`);
   }
   if (c.pattern !== undefined) {
-    if (type !== "text") throw bad(`${w}.pattern is for text columns.`);
-    pattern(c.pattern, `${w}.pattern`);
+    if (type !== "text") throw fail(`${w}.pattern is for text columns.`);
+    pattern(c.pattern, `${w}.pattern`, fail);
   }
   if (type === "ref") {
-    if (typeof c.table !== "string" || !tableNames.includes(c.table)) throw bad(`${w}.table must name one of this app's tables (${tableNames.join(", ")}).`);
-    if (c.on_delete !== undefined && !["restrict", "cascade", "set_null"].includes(c.on_delete as string)) throw bad(`${w}.on_delete must be "restrict", "cascade" or "set_null".`);
-    if (c.on_delete === "set_null" && c.required) throw bad(`${w}: a required column can't be set to empty when its row is deleted. Use "restrict" or "cascade".`);
+    if (typeof c.table !== "string" || !tableNames.includes(c.table)) throw fail(`${w}.table must name one of this app's tables (${tableNames.join(", ")}).`);
+    if (c.on_delete !== undefined && !["restrict", "cascade", "set_null"].includes(c.on_delete as string)) throw fail(`${w}.on_delete must be "restrict", "cascade" or "set_null".`);
+    if (c.on_delete === "set_null" && c.required) throw fail(`${w}: a required column can't be set to empty when its row is deleted. Use "restrict" or "cascade".`);
   } else if (c.table !== undefined || c.on_delete !== undefined) {
-    throw bad(`${w}: table and on_delete are for ref columns.`);
+    throw fail(`${w}: table and on_delete are for ref columns.`);
   }
-  if (c.source !== undefined && !SOURCES.includes(c.source as Source)) throw bad(`${w}.source must be "user", "gmail" or "system".`);
-  if (c.unique && type === "json") throw bad(`${w}: json columns can't be unique.`);
+  if (c.source !== undefined && !SOURCES.includes(c.source as Source)) throw fail(`${w}.source must be "user", "gmail" or "system".`);
+  if (c.unique && type === "json") throw fail(`${w}: json columns can't be unique.`);
   const col = c as unknown as Column;
   if (c.default !== undefined && c.default !== null) {
     try {
       checkValue(col, c.default, `${w}.default`);
     } catch (e) {
-      throw bad(`${w}.default doesn't fit the column: ${e instanceof Error ? e.message : ""}`);
+      throw fail(`${w}.default doesn't fit the column: ${e instanceof Error ? e.message : ""}`);
     }
-    if (type === "ref" || type === "json") throw bad(`${w}: ${type} columns can't have a default.`);
+    if (type === "ref" || type === "json") throw fail(`${w}: ${type} columns can't have a default.`);
   }
   return col;
 }
@@ -163,7 +165,7 @@ export function parseTables(v: unknown): { tables: Tables; roles: string[] } {
     const colNames = Object.keys(t.columns);
     if (colNames.length > MAX_COLUMNS) throw bad(`${where} has ${colNames.length} columns; the most is ${MAX_COLUMNS}.`);
     const columns: Record<string, Column> = {};
-    for (const c of colNames) columns[c] = column(c, t.columns[c], where, names);
+    for (const c of colNames) columns[c] = parseColumn(c, t.columns[c], `${where}.columns`, names);
     const all = [...colNames, ...SYSTEM_COLUMNS];
 
     let indexes: string[][] | undefined;

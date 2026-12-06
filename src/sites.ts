@@ -716,6 +716,15 @@ export async function accessOfSite(env: Env, site: SiteRow): Promise<StoredAcces
  * The app's access rules, or null when it has none. Apps published with rules before they were
  * kept in sites.rules have them read from the live formelab.json once.
  */
+/** The names of actions a publish adds, changes or removes, compared with the live version's rules. */
+async function changedActions(env: Env, existing: SiteRow | null, next: Rules | null): Promise<string[]> {
+  const after = next && "records" in next ? (next.actions ?? {}) : {};
+  const prev = existing ? await rulesOfSite(env, existing).catch(() => null) : null;
+  const before = prev && "records" in prev ? (prev.actions ?? {}) : {};
+  const names = new Set([...Object.keys(before), ...Object.keys(after)]);
+  return [...names].filter((n) => JSON.stringify(before[n] ?? null) !== JSON.stringify(after[n] ?? null)).sort().slice(0, 40);
+}
+
 export async function rulesOfSite(env: Env, site: SiteRow): Promise<Rules | null> {
   if (site.rules) return JSON.parse(site.rules) as Rules;
   if (!site.access || !(JSON.parse(site.access) as StoredAccess).rules) return null;
@@ -818,6 +827,8 @@ export async function publishSite(ctx: Ctx, input: PublishInput) {
     if (dataPlan?.lost.length && (ownerEmail !== user.email || input.confirmSchema !== dataPlan.confirmHash)) throw confirmSchema(dataPlan, ownerEmail === user.email);
     if (dataPlan && !dataPlan.changed) dataPlan = null;
   }
+  // Actions added or changed show in the app's Activity, so owners see what an editor changed (actions spec, decision 3).
+  const actionsChanged = await changedActions(env, existing, access.rules);
   const hostLabel = existing?.host_label ?? (await newHostLabel(env, label, mount));
   const prefix = versionPrefix({ id, current_version: version });
   let totalBytes = 0;
@@ -917,6 +928,7 @@ export async function publishSite(ctx: Ctx, input: PublishInput) {
     bytes: totalBytes,
     ...(confirmedPublic ? { confirmedPublic: true } : {}),
     ...(dataPlan?.lost.length ? { removedData: dataPlan.lost } : {}),
+    ...(actionsChanged.length ? { actionsChanged } : {}),
   });
   const held = existing ? [] : await notifyShared(ctx, row, allowed ?? [], editors ?? []);
   const site = siteView(env, row, ctx.requestUrl);

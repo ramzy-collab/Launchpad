@@ -1,0 +1,560 @@
+{
+  "default_role": "agent",
+  "manage_roles": [
+    "admin"
+  ],
+  "timezone": "America/New_York",
+  "tables": {
+    "leads": {
+      "owner_column": "assigned_to",
+      "columns": {
+        "assigned_to": {
+          "type": "email"
+        },
+        "display_name": {
+          "type": "text",
+          "max": 120
+        },
+        "stage": {
+          "type": "text",
+          "enum": [
+            "new",
+            "contacted",
+            "showing",
+            "applied",
+            "won",
+            "lost"
+          ],
+          "default": "new"
+        },
+        "opted_out": {
+          "type": "boolean",
+          "default": false
+        },
+        "last_contact": {
+          "type": "timestamp"
+        },
+        "inquiry_thread": {
+          "type": "text",
+          "max": 64,
+          "unique": true
+        },
+        "prospect_email": {
+          "type": "email",
+          "source": "gmail"
+        }
+      },
+      "indexes": [
+        [
+          "stage"
+        ]
+      ],
+      "access": {
+        "read": {
+          "admin": "all",
+          "agent": "own"
+        },
+        "create": {
+          "admin": "all"
+        },
+        "update": {
+          "admin": "all"
+        },
+        "delete": {
+          "admin": "all"
+        }
+      }
+    },
+    "notes": {
+      "owner_via": "lead_id",
+      "columns": {
+        "lead_id": {
+          "type": "ref",
+          "table": "leads",
+          "on_delete": "cascade",
+          "required": true
+        },
+        "text": {
+          "type": "text",
+          "required": true,
+          "max": 4000
+        }
+      },
+      "access": {
+        "read": {
+          "admin": "all",
+          "agent": "own"
+        },
+        "create": {
+          "admin": "all"
+        },
+        "update": {
+          "admin": "all"
+        },
+        "delete": {
+          "admin": "all"
+        }
+      }
+    },
+    "showings": {
+      "owner_via": "lead_id",
+      "columns": {
+        "lead_id": {
+          "type": "ref",
+          "table": "leads",
+          "on_delete": "cascade",
+          "required": true
+        },
+        "at": {
+          "type": "timestamp",
+          "required": true
+        },
+        "status": {
+          "type": "text",
+          "enum": [
+            "invited",
+            "confirmed",
+            "declined"
+          ],
+          "default": "invited"
+        }
+      },
+      "access": {
+        "read": {
+          "admin": "all",
+          "agent": "own"
+        }
+      }
+    }
+  },
+  "actions": {
+    "update_lead_stage": {
+      "description": "Move a lead to another pipeline stage.",
+      "input": {
+        "lead_id": {
+          "type": "ref",
+          "table": "leads",
+          "required": true
+        },
+        "stage": {
+          "type": "text",
+          "enum": [
+            "contacted",
+            "showing",
+            "applied",
+            "won",
+            "lost"
+          ],
+          "required": true
+        },
+        "reason": {
+          "type": "text",
+          "max": 500
+        }
+      },
+      "roles": {
+        "admin": "all",
+        "agent": "own"
+      },
+      "subject": "lead_id",
+      "require": [
+        {
+          "transition": {
+            "column": "stage",
+            "to": "{{input.stage}}",
+            "allowed": {
+              "new": [
+                "contacted",
+                "lost"
+              ],
+              "contacted": [
+                "showing",
+                "lost"
+              ],
+              "showing": [
+                "applied",
+                "lost"
+              ],
+              "applied": [
+                "won",
+                "lost"
+              ]
+            }
+          },
+          "message": "A lead can't move from {{subject.stage}} to {{input.stage}}."
+        },
+        {
+          "where": {
+            "opted_out": false
+          },
+          "message": "This lead opted out."
+        },
+        {
+          "input": {
+            "stage": "lost"
+          },
+          "then_required": [
+            "reason"
+          ],
+          "message": "Say why the lead was lost."
+        }
+      ],
+      "do": [
+        {
+          "update": "subject",
+          "set": {
+            "stage": "{{input.stage}}",
+            "last_contact": "{{now}}"
+          }
+        },
+        {
+          "insert": "notes",
+          "values": {
+            "lead_id": "{{input.lead_id}}",
+            "text": "Stage: {{subject.stage}} to {{input.stage}}. {{input.reason}}"
+          },
+          "if": {
+            "input.reason": {
+              "null": false
+            }
+          }
+        }
+      ],
+      "audit": [
+        "stage"
+      ],
+      "returns": {
+        "lead": "subject",
+        "day": "{{today}}"
+      },
+      "idempotent": true
+    },
+    "add_lead_note": {
+      "description": "Add a note to a lead.",
+      "input": {
+        "lead_id": {
+          "type": "ref",
+          "table": "leads",
+          "required": true
+        },
+        "text": {
+          "type": "text",
+          "required": true,
+          "max": 4000
+        }
+      },
+      "roles": {
+        "admin": "all",
+        "agent": "own"
+      },
+      "subject": "lead_id",
+      "do": [
+        {
+          "insert": "notes",
+          "values": {
+            "lead_id": "{{input.lead_id}}",
+            "text": "{{input.text}}"
+          },
+          "as": "note"
+        }
+      ],
+      "returns": {
+        "note": "inserted.note"
+      }
+    },
+    "assign_lead": {
+      "description": "Give a lead to an agent.",
+      "input": {
+        "lead_id": {
+          "type": "ref",
+          "table": "leads",
+          "required": true
+        },
+        "assignee": {
+          "type": "email",
+          "required": true
+        }
+      },
+      "roles": {
+        "admin": "all"
+      },
+      "subject": "lead_id",
+      "require": [
+        {
+          "exists": {
+            "table": "members",
+            "where": {
+              "email": "{{input.assignee}}",
+              "role": "agent"
+            }
+          },
+          "message": "{{input.assignee}} isn't an agent in this app."
+        }
+      ],
+      "do": [
+        {
+          "update": "subject",
+          "set": {
+            "assigned_to": "{{input.assignee}}"
+          }
+        },
+        {
+          "notify": {
+            "to": "{{input.assignee}}",
+            "title": "New lead: {{subject.display_name}}"
+          }
+        }
+      ],
+      "returns": "subject"
+    },
+    "release_lead": {
+      "description": "Hand your lead back to the admins, with a reason.",
+      "input": {
+        "lead_id": {
+          "type": "ref",
+          "table": "leads",
+          "required": true
+        },
+        "reason": {
+          "type": "text",
+          "required": true,
+          "max": 500
+        }
+      },
+      "roles": {
+        "admin": "all",
+        "agent": "own"
+      },
+      "subject": "lead_id",
+      "do": [
+        {
+          "update": "subject",
+          "set": {
+            "assigned_to": null
+          }
+        },
+        {
+          "insert": "notes",
+          "values": {
+            "lead_id": "{{input.lead_id}}",
+            "text": "Handed back by {{user.email}}: {{input.reason}}"
+          }
+        },
+        {
+          "notify": {
+            "to": {
+              "role": "admin"
+            },
+            "title": "Lead handed back: {{subject.display_name}}",
+            "body": "{{input.reason}}"
+          }
+        }
+      ]
+    },
+    "schedule_showing": {
+      "description": "Invite a lead to a showing.",
+      "input": {
+        "lead_id": {
+          "type": "ref",
+          "table": "leads",
+          "required": true
+        },
+        "at": {
+          "type": "timestamp",
+          "required": true
+        }
+      },
+      "roles": {
+        "admin": "all",
+        "agent": "own"
+      },
+      "subject": "lead_id",
+      "require": [
+        {
+          "not_exists": {
+            "table": "showings",
+            "where": {
+              "lead_id": "{{input.lead_id}}",
+              "status": "invited"
+            }
+          },
+          "message": "This lead already has a showing waiting for an answer."
+        }
+      ],
+      "do": [
+        {
+          "insert": "showings",
+          "values": {
+            "lead_id": "{{input.lead_id}}",
+            "at": "{{input.at}}"
+          },
+          "as": "showing"
+        },
+        {
+          "update": "subject",
+          "set": {
+            "stage": "showing"
+          }
+        }
+      ],
+      "returns": {
+        "showing": "inserted.showing"
+      }
+    },
+    "delete_lead": {
+      "description": "Delete a lead for good.",
+      "input": {
+        "lead_id": {
+          "type": "ref",
+          "table": "leads",
+          "required": true
+        }
+      },
+      "roles": {
+        "admin": "all"
+      },
+      "subject": "lead_id",
+      "do": [
+        {
+          "delete": "subject"
+        }
+      ],
+      "destructive": true
+    },
+    "touch_and_fix_note": {
+      "description": "Two steps, for checking that a failing step undoes the first.",
+      "input": {
+        "lead_id": {
+          "type": "ref",
+          "table": "leads",
+          "required": true
+        },
+        "note_id": {
+          "type": "ref",
+          "table": "notes",
+          "required": true
+        }
+      },
+      "roles": {
+        "admin": "all"
+      },
+      "subject": "lead_id",
+      "do": [
+        {
+          "update": "subject",
+          "set": {
+            "display_name": "Touched"
+          }
+        },
+        {
+          "update": "notes",
+          "id": "{{input.note_id}}",
+          "set": {
+            "text": "fixed"
+          }
+        }
+      ]
+    },
+    "create_lead_from_email": {
+      "description": "Make a lead from an email (automations only).",
+      "input": {
+        "thread": {
+          "type": "text",
+          "required": true,
+          "max": 64
+        },
+        "email": {
+          "type": "email",
+          "source": "gmail"
+        },
+        "name": {
+          "type": "text",
+          "max": 120
+        }
+      },
+      "roles": {
+        "system": "all"
+      },
+      "require": [
+        {
+          "not_exists": {
+            "table": "leads",
+            "where": {
+              "inquiry_thread": "{{input.thread}}"
+            }
+          }
+        }
+      ],
+      "do": [
+        {
+          "insert": "leads",
+          "values": {
+            "inquiry_thread": "{{input.thread}}",
+            "prospect_email": "{{input.email}}",
+            "display_name": "{{input.name}}"
+          },
+          "as": "lead"
+        }
+      ],
+      "returns": {
+        "lead": "inserted.lead"
+      }
+    }
+  },
+  "queries": {
+    "search_leads": {
+      "description": "Find leads by stage or name.",
+      "table": "leads",
+      "params": {
+        "stage": {
+          "type": "text",
+          "enum": [
+            "new",
+            "contacted",
+            "showing",
+            "applied",
+            "won",
+            "lost"
+          ]
+        },
+        "name": {
+          "type": "text",
+          "max": 60
+        }
+      },
+      "where": {
+        "stage": "{{params.stage}}",
+        "display_name": {
+          "prefix": "{{params.name}}"
+        }
+      },
+      "order": [
+        "-updated_at"
+      ],
+      "select": [
+        "display_name",
+        "stage",
+        "assigned_to"
+      ]
+    },
+    "pipeline": {
+      "description": "Leads per stage.",
+      "table": "leads",
+      "count": {
+        "group": "stage"
+      }
+    }
+  },
+  "grants": {
+    "leads": {
+      "by": [
+        "admin"
+      ],
+      "level": [
+        "read",
+        "write"
+      ],
+      "max_days": 30
+    }
+  }
+}
