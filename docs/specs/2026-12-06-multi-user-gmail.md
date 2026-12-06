@@ -1,6 +1,6 @@
 # Multi-user Gmail for apps (AXCRM multi-agent)
 
-Status: **proposal, for approval before any code.** Priority P0 for the AXCRM multi-agent launch.
+Status: **approved Dec 6, 2026 (decisions in section 12); phase 1 next.** Priority P0 for the AXCRM multi-agent launch.
 Covers section 7 of the request: audit, reuse, scopes, migrations, data use, SDK and event schemas,
 risks, and a phased build and test plan. Builds on
 [background automation](2026-12-03-background-automation.md) and the
@@ -66,7 +66,7 @@ of on the next tick, so it gets the same idempotency, uncertain-send handling an
 - **Internal client means joinax.com mailboxes only.** Every AXCRM agent must be a licensed
   joinax.com Workspace user. An agent with an outside address (another brokerage, a personal
   gmail.com) cannot connect without decision G8 (a new External project, restricted-scope
-  verification and annual CASA). **Confirm before launch** (decision M1).
+  verification and annual CASA). Decided: all agents are joinax.com (M1).
 - Workspace sending limit is about 2,000 per user per day; Formelab's own caps stay far below it.
 - Each agent sees Google's consent screen for their own mailbox. Admin console API controls
   (audit section 3) apply to every agent, not just the owner: if Gmail is Restricted, the client
@@ -95,7 +95,7 @@ An app opts in by declaring, in `formelab.json`, which roles may bring their own
   from the app (that is assignment management, not mailbox access).
 - Background automations on a member's mailbox still need that member's approval of the
   automations' hash, as today. An editor republishing different automations pauses them for every
-  agent until each approves again (see decision M3 for a lighter option).
+  agent until each approves again (decision M3).
 
 ### 4.2 Who acts, checked again at every use
 
@@ -122,7 +122,8 @@ conversation key:
   same-mailbox `gmail_threads` check stays as the first test.
 - **Outbound:** after a send, one `messages.get?format=metadata&metadataHeaders=Message-ID` call
   records the real Message-ID Gmail assigned.
-- **Conversation key:** the automation's rendered `save.key` (for example `gmail:lead:{{from_email}}`),
+- **Conversation key:** the automation's rendered `save.key` (for example
+  `gmail:lead:{{mailbox_user}}:{{message.from_email}}`, one record per agent and lead, decision M5),
   or the `conversation` the app passes on a manual send. Gmail thread ids are kept only as
   `(connection_id, thread_id)` pairs; nothing assumes they are global.
 - **Matching is exact** on Message-IDs; no subject or sender guessing. A reply with headers stripped
@@ -161,8 +162,8 @@ Authorization, server-side:
 4. `threadId`, if given, must be one Formelab has seen in **this** mailbox for this app; otherwise
    it is dropped and threading relies on `In-Reply-To` / `References` (taken from `gmail_rfc_ids`
    for the conversation, never from the browser).
-5. Caps: the per-mailbox daily cap applies; the per-recipient cap of 3/day is raised for manual
-   sends (decision M4), since a real conversation can pass it.
+5. Caps: 100 per mailbox per day, shared with automation replies; 20 per recipient per day for
+   manual sends (decision M4). Automation replies keep 3 per recipient.
 
 ---
 
@@ -227,14 +228,17 @@ message.internal_date   new: ms since epoch, Gmail's receive time
 `match` gains `mailbox` (pattern on the receiving address) for routing. Typical AXCRM save:
 
 ```json
-"save": { "key": "gmail:lead:{{from_email}}", "merge": true,
+"save": { "key": "gmail:lead:{{mailbox_user}}:{{message.from_email}}", "merge": true,
   "value": { "assigned_to": "{{mailbox_user}}" },
   "append": { "messages": { "mailbox": "{{mailbox}}", "gmail_id": "{{message.id}}",
     "thread": "{{message.thread_id}}", "message_id": "{{message.message_id}}",
     "from": "{{message.from_email}}", "at": "{{message.internal_date}}" } } }
 ```
 
-(`merge` keeps an existing `assigned_to`; a "set only if empty" option is decision M5.)
+Each agent has their own record per lead (decision M5): a lead who writes to two agents, for
+example about two listings, gets two independent records. Reassignment moves only the record being
+reassigned; if the new agent already has a record for that person, both stay, as separate leads.
+Replies are routed by Message-ID to the record whose email was answered.
 
 Each sent email is appended by Formelab to the conversation record's `messages` with
 `direction: "out"`, `sent_by`, `mailbox`, ids and time, so sender attribution survives
@@ -275,9 +279,10 @@ Manual rows use `automation = 'manual'`, `run_id = ''`, `once_key = 'manual:<key
   in MCP either. AXCRM's own UI may show them to people the app's rules allow.
 - Outbox bodies (including manual ones, cc, bcc) are purged 30 days after settling, as today.
   `gmail_rfc_ids` holds ids only.
-- **Open for legal review** (decision M6): AXCRM keeps conversation history in `gmail:` records
-  indefinitely. The AI addendum's 30-day derived-data limit applies to AI paths, which these are
-  not, but confirm before production.
+- **Kept indefinitely, no legal review** (decision M6, owner's call): AXCRM keeps conversation
+  history in `gmail:` records with no time limit. Our reading is that the AI addendum's 30-day
+  derived-data limit covers only AI paths, which these are not. Accepted risk: if Google reads it
+  differently, history would need trimming later.
 - The privacy page gets one line: mailboxes can be connected by an app's members, each for their
   own mailbox only.
 
@@ -305,7 +310,7 @@ Each with actor, app (`namespace/path`), mailbox, result; never tokens or conten
 |---|---|
 | App sets another sender | No `from` input anywhere; sender is resolved server-side from the session user's own grant (`buildRaw` uses the connection's verified address) |
 | App owner or admin uses an agent's mailbox | Only the mailbox owner can create a grant; the app owner can only remove it. Background sends need the agent's approval of the automations' hash |
-| App code sends silently while the agent is in the app | Inherent to any browser SDK. Bounded by: the agent's explicit per-app send grant, conversation write check, caps, audit of every send, dry run until live sending is on. Consider an optional per-send confirm (decision M7) |
+| App code sends silently while the agent is in the app | Inherent to any browser SDK. Bounded by: the agent's explicit per-app send grant, conversation write check, caps, audit of every send, dry run until live sending is on. No per-send confirm at launch (decision M7) |
 | Agent replies to a lead they do not own | Conversation write check under the app's rules (4.5 step 2) |
 | Removed agent keeps sending | Grant deleted on member removal; `grantUsable` re-checks access and role at every poll, run and send |
 | Reassignment between scheduling and sending | `sendOne` re-reads `assigned_to` and cancels |
@@ -328,7 +333,7 @@ synthetic joinax.com test mailboxes, `gmail_live_send` off until you approve a c
 
 | Phase | Builds | Acceptance criteria covered |
 |---|---|---|
-| **0. Decisions** (no code) | Answer M1 to M7; create 2 or 3 synthetic joinax.com mailboxes and a test AXCRM app with `agent` and `admin` roles | |
+| **0. Setup** (no code) | Decisions M1 to M8 made; create 2 or 3 synthetic joinax.com mailboxes and a test AXCRM app with `agent` and `admin` roles | |
 | **1. Member mailboxes** | Migration; `mailboxes` in `formelab.json` (validated at publish); `setGrant` for members; `grantUsable` in poll, run and send; grant cleanup on member removal; Gmail page lists apps you are a member of; new message fields and `mailbox_user`, `match.mailbox`; audits | 1, 2, 9 (reads), 11, 12 |
 | **2. Manual send SDK** | `formelab.gmail.status / connect / disconnect / send`; runtime endpoints; conversation write check; immediate send through `sendOne`; Message-ID recorded; outbound appended to the conversation; caps; audits | 3, 4, 8, 9, 10 |
 | **3. Cross-mailbox continuity and assignee sends** | `gmail_rfc_ids`; reply detection by Message-ID; `{{conversation}}`; `reply.from: "assignee:..."` with revalidation before send | 5, 6, 7 |
@@ -348,15 +353,15 @@ per-mailbox call budget.
 
 ---
 
-## 12. Decisions needed
+## 12. Decisions (made Dec 6, 2026)
 
-| # | Decision | Recommendation |
+| # | Decision | Outcome |
 |---|---|---|
-| M1 | Are all AXCRM agents joinax.com Workspace users? If not, G8 (External project, verification, CASA) blocks them | Confirm; launch with joinax.com only |
-| M2 | Roles allowed to bring a mailbox are declared per app in `formelab.json` (`mailboxes.roles`) | Approve |
-| M3 | When automations change, every agent re-approves (safe, more friction) vs. app owner approves once and agents consent to "this app's automations" in general | Keep per-agent approval for launch |
-| M4 | Manual sends: per-recipient cap raised from 3 to 20 per day; per-mailbox cap stays 100 | Approve |
-| M5 | Add `save.set_if_empty` so the first mailbox to receive a lead keeps the assignment | Approve; small |
-| M6 | Legal check on keeping Gmail-derived conversation history in app records indefinitely | Ask before production |
-| M7 | Optional confirm step for manual sends (Formelab-drawn dialog) | Not for launch; revisit if misuse appears |
-| M8 | Live sending requires the `gmail_live_send` flag for both the agent and the app owner | Approve |
+| M1 | Which agents connect Gmail | All AXCRM agents are joinax.com Workspace users. No Google changes; outside addresses stay blocked |
+| M2 | Who in an app may bring a mailbox | Roles listed per app in `formelab.json` (`mailboxes.roles`) |
+| M3 | Approval when automations change | Each agent re-approves for their own mailbox |
+| M4 | Manual send limits | 20 per recipient per day, 100 per mailbox per day (shared with automations); automation replies unchanged |
+| M5 | A lead who contacts several agents | Each agent has an independent record (key includes `mailbox_user`); no shared owner, no "set only if empty" |
+| M6 | Retention of Gmail-derived history | Kept indefinitely, no legal review (accepted risk, section 8) |
+| M7 | Confirmation before manual sends | None at launch; revisit if misuse appears |
+| M8 | Live sending switch | `gmail_live_send` must be on for both the mailbox owner and the app owner |
