@@ -45,7 +45,7 @@ building: marked *verify*), **decision** (needs Ramzy's approval, collected in s
 | Schema changes | Additive changes applied on publish **before** the new version goes live; destructive ones need the owner's confirmation and a snapshot | Additive is safe for the old version still being served |
 | Queries | A small JSON query language compiled to parameterized SQL | Expressive enough for a CRM, impossible to inject |
 | Access | Per-table levels by role (`all`/`own`/`none`) for read, create, update, delete; `own` through an owner column, enforced as a SQL predicate | Extends today's rules model; one mental model for owners |
-| Atomicity | D1 `batch()` (atomic, docs *verify*); optimistic concurrency with a `_version` column | D1 bindings have no interactive transactions |
+| Atomicity | D1 `batch()` (atomic, tested in `test/d1batch.test.ts`); optimistic concurrency with a `_version` column | D1 bindings have no interactive transactions |
 | Audit | An audit table per shard, written in the same batch as the change | Can't be skipped; doesn't grow the control plane |
 | Feature flag | `app_tables`, follows the app's owner | Like `app_mcp` and `gmail` (`src/flags.ts`) |
 
@@ -203,11 +203,11 @@ so table names reveal nothing and survive moves.
 
 ### 4.2 Inside a shard
 
-- App tables: `t_<site_key>_<table>`, created `STRICT` (*verify* D1's SQLite version supports
-  `STRICT`; otherwise the compiler's own type checks are the only guard, which they are anyway).
+- App tables: `t_<site_key>_<table>`, created `STRICT` (supported, section 7). STRICT still allows
+  lossless conversions, so the compiler's own type checks remain the real guard.
 - Per-app audit: `a_<site_key>` (section 9).
 - Schema history: one shared `_migrations(site_key, at, from_hash, to_hash, statements, by)` table.
-- Foreign keys: D1 enforces them (docs, *verify*), and generated refs only ever point inside the
+- Foreign keys: D1 enforces them (tested, section 7), and generated refs only ever point inside the
   same app's tables.
 - Indexes: declared ones, plus one per `ref` column, per owner column, and on `updated_at`.
 
@@ -328,7 +328,7 @@ SELECT id, created_at, updated_at, stage, listing_id, display_name, … FROM t_k
 - Identifiers come only from the stored, validated schema; values only as bound parameters.
 - The access predicate is added by the compiler, never by the caller. For `owner_via`, it's
   `AND lead_id IN (SELECT id FROM t_…_leads WHERE assigned_to = ?)`.
-- D1 has a per-statement bound-parameter limit (100 at the time of writing, *verify*); the language
+- D1 allows at most 100 bound parameters per statement (tested, section 7); the language
   limits (`in` ≤ 50, 10 conditions) keep every query under it.
 - A query plan check in tests (`EXPLAIN QUERY PLAN`) asserts that every allowed `order` and the
   owner predicate use an index.
@@ -365,11 +365,41 @@ Per write, the server:
 
 A batch compiles all of its writes, with their checks and audit rows, into one D1 `batch()`. If any
 statement fails or any optimistic check changes zero rows, the batch reports which item failed and
-nothing is written. The zero-rows case needs care, because SQLite doesn't fail a statement that
-changes nothing: each conditional write is followed by a guard statement that raises an error when
-`changes() = 0` (for example `SELECT CASE WHEN changes() = 0 THEN raise_error() END` through a
-helper table with a `CHECK`; *verify* the cleanest form D1 accepts). Covered by tests before
-anything else is built on it.
+nothing is written.
+
+**The zero-rows guard (tested, `test/d1batch.test.ts`).** SQLite doesn't fail a statement that
+changes nothing, and `raise()` only works inside triggers. Each shard therefore has a guard table
+with one named constraint per batch item:
+
+```sql
+CREATE TABLE _guard (item INTEGER NOT NULL,
+  CONSTRAINT batch_item_1 CHECK (item <> 1), …, CONSTRAINT batch_item_50 CHECK (item <> 50));
+```
+
+After each conditional write `n`, the compiler adds
+`INSERT INTO _guard (item) SELECT n WHERE changes() = 0`. When the write changed nothing, the insert
+breaks constraint `batch_item_n`, D1 rolls back the whole batch, and the error names the item; the
+server then reads that row once to say `not_found` or `conflict`. When the write changed something,
+the insert writes nothing, so the table stays empty. A passing guard resets `changes()` to 0, so the
+audit row written after it is unconditional (if the guard failed, it's rolled back with the rest).
+The order per item is: write, guard, audit.
+
+Checked locally on Dec 6, 2026 (the D1 that tests run on, not production D1):
+
+| Behavior | Result |
+|---|---|
+| A failing statement rolls back the whole batch | yes |
+| `changes()` in a batch reports the previous statement | yes |
+| Guard fails the batch, names the item, undoes earlier writes | yes |
+| `raise()` outside a trigger | refused (why the guard is a constraint) |
+| Bound parameters per statement | at most 100 |
+| `STRICT` tables | supported (lossless conversions still allowed, so the compiler's own type checks stay) |
+| Foreign keys | enforced, `ON DELETE CASCADE` works |
+| `RETURNING`, row values `(a, b) < (?, ?)` | supported |
+| `ADD`, `RENAME`, `DROP COLUMN` | supported |
+| Functions outside D1's allowlist (for example `sqlite_version()`) | refused: the compiler uses only basic functions |
+
+The same test file runs against staging's App Data database before release (build plan step 1).
 
 ---
 
@@ -498,16 +528,16 @@ the thread id), and the copy refuses otherwise.
 
 | Step | Content | Size |
 |---|---|---|
-| 1 | Schema parser and checks; `app_data` migration; `app_tables` flag; shard binding on staging | 1 week |
+| 1 | Schema parser and checks; `app_data` migration; `app_tables` flag; shard binding on staging; run `test/d1batch.test.ts`'s checks against the staging shard | 1 week |
 | 2 | DDL diff and apply on publish; destructive confirmation; kept columns; `_migrations` | 1 week |
-| 3 | Query compiler (select, get, count, include, paging) with access predicates; batch guard spike first | 1.5 weeks |
+| 3 | Query compiler (select, get, count, include, paging) with access predicates | 1.5 weeks |
 | 4 | Writes, batches, `ifVersion`, row limits, audit-in-batch, provenance enforcement | 1 week |
 | 5 | SDK `formelab.db`, HTTP routes, app MCP tools, guide section | 1 week |
 | 6 | Automation `save` to tables; kv copy tool; export; Activity and history views | 1 week |
 | 7 | Browser test plan, staging test with the AXCRM Integration Lab on synthetic data | 0.5 week |
 
-About 7 weeks of build. The batch guard (section 7) is the riskiest assumption and is tested first,
-in step 3, before the write path is built on it.
+About 7 weeks of build. The batch guard (section 7), the riskiest assumption, already passes locally;
+step 1 confirms it on staging's database before anything is built on it.
 
 ## 17. Tests
 
