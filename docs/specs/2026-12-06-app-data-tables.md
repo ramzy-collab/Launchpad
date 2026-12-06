@@ -576,5 +576,6 @@ Built as designed (sections 3 to 10, 13, 14), with these differences:
 | `bytes` and the 500 MB limit | Not measured yet (D1 has no per-table size); `bytes` stays 0 |
 | Guests | Never receive `created_by` / `updated_by`; `hidden` can name them for roles |
 | Role lookups | Only own entries of formelab.json's maps (also fixed for records and sources) |
-| Not built yet | Section 11 (automations saving to tables), 12 (copy from kv), owner export, Activity tab view of table changes, moves between shards (4.4), staging and production shard databases (Ramzy creates them; `[env.dev]` has a local one) |
+| Automations saving to tables (section 11) | Built: `upsert_on` a unique column, values converted from text to each column's type, email-text placeholders only into `gmail` columns (checked at publish), refusals fail the run at once and tell the owner |
+| Not built yet | Section 12 (copy from kv), owner export, Activity tab view of table changes, moves between shards (4.4), staging and production shard databases (Ramzy creates them; `[env.dev]` has a local one) |
 

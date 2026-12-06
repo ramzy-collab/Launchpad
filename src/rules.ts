@@ -1,8 +1,8 @@
 // An app's access rules (formelab.json) and the fixed scan publish uses to tell whether an app
 // needs them: does its code save shared data, use Google Sheets or call connectors. No AI is
 // involved. See docs/specs/2026-11-22-agent-access.md, step 2.
-import { parseAutomations, type Automations } from "./automationspec";
-import { parseTables, type Tables } from "./appdata/schema";
+import { isTableSave, parseAutomations, type Automations } from "./automationspec";
+import { checkTableSave, parseTables, type Tables } from "./appdata/schema";
 import { err, notAllowed } from "./errors";
 import { KV_MAX_KEY, type OwnedBy } from "./kv";
 import type { FileMap } from "./upload";
@@ -141,6 +141,8 @@ export function parseRules(bytes: Uint8Array): Rules {
     if (raw.records === undefined) raw.records = {};
   }
   if (!isObject(raw.records)) throw bad(`it needs "records" or "tables" (each kind of data and who may see and change it), or {"everyone": "all"}.`);
+  // Automations that save into tables name real tables and columns (src/appdata/schema.ts).
+  for (const [n, a] of Object.entries((raw.automations ?? {}) as Automations)) if (a.save && isTableSave(a.save)) checkTableSave(n, a.save, raw.tables as Tables | undefined);
   // Their AI tools would share names (get_<name>, delete_<name>).
   for (const t of Object.keys(isObject(raw.tables) ? raw.tables : {})) if (Object.hasOwn(raw.records, t)) throw bad(`${show(t)} is both a record type and a table. Give them different names.`);
   const prefixes: [string, string][] = [];

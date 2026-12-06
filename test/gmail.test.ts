@@ -702,3 +702,93 @@ describe("Gmail: the owner hears when an automation stops (B-4)", () => {
     expect(await activity(siteId, "automation_auto_paused")).toHaveLength(1);
   });
 });
+
+describe("Gmail: automations saving into tables (App Data)", () => {
+  const TABLE_RULES = (save: Record<string, unknown> = {}) => ({
+    tables: {
+      leads: {
+        owner_column: "assigned_to",
+        columns: {
+          assigned_to: { type: "email" },
+          thread: { type: "text", max: 64, unique: true },
+          name: { type: "text", max: 120 },
+          score: { type: "integer" },
+          phone: { type: "text", max: 40, source: "gmail" },
+          last_email: { type: "text", max: 64000, source: "gmail" },
+        },
+        access: { read: { agent: "own" } },
+      },
+    },
+    automations: {
+      new_lead: {
+        on: "gmail.message",
+        match: { from: "zillow\\.com" },
+        extract: { name: "Name:\\s*(.+)", phone: { in: "body", pattern: "Phone:\\s*([0-9-]+)" } },
+        save: { table: "leads", upsert_on: "thread", values: { thread: "{{message.thread_id}}", name: "{{name}}", phone: "{{phone}}", last_email: "{{message.body}}", ...save } },
+      },
+      lead_reply: { on: "gmail.reply", save: { table: "leads", upsert_on: "thread", values: { thread: "{{message.thread_id}}", last_email: "{{message.snippet}}" } } },
+    },
+  });
+  const lead = (id: string, threadId = `t-${id}`) => ({ id, threadId, from: "Zillow <leads@zillow.com>", subject: "New lead", body: "Name: Grace Hopper\nPhone: 617-555-0100", internalDate: Date.now() + 1000 });
+
+  async function ready(rules: unknown) {
+    const s = await setup();
+    expect((await call(`/_api/admin/features/app_tables/users`, { as: OWNER, method: "POST", json: { email: s.me } })).status).toBe(200);
+    const res = await publishZip(s.me, s.ns, "crm", { "index.html": ICON_PAGE("crm"), "formelab.json": JSON.stringify(rules) });
+    expect(res.status, await res.clone().text()).toBe(200);
+    await connect(s.me);
+    const c = await mailbox(s.me);
+    expect((await grant(s.me, c.id, s.siteId, { read: true, background: true, approve: await shownHash(s.me, s.siteId) })).status).toBe(200);
+    await tick(); // cursor
+    const { openDb, select } = await import("../src/appdata/db");
+    const rows = async () => (await select(await openDb(env, { id: s.siteId, owner_email: s.me }), { who: { manages: true, guest: false, email: s.me, role: null }, via: "app", actor: s.me }, "leads")).rows;
+    return { ...s, rows };
+  }
+
+  it("adds a row per new lead, updates the same row on replies, and stamps the automation", async () => {
+    const { siteId, rows } = await ready(TABLE_RULES());
+    arrive(lead("m1"));
+    await tick();
+    expect(await runs(siteId)).toEqual([{ trigger: "gmail.message", status: "done", automation: "new_lead", error: null }]);
+    let [row] = await rows();
+    expect(row).toMatchObject({ thread: "t-m1", name: "Grace Hopper", phone: "617-555-0100", created_by: "formelab:automation:new_lead", _version: 1 });
+    expect(row!.last_email).toContain("Phone: 617-555-0100");
+    arrive({ ...lead("m2", "t-m1"), body: "Saturday works" });
+    await tick();
+    const all = await rows();
+    expect(all).toHaveLength(1);
+    [row] = all;
+    expect(row).toMatchObject({ name: "Grace Hopper", updated_by: "formelab:automation:lead_reply", _version: 2 });
+    expect(row!.last_email).toBe("Saturday works");
+  });
+
+  it("refuses at publish email text going into a column AI tools can see, and unknown tables or columns", async () => {
+    const s = await setup();
+    await call(`/_api/admin/features/app_tables/users`, { as: OWNER, method: "POST", json: { email: s.me } });
+    const publish = async (rules: unknown) => {
+      const res = await publishZip(s.me, s.ns, "crm", { "index.html": ICON_PAGE("crm"), "formelab.json": JSON.stringify(rules) });
+      return res.status === 400 ? (await res.json<{ error: { message: string } }>()).error.message : String(res.status);
+    };
+    expect(await publish(TABLE_RULES({ name: "{{message.body}}" }))).toMatch(/new_lead\.save\.values\.name holds the email's own text/);
+    expect(await publish(TABLE_RULES({ nope: "x" }))).toMatch(/has no column called "nope"/);
+    const wrongTable = TABLE_RULES() as { automations: { new_lead: { save: Record<string, unknown> } } };
+    wrongTable.automations.new_lead.save.table = "people";
+    expect(await publish(wrongTable)).toMatch(/table "people" isn't one of this app's tables/);
+    const notUnique = TABLE_RULES() as { automations: { new_lead: { save: Record<string, unknown> } } };
+    notUnique.automations.new_lead.save.upsert_on = "name";
+    expect(await publish(notUnique)).toMatch(/upsert_on must name a unique column/);
+    expect(await publish(TABLE_RULES({ score: "lots" }))).toMatch(/values\.score: it must be a number/);
+  });
+
+  it("a value the table refuses fails the run at once and tells the owner", async () => {
+    const { siteId, rows } = await ready(TABLE_RULES({ score: "{{name}}" }));
+    arrive(lead("bad-1"));
+    await tick();
+    const [run] = await runs(siteId);
+    expect(run).toMatchObject({ status: "dead" });
+    expect(run!.error).toContain("leads.score: it must be a number");
+    expect(await rows()).toEqual([]);
+    const logged = await env.DB.prepare("SELECT detail FROM audit WHERE site_id = ? AND action = 'automation_save_failed'").bind(siteId).all();
+    expect(logged.results).toHaveLength(1);
+  });
+});

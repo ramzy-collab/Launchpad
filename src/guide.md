@@ -792,6 +792,9 @@ Formelab's Connected apps → Gmail page and lets the app use the mailbox. Decla
 - `notify` sends a push notification to the owner.
 - Placeholders: your extracted names, `{{message.subject}}`, `{{message.from}}`, `{{message.from_email}}`, `{{message.from_name}}`, `{{message.date}}`, `{{message.snippet}}`, `{{message.body}}`, `{{message.thread_id}}`, `{{mailbox}}`.
 - Read the saved records in the app with `formelab.kv.list("gmail:lead:")`, and give them an access rule like any record.
+<!-- flag:app_tables -->
+- **Saving into a table** instead: `"save": {"table": "leads", "upsert_on": "thread", "values": {"thread": "{{message.thread_id}}", "name": "{{name}}", "last_email": "{{message.body}}"}}`. With `upsert_on` (a `unique` column), a later email with the same value updates that row (only the columns given); without it, every email adds a row. Values are converted to the column's type (`"1,200"` becomes 1200, `"yes"` true, `""` empty). The email's own text (`{{message.body}}`, `{{message.snippet}}`) may only go into columns marked `"source": "gmail"`, which AI tools never see and the app can't change. Rows show `formelab:automation:<name>` in `created_by`. A value the table refuses fails the run at once, and the owner gets an email.
+<!-- /flag:app_tables -->
 <!-- /flag:gmail -->
 
 ## 5. Patterns

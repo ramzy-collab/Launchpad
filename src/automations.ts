@@ -4,7 +4,7 @@
 // machine. All state is in D1: runs retry with backoff and end "dead" after 3 attempts (the dead
 // letters), so no queue is needed at this scale. Email content is never logged or stored by the
 // platform, except a reply's own body in the outbox (purged 30 days after it settles).
-import { type Automation, type Automations, automationsHash, render, renderValue } from "./automationspec";
+import { type Automation, type Automations, automationsHash, isTableSave, render, renderValue, type TableSave } from "./automationspec";
 import { audit } from "./audit";
 import type { Env, User } from "./env";
 import { now } from "./env";
@@ -30,6 +30,8 @@ import {
 } from "./gmail";
 import { appOrigin, siteOrigin } from "./hosts";
 import { kvGet, kvSet } from "./kv";
+import { insert as dbInsert, openDb, select as dbSelect, update as dbUpdate, type AppDb, type Caller } from "./appdata/db";
+import { fromText } from "./appdata/schema";
 import { sendNotification } from "./push";
 import { bumpCounter, bumpToday } from "./secrets";
 import { getSiteById, type SiteRow } from "./sites";
@@ -298,7 +300,56 @@ async function processRuns(s: Session) {
 }
 
 /** Errors from saving a record that mean the app's data can't take it (src/kv.ts), so a retry would fail the same way. */
-const PERMANENT_SAVE_ERRORS = ["too_many_keys", "value_too_large"];
+const PERMANENT_SAVE_ERRORS = ["too_many_keys", "value_too_large", "table_save_refused"];
+
+/**
+ * An automation's save into an App Data table, as the platform: it may fill columns marked
+ * "source": "gmail", and created_by names the automation. With upsert_on, the row holding the same
+ * value is updated (only the columns given), else a row is added. A save the table refuses (a value
+ * that doesn't fit, a full app, no tables) fails the run at once and tells the owner.
+ */
+async function saveToTable(env: Env, site: SiteRow, automation: string, save: TableSave, vars: Record<string, unknown>) {
+  const refused = (message: string) => err(400, "table_save_refused", message, "Fix the automation or the table in formelab.json.");
+  let db: AppDb;
+  try {
+    db = await openDb(env, site);
+  } catch (e) {
+    throw e instanceof ApiError ? refused(e.message) : e;
+  }
+  const t = db.tables[save.table];
+  if (!t) throw refused(`The app has no table called ${save.table}.`);
+  const values: Record<string, unknown> = {};
+  for (const [col, v] of Object.entries(save.values)) {
+    const c = t.columns[col];
+    if (!c) throw refused(`${save.table} has no column called ${col}.`);
+    try {
+      values[col] = fromText(c, typeof v === "string" ? render(v, vars) : v);
+    } catch (e) {
+      throw refused(`${save.table}.${col}: ${e instanceof Error ? e.message : "not a valid value"}.`);
+    }
+  }
+  const caller: Caller = { who: { manages: false, guest: false, email: null, role: null }, via: "automation", actor: `formelab:automation:${automation}` };
+  const attempt = async () => {
+    if (save.upsert_on && values[save.upsert_on] !== null && values[save.upsert_on] !== undefined) {
+      const found = await dbSelect(db, caller, save.table, { where: { [save.upsert_on]: values[save.upsert_on] }, limit: 1, select: [] });
+      const row = found.rows[0];
+      if (row) {
+        const rest = Object.fromEntries(Object.entries(values).filter(([k]) => k !== save.upsert_on));
+        if (Object.keys(rest).length) await dbUpdate(db, caller, save.table, row.id, rest);
+        return;
+      }
+    }
+    await dbInsert(db, caller, save.table, values);
+  };
+  try {
+    await attempt();
+  } catch (e) {
+    // Two emails in the same thread at once: the other made the row first, so update it.
+    if (e instanceof ApiError && e.code === "duplicate" && save.upsert_on) return attempt().catch((e2) => Promise.reject(e2 instanceof ApiError && e2.status < 500 ? refused(e2.message) : e2));
+    if (e instanceof ApiError && e.status < 500) throw refused(e.message);
+    throw e;
+  }
+}
 
 /**
  * Emails the app's owner that an automation stopped working: a record couldn't be saved, or it paused
@@ -377,7 +428,10 @@ async function execute(s: Session, run: RunRow): Promise<Outcome> {
   await env.DB.prepare("UPDATE automation_runs SET progress = ? WHERE id = ?").bind(JSON.stringify({ automation: name, done: [...done] }), run.id).run();
   const vars = varsOf(a, mail, conn.account_email);
 
-  if (a.save) {
+  if (a.save && isTableSave(a.save)) {
+    const save = a.save;
+    await step("save", () => saveToTable(env, site, name, save, vars));
+  } else if (a.save) {
     const save = a.save;
     await step("save", async () => {
       const key = render(save.key, vars).slice(0, 256);

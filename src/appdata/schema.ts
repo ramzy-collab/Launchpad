@@ -311,3 +311,67 @@ export function tableLevel(t: Table, op: Op, who: { manages: boolean; guest: boo
 export function roleEntry<T>(map: Record<string, T> | undefined, role: string | null): T | undefined {
   return map && role && Object.hasOwn(map, role) ? map[role] : undefined;
 }
+
+// ---------------------------------------------------------------------------
+// Automations saving to tables (section 11)
+// ---------------------------------------------------------------------------
+
+const EMAIL_TEXT = /\{\{\s*message\.(body|snippet)\s*\}\}/i;
+
+/**
+ * A filled-in automation value (always text after placeholders) as the column's type: "" is empty,
+ * numbers lose thousands separators and currency signs, booleans accept yes/no. Throws Error.
+ */
+export function fromText(c: Column, v: string | number | boolean | null): unknown {
+  if (typeof v !== "string") return v;
+  const s = v.trim();
+  if (!s) return null;
+  switch (c.type) {
+    case "integer":
+    case "real": {
+      const n = Number(s.replace(/[,\s$£€]/g, ""));
+      if (!Number.isFinite(n)) throw new Error("it must be a number");
+      return c.type === "integer" ? Math.round(n) : n;
+    }
+    case "boolean":
+      if (/^(true|yes|y|1)$/i.test(s)) return true;
+      if (/^(false|no|n|0)$/i.test(s)) return false;
+      throw new Error("it must be true or false");
+    case "timestamp":
+      return /^\d+$/.test(s) ? Number(s) : s;
+    case "json":
+      try {
+        return JSON.parse(s);
+      } catch {
+        return s;
+      }
+    default:
+      return s;
+  }
+}
+
+/** Checks an automation's table save against the app's tables, at publish. */
+export function checkTableSave(automation: string, save: { table: string; upsert_on?: string; values: Record<string, string | number | boolean | null> }, tables: Tables | undefined) {
+  const w = `formelab.json: automations.${automation}.save`;
+  const fail = (m: string) => err(400, "rules_invalid", `${w}${m}`, "Fix the automation in formelab.json and publish again. The guide's Automations section shows the format.");
+  const t = tables && Object.hasOwn(tables, save.table) ? tables[save.table]! : null;
+  if (!t) throw fail(`.table ${show(save.table)} isn't one of this app's tables${tables ? ` (${Object.keys(tables).join(", ")})` : ""}.`);
+  if (save.upsert_on !== undefined && (!Object.hasOwn(t.columns, save.upsert_on) || !t.columns[save.upsert_on]!.unique)) {
+    throw fail(`.upsert_on must name a unique column of ${save.table}, so each email updates the same row.`);
+  }
+  if (save.upsert_on !== undefined && !Object.hasOwn(save.values, save.upsert_on)) throw fail(`.values must set ${save.upsert_on}, the column it updates by.`);
+  for (const [name, v] of Object.entries(save.values)) {
+    if (!Object.hasOwn(t.columns, name)) throw fail(`.values.${name}: ${save.table} has no column called ${show(name)}.`);
+    const c = t.columns[name]!;
+    if (typeof v === "string" && EMAIL_TEXT.test(v) && c.source !== "gmail") {
+      throw fail(`.values.${name} holds the email's own text, which only goes into columns marked "source": "gmail" (AI tools never see those).`);
+    }
+    if (typeof v !== "string" || !/\{\{/.test(v)) {
+      try {
+        checkValue(c, fromText(c, v));
+      } catch (e) {
+        throw fail(`.values.${name}: ${e instanceof Error ? e.message : "not a valid value"}.`);
+      }
+    }
+  }
+}

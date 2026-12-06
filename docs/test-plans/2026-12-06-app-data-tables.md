@@ -12,8 +12,10 @@ data asks the app's owner first and keeps the data 30 days. The app's address fo
 tools per table, and columns that come from Gmail never reach AI tools. Everything is behind the new
 **Tables (App Data)** feature, off by default.
 
-Not in this phase (don't test): automations saving to tables, copying kv records into tables,
-export, scheduled jobs, Actions.
+Gmail automations can also save into a table (`"save": {"table": ...}`), adding a row per new lead
+and updating it on replies, with the email's text kept in columns AI tools never see.
+
+Not in this phase (don't test): copying kv records into tables, export, scheduled jobs, Actions.
 
 ## 1. Instructions for the tester
 
@@ -166,6 +168,34 @@ Connect Claude (or another AI tool) to Table test's address for AI tools (its se
 | `AI-05` | Ask Claude to move Test Lead 3 (Agent 2's) to lost. | Claude reports it can't find that lead (not_found). Test Lead 3 is unchanged. |
 | `AI-06` | Ask Claude to search leads where `prospect_email` is `test@example.com`. | The tool refuses: prospect_email isn't a column it can use. |
 | `AI-07` | Connect again choosing read-only, and list the tools. | Only `search_`, `get_` and `count_` tools. |
+
+## 8b. Gmail automations saving into tables
+
+Staging only (Gmail can't be tested with `wrangler dev`): mark these Blocked when testing locally.
+Use the Lead inbox setup from the Gmail automations test plan (Owner's joinax.com mailbox connected,
+`gmail` on for Owner, `gmail_live_send` **off**), and publish Table test with this added to its
+`formelab.json` (then approve the automations on the Gmail page and give Table test the mailbox
+with read and background on):
+
+```json
+"automations": {
+  "new_lead": {
+    "on": "gmail.message",
+    "match": { "subject": "QA table lead" },
+    "extract": { "name": "Name:\\s*(.+)" },
+    "save": { "table": "leads", "upsert_on": "inquiry_thread",
+              "values": { "inquiry_thread": "{{message.thread_id}}", "display_name": "{{name}}", "prospect_email": "{{message.from_email}}", "assigned_to": "<Agent>" } }
+  },
+  "lead_reply": { "on": "gmail.reply", "save": { "table": "leads", "upsert_on": "inquiry_thread", "values": { "inquiry_thread": "{{message.thread_id}}", "stage": "contacted" } } }
+}
+```
+
+| ID | Steps | Expected |
+|---|---|---|
+| `GT-01` | From Lead sender, email Owner's mailbox with subject `QA table lead 1` and body `Name: Test Prospect`. Wait up to 2 minutes. As Admin, Select leads with `{"where": {"display_name": "Test Prospect"}}`. | One row: `display_name` "Test Prospect", `prospect_email` Lead sender's address, `assigned_to` Agent, `created_by` `formelab:automation:new_lead`. |
+| `GT-02` | Reply to that email from Lead sender. Wait, then Select again. | Still one row, now `stage: "contacted"`, `updated_by` `formelab:automation:lead_reply`. |
+| `GT-03` | As Agent, ask Claude (connected to Table test) to show that lead. | Claude shows it without `prospect_email`. |
+| `GT-04` | Change the automation so `display_name` is `"{{message.body}}"` and publish. | Refused: the value holds the email's own text, which only goes into columns marked `"source": "gmail"`. |
 
 ## 9. Docs
 
