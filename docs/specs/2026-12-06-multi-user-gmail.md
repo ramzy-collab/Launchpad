@@ -47,6 +47,9 @@ FL-GMAIL-01 is **mostly built**: an agent can already connect their own mailbox.
    the Message-ID of what Formelab sends is not recorded (Gmail replaces ours on send).
 6. **Removing a member does not touch their mailbox grants**, and the dashboard lists only apps the
    person owns.
+7. **App users can't connect at all.** Agents are app users (`status = 'app_user'`): people who only
+   sign in to apps they were added to. They are kept out of the Formelab web app
+   (`src/index.ts:153`), where Connect, Allow sending, automation approval and Disconnect live.
 
 ---
 
@@ -145,7 +148,27 @@ conversation key:
   `sendOne` re-reads the conversation record and cancels the send if `assigned_to` changed
   (`Reassigned before sending`) or `grantUsable` fails.
 
-### 4.5 Manual sends from the app
+### 4.5 Agents stay app users
+
+App members are not Formelab users and never need to become one. Everything an agent does with
+their mailbox starts from inside the app and uses Formelab-drawn pages scoped to that one app:
+
+- **Pages:** `app.DOMAIN/connections/gmail/app/<siteId>` shows the agent only their own mailbox for
+  that app: Connect (or Reconnect), Allow sending, the app's automations to approve, Remove from
+  this app. The Google callback stays at the one registered redirect URI on `app.DOMAIN`.
+- **Sign-in:** app users are let through on `/connections/gmail/app/*`, `/connections/gmail/connect`
+  and `/connections/gmail/callback` only (the same pattern as `/auth/app` at `src/index.ts:153`),
+  and only when the app allows their role (`mailboxes.roles`). The rest of the web app stays closed
+  to them.
+- **Return:** each page and the callback send the agent back to the app (`returnTo`, same origin as
+  the app only), with `?gmail=<outcome>`.
+- **Flags:** the `gmail` flag is checked for the **app owner** (it turns the feature on for the
+  app); `gmail_live_send` for both the agent and the app owner (M8). Flags are stored by email, so
+  app users can be added in the admin panel without an account.
+- **Account deletion:** dropping an app user (`dropUnlistedAppUsers`) disconnects their mailboxes,
+  as account deletion already does.
+
+### 4.6 Manual sends from the app
 
 A new runtime endpoint behind the SDK. The sender is **always** the signed-in person's own mailbox
 granted to this app; there is no `from` parameter and any sent is rejected.
@@ -311,7 +334,7 @@ Each with actor, app (`namespace/path`), mailbox, result; never tokens or conten
 | App sets another sender | No `from` input anywhere; sender is resolved server-side from the session user's own grant (`buildRaw` uses the connection's verified address) |
 | App owner or admin uses an agent's mailbox | Only the mailbox owner can create a grant; the app owner can only remove it. Background sends need the agent's approval of the automations' hash |
 | App code sends silently while the agent is in the app | Inherent to any browser SDK. Bounded by: the agent's explicit per-app send grant, conversation write check, caps, audit of every send, dry run until live sending is on. No per-send confirm at launch (decision M7) |
-| Agent replies to a lead they do not own | Conversation write check under the app's rules (4.5 step 2) |
+| Agent replies to a lead they do not own | Conversation write check under the app's rules (4.6 step 2) |
 | Removed agent keeps sending | Grant deleted on member removal; `grantUsable` re-checks access and role at every poll, run and send |
 | Reassignment between scheduling and sending | `sendOne` re-reads `assigned_to` and cancels |
 | Duplicate sends on retry | Idempotency key on manual sends, `once_per` on automations, existing uncertain-send reconciliation |
@@ -334,7 +357,7 @@ synthetic joinax.com test mailboxes, `gmail_live_send` off until you approve a c
 | Phase | Builds | Acceptance criteria covered |
 |---|---|---|
 | **0. Setup** (no code) | Decisions M1 to M8 made; create 2 or 3 synthetic joinax.com mailboxes and a test AXCRM app with `agent` and `admin` roles | |
-| **1. Member mailboxes** | Migration; `mailboxes` in `formelab.json` (validated at publish); `setGrant` for members; `grantUsable` in poll, run and send; grant cleanup on member removal; Gmail page lists apps you are a member of; new message fields and `mailbox_user`, `match.mailbox`; audits | 1, 2, 9 (reads), 11, 12 |
+| **1. Member mailboxes** | Migration; `mailboxes` in `formelab.json` (validated at publish); app-scoped Gmail pages open to app users (4.5); `setGrant` for members; `grantUsable` in poll, run and send; grant cleanup on member removal; Gmail page lists apps you are a member of; new message fields and `mailbox_user`, `match.mailbox`; audits | 1, 2, 9 (reads), 11, 12 |
 | **2. Manual send SDK** | `formelab.gmail.status / connect / disconnect / send`; runtime endpoints; conversation write check; immediate send through `sendOne`; Message-ID recorded; outbound appended to the conversation; caps; audits | 3, 4, 8, 9, 10 |
 | **3. Cross-mailbox continuity and assignee sends** | `gmail_rfc_ids`; reply detection by Message-ID; `{{conversation}}`; `reply.from: "assignee:..."` with revalidation before send | 5, 6, 7 |
 | **4. Rollout** | Cowork runs the test plans on staging; controlled live test with two synthetic mailboxes and your approval; production behind the flags, AXCRM agents first | all |
