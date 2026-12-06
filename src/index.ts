@@ -258,7 +258,7 @@ webApp.get("/new", newAppPage);
 webApp.get("/spaces", spacesPage);
 webApp.get("/connect", connectPage);
 webApp.get("/connected", connectedPage);
-// Gmail connections and automations (behind the gmail flag; staging only for now).
+// Gmail connections and automations (behind the gmail flag, on staging and production; GMAIL_ALLOWED_DOMAINS only).
 const gmailFlag = async (c: Context<AppEnv>, next: () => Promise<void>) => {
   if (!c.get("features").has("gmail")) return notFoundPage();
   await next();

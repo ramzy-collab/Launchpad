@@ -2,6 +2,13 @@
 
 Everything that has changed in Formelab, newest first. Shown in the admin panel under Changelog.
 
+## 2026-12-06
+
+- **Gmail status for AI tools and on the app page.** The Formelab connector's `whoami` now lists each connected Gmail mailbox and, for each app, whether new email reaches its automations (`working`) or why not (`problem`: reconnect needed, Formelab backing off, not checked lately, automations changed and waiting for approval, or not allowed in the background), plus `connectedApps.gmail`. Never tokens or email content. An app's Connected apps tab has a Gmail row saying the same in plain words, or that the app has automations but no mailbox. Behind the **Gmail** feature.
+- **Records under `gmail:` are made only by automations.** An app's own code can still change or delete a record an automation made, as its access rules allow, but creating a new `gmail:` key now fails with `gmail_key_reserved`, so the prefix keeps meaning "made from email". AI tools still can't read, change or delete them. The guide now says to keep working state (stage, notes, assignee) in the app's own records holding the email's thread id, not copies of the email, and the privacy page says plainly what Formelab does and doesn't control.
+- **The owner hears when an automation stops.** A record the app has no room for (1,000 records already, or over 64 KB) used to be retried 3 times and dropped silently, and an automation that paused itself after 10 failed runs said nothing. Now the run fails at once, and the owner gets an email and a line in the app's Activity in both cases, at most once a day per app and reason.
+- **Test plan:** [Gmail status and safeguards](/test-plans/2026-12-06-gmail-status-and-safeguards), 34 browser test cases to hand to Claude Cowork.
+
 ## 2026-12-05
 
 - **Gmail automations on production.** The background check now runs every minute on production too, for joinax.com accounts only. It does nothing until the production Gmail client is added and the **Gmail** feature is turned on for someone; **Gmail live sending** stays off.

@@ -24,6 +24,7 @@ import { csvDownload, responsesCsv } from "../responses";
 import { flagOnForOwner } from "../flags";
 import { appPreviewText } from "../share";
 import { peopleWithAccounts, pendingInvites, starredIds } from "../sharing";
+import type { GmailMailboxStatus, GmailProblem } from "../automations";
 import { appConnections, type AppConnections } from "../connections";
 
 export const fmtTime = (ms: number | null) => (ms ? new Date(ms).toISOString().replace("T", " ").slice(0, 16) + " UTC" : "never");
@@ -167,6 +168,8 @@ export async function appActivityPage(c: Context<AppEnv>, id: string): Promise<R
 }
 
 /** Google Sheets' logo, from the services sprite's data. */
+export const GMAIL_LOGO = `<svg viewBox="0 0 24 24" width="28" height="28" aria-hidden="true"><path fill="#4285F4" d="M2 6.5 12 13l10-6.5V18a2 2 0 0 1-2 2h-2V9.8l-6 3.9-6-3.9V20H4a2 2 0 0 1-2-2z"/><path fill="#EA4335" d="M2 6.5V6a2 2 0 0 1 3.1-1.7L12 9l6.9-4.7A2 2 0 0 1 22 6v.5L12 13z"/></svg>`;
+
 export const SHEETS_LOGO = () => {
   const icon = SERVICE_ICONS.find(([name]) => name === "Google Sheets")!;
   return `<svg viewBox="0 0 48 48" aria-hidden="true"><rect width="48" height="48" rx="12" fill="${icon[1]}"/><path transform="translate(12 12)" fill="${icon[2]}" d="${icon[3]}"/></svg>`;
@@ -187,6 +190,44 @@ export function sheetItem(id: string, canEdit: boolean, title?: string): string 
   return `<li class="sheet-item" data-sheet="${e(id)}">${SHEETS_LOGO()}<a href="https://docs.google.com/spreadsheets/d/${encodeURIComponent(id)}/edit" target="_blank" rel="noopener">${e(title ?? id)}</a>${
     canEdit ? `<button type="button" class="secondary small" data-sheet-remove="${e(id)}" aria-label="Remove ${e(title ?? id)}">Remove</button>` : ""
   }</li>`;
+}
+
+/** What a Gmail status code means, in plain words (src/automations.ts gmailStatus). */
+const GMAIL_PROBLEM: Record<GmailProblem, string> = {
+  needs_reconnect: "Google stopped accepting Formelab's access to this mailbox. Reconnect it.",
+  backing_off: "Formelab couldn't reach this mailbox just now and tries again shortly.",
+  not_checked_yet: "Not checked in the last few minutes.",
+  automations_changed: "The app's automations changed. Approve them again before they run.",
+  not_in_background: "The app can't use this mailbox in the background, so its automations don't run.",
+};
+
+/** The Gmail row on an app's Connected apps tab: each mailbox the app may use, and whether new email reaches it. */
+function gmailRow(site: SiteView, mailboxes: GmailMailboxStatus[], isSiteOwner: boolean): string {
+  const working = mailboxes.length > 0 && mailboxes.every((m) => m.apps.every((a) => a.working));
+  const chip = working ? `<span class="chip ok">Working</span>` : `<span class="chip off">${mailboxes.length ? "Needs attention" : "No mailbox"}</span>`;
+  const fix = isSiteOwner ? `Fix it on <a href="/connected/gmail">Gmail</a>.` : `Ask ${e(site.ownerEmail)} to fix it.`;
+  const body = mailboxes.length
+    ? `<ul class="gmail-boxes">${mailboxes
+        .map((m) => {
+          const a = m.apps[0]!;
+          const state = a.working
+            ? `New email reaches this app's automations.${m.lastPollAt ? ` Last checked ${e(ago(m.lastPollAt))}.` : ""} ${a.send ? "It may send replies." : "It can't send replies."}`
+            : `${e(GMAIL_PROBLEM[a.problem!])} ${fix}`;
+          return `<li><strong>${e(m.account)}</strong>: ${state}</li>`;
+        })
+        .join("")}</ul>`
+    : `<span class="conn-note">This app has automations for new email, but no mailbox is connected to it, so they don't run. ${
+        isSiteOwner ? `Give it one on <a href="/connected/gmail">Gmail</a>.` : `Ask ${e(site.ownerEmail)} to give it one.`
+      }</span>`;
+  return `<div class="conn" data-conn="gmail">
+  <span class="conn-ic">${GMAIL_LOGO}</span>
+  <div class="conn-txt">
+    <strong>Gmail ${chip}</strong>
+    <span>Runs the app's automations on new email in ${isSiteOwner ? "your" : `${e(site.ownerEmail)}'s`} mailboxes, with nobody in the app.</span>
+    ${body}
+  </div>
+  ${isSiteOwner ? `<div class="conn-actions"><a class="ghost small" href="/connected/gmail" aria-label="Open Gmail">Open</a></div>` : ""}
+</div>`;
 }
 
 /** The app page's Connected apps tab: what this app is connected to (connected_apps flag). */
@@ -241,6 +282,7 @@ function connectionsPanel(site: SiteView, conns: AppConnections, opts: { isSiteO
   </div>
 </div>`);
   }
+  if (conns.gmail) rows.push(gmailRow(site, conns.gmail.mailboxes, opts.isSiteOwner));
   for (const k of conns.keys) {
     const where = k.hosts.length ? `Only ever sent to ${k.hosts.join(", ")}, never shown in the app or to people you share it with.` : "Saved before keys listed where they may be sent, so the app can't use it until it's saved again with its hosts.";
     rows.push(`<div class="conn" data-key="${e(k.name)}">

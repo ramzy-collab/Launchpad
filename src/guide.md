@@ -715,7 +715,11 @@ Formelab's Connected apps → Gmail page and lets the app use the mailbox. Decla
 - `on`: `gmail.message` (a new email) or `gmail.reply` (a later email in a thread this app handled).
 - `match`: patterns (case-insensitive regular expressions) on `from`, `to`, `subject`, `body`; all must match. The first matching automation runs.
 - `extract`: a name and a pattern with one group; the group's text becomes `{{name}}`.
-- `save.key` must start with `gmail:`. Records made from email are kept apart: AI tools can't read them. `merge` keeps the record's other fields; `append` adds to a list (the last 100).
+- `save.key` must start with `gmail:`. Records made from email are kept apart: AI tools can't read, change or delete them. Only automations create them: the app (`formelab.kv.set`) may change or delete one, as its access rules allow, but creating a new `gmail:` key fails with `gmail_key_reserved`. `merge` keeps the record's other fields; `append` adds to a list (the last 100).
+- Keep what people and AI tools work on (stage, notes, who it's assigned to) in the app's own records, like `lead:<thread id>`, holding the email record's thread id rather than copies of what the email said. AI tools can then work with those records; don't copy email content into them.
+- Automations handle email that arrives after the owner gives the app the mailbox. Email already in the mailbox isn't handled, and there's no import of older email yet.
+- If an automation can't save a record (the app has 1,000 records already, or the record is over 64 KB), the run fails at once and the owner gets an email. An automation whose runs fail 10 times in a row pauses itself, and the owner gets an email too.
+- To check from an AI tool that Gmail is working, use `whoami` on the Formelab connector: `gmail.mailboxes` lists each connected mailbox and, for each app, `working` (new email reaches its automations) or a `problem`: `needs_reconnect`, `backing_off`, `not_checked_yet`, `automations_changed` or `not_in_background`.
 - `reply` answers in the thread, once per `once_per`. Replies are dry runs (shown on the Gmail page, not sent) until the owner turns sending on for the automation.
 - When the automations change, the owner approves them again on the Gmail page before they run.
 - Patterns can't repeat a group that already repeats, like `(a+)+`.

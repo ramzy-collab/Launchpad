@@ -1,5 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { geminiStatus } from "./gemini";
+import { gmailStatus } from "./automations";
 import { sheetsStatus } from "./sheets";
 import { authSentence, listConnectors } from "./connectors";
 import { enabledFlags, flagOn, withFlags } from "./flags";
@@ -93,9 +94,17 @@ export function buildServer(ctx: Ctx, beforeTools?: (server: McpServer) => void,
 
   server.registerTool(
     "whoami",
-    { description: "Show the account this token acts as, which connected apps (like Google Gemini) its apps can use, and its custom connectors.", annotations: { readOnlyHint: true } },
+    {
+      description:
+        "Show the account this token acts as, which connected apps (like Google Gemini) its apps can use, and its custom connectors. " +
+        "With Gmail on, also each connected mailbox and, per app, whether new email reaches the app's automations now (working) or why not (problem). Never tokens or email content.",
+      annotations: { readOnlyHint: true },
+    },
     () =>
-      run(async () => ({
+      run(async () => {
+        const gmailOn = await flagOn(ctx.env, "gmail", ctx.user);
+        const mailboxes = gmailOn ? await gmailStatus(ctx.env, ctx.user.email) : [];
+        return {
         email: ctx.user.email,
         name: ctx.user.name,
         isAdmin: ctx.user.isAdmin,
@@ -104,11 +113,15 @@ export function buildServer(ctx: Ctx, beforeTools?: (server: McpServer) => void,
               connectedApps: {
                 gemini: (await geminiStatus(ctx.env, ctx.user.email)).connected,
                 googleSheets: (await sheetsStatus(ctx.env, ctx.user.email)).connected,
+                ...(gmailOn ? { gmail: mailboxes.some((m) => m.status === "active") } : {}),
               },
               // Their custom connectors, by the name apps use. Keys are never shown.
               connectors: (await listConnectors(ctx.env, ctx.user.email)).map((k) => ({ name: k.name, label: k.label, description: k.description, hosts: k.hosts, sends: authSentence(k) })),
             } : {}),
-      })),
+        // Gmail connections and their health (gmail flag): the person's own mailboxes, no content.
+        ...(gmailOn ? { gmail: { mailboxes: mailboxes.map(({ apps, ...m }) => ({ ...m, apps: apps.map(({ siteId: _, ...a }) => a) })) } } : {}),
+        };
+      }),
   );
 
   server.registerTool(

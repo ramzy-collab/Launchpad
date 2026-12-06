@@ -1,6 +1,11 @@
 # Formelab platform investigation for AXCRM (FL-01 to FL-07)
 
-Status: **investigation only, for review.** Written Dec 5, 2026. No code, migration, binding,
+Status: **investigation only, for review.** Update, Dec 6, 2026: backlog items B-1, B-2, B-3 (the
+part that can be enforced: apps can no longer create `gmail:` keys), B-4, D-1, D-2 (code comment),
+D-3 and D-4 are fixed on branch `claude/formelab-axcrm-investigation-y2e6pm`
+(test plan `docs/test-plans/2026-12-06-gmail-status-and-safeguards.md`).
+
+Original status: **investigation only, for review.** Written Dec 5, 2026. No code, migration, binding,
 deployment or production setting was changed. Nothing was provisioned.
 
 Scope: the AXCRM production app (`agencyx/axcrm`, site `s_wjvc2u6u46zeykbg`,

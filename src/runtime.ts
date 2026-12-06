@@ -1,7 +1,7 @@
 import { Hono, type Context } from "hono";
 import type { AppEnv } from "./env";
 import { badRequest, err, forbidden, jsonError, notFound, onError } from "./errors";
-import { kvDelete, kvGet, kvList, kvListKept, kvSet, type KvScope } from "./kv";
+import { isGmailKey, kvDelete, kvGet, kvList, kvListKept, kvSet, type KvScope } from "./kv";
 import { listRoles, removeRole, setRole, type RolesCaller } from "./members";
 import { PROXY_VIEWER_PER_MINUTE, proxy, rateLimit, secretDelete, secretList, secretSet } from "./secrets";
 import { connectorFetch } from "./connectors";
@@ -164,7 +164,8 @@ export function runtimeApi() {
     const raw = await readValue(c);
     const rules = await rulesOf(c);
     if (!rules) requireDataWrite(c);
-    return c.json(await kvSet(c.env, shared(c), key, raw, rules ? checkWrite(rules, who(c), key, parsed(raw)) : undefined));
+    // Records under "gmail:" are made only by automations (src/automations.ts): the app may update them, not create them.
+    return c.json(await kvSet(c.env, shared(c), key, raw, rules ? checkWrite(rules, who(c), key, parsed(raw)) : undefined, isGmailKey(key)));
   });
   api.delete("/kv/*", async (c) => {
     const key = sharedKey(c);

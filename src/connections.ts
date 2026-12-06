@@ -5,11 +5,14 @@
 //   Google account.
 // - Custom connectors the app was built to use (see connectors.ts), with its owner's keys.
 // - Saved keys: the app's own secrets, each sent only to the hosts listed for it.
+// - Gmail: the owner's mailboxes the app may use for its automations, and whether they're working.
 import { audit } from "./audit";
+import { gmailStatus, type GmailMailboxStatus } from "./automations";
 import { authSentence, listConnectors } from "./connectors";
 import type { Env } from "./env";
 import { now } from "./env";
 import { badRequest, err, notFound } from "./errors";
+import { flagOnForOwner } from "./flags";
 import { geminiStatus } from "./gemini";
 import { encryptSecret, validateSecretName, SECRET_MAX_BYTES } from "./secrets";
 import { sheetsStatus, sheetTitles } from "./sheets";
@@ -38,6 +41,11 @@ export interface AppConnections {
   sheets: { connected: boolean; ids: string[]; titles: Record<string, string> };
   connectors: AppConnector[];
   keys: SavedKey[];
+  /**
+   * Gmail (gmail flag on for the owner), for apps with automations or a mailbox: the owner's
+   * mailboxes this app may use and whether new email reaches it. null when Gmail doesn't apply.
+   */
+  gmail: { mailboxes: GmailMailboxStatus[] } | null;
   /** How many things the app is connected to, for the tab's badge. */
   count: number;
 }
@@ -73,6 +81,7 @@ export async function appConnections(env: Env, site: Pick<SiteView, "id" | "owne
     custom.length ? listConnectors(env, site.ownerEmail) : [],
     sheetTitles(env, site.ownerEmail, site.sheets),
   ]);
+  const gmail = await appGmail(env, site);
   const connectors = await Promise.all(
     custom.map(async (name) => {
       const k = owned.find((o) => o.name === name);
@@ -84,8 +93,18 @@ export async function appConnections(env: Env, site: Pick<SiteView, "id" | "owne
     sheets: { connected: sheets.connected, ids: site.sheets, titles },
     connectors,
     keys,
-    count: (inApp ? 1 : 0) + (site.sheets.length ? 1 : 0) + connectors.length + keys.length,
+    gmail,
+    count: (inApp ? 1 : 0) + (site.sheets.length ? 1 : 0) + connectors.length + keys.length + (gmail ? 1 : 0),
   };
+}
+
+/** The app's Gmail row: only with the gmail flag, and only for apps that declare automations or were given a mailbox. */
+async function appGmail(env: Env, site: Pick<SiteView, "id" | "ownerEmail">): Promise<AppConnections["gmail"]> {
+  if (!(await flagOnForOwner(env, "gmail", site.ownerEmail))) return null;
+  const mailboxes = await gmailStatus(env, site.ownerEmail, site.id);
+  if (mailboxes.length) return { mailboxes };
+  const declares = await env.DB.prepare(`SELECT 1 FROM sites WHERE id = ? AND rules LIKE '%"automations"%'`).bind(site.id).first();
+  return declares ? { mailboxes: [] } : null;
 }
 
 /**

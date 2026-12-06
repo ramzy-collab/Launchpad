@@ -12,6 +12,12 @@ export const isGmailKey = (key: string) => key.startsWith("gmail:");
 export function refuseGmailKey(key: string) {
   if (isGmailKey(key)) throw notFound(`Key "${key.slice(0, 80)}"`);
 }
+/**
+ * Only automations make records under "gmail:", so being there means "made from email". The app
+ * (formelab.kv) may change or delete one, as its rules allow, but never create one.
+ */
+export const gmailOnlyFromAutomations = () =>
+  err(403, "gmail_key_reserved", 'Only Gmail automations can create records starting "gmail:".', 'Save the app\'s own records under another prefix, like "lead:", and keep the email record\'s key (its thread id) in them to link the two.');
 export const KV_MAX_VALUE_BYTES = 64 * 1024;
 export const KV_MAX_KEYS = 1000;
 /** Keys each person may keep in their private space (formelab.kv.mine) per app. */
@@ -107,8 +113,11 @@ export interface OwnedBy {
 const exists = async (env: Env, scope: KvScope, key: string) =>
   !!(await env.DB.prepare(`SELECT 1 FROM ${table(scope)} WHERE ${owner(scope)} AND key = ?3`).bind(...ownerBinds(scope), key).first());
 
-/** `owned`: only replace an existing record whose owner field names that person (shared data only). */
-export async function kvSet(env: Env, scope: KvScope, key: string, rawBody: string, owned?: OwnedBy) {
+/**
+ * `owned`: only replace an existing record whose owner field names that person (shared data only).
+ * `existingOnly`: only replace a record that's already there, never create one (shared data only).
+ */
+export async function kvSet(env: Env, scope: KvScope, key: string, rawBody: string, owned?: OwnedBy, existingOnly = false) {
   validateKey(key);
   let parsed: unknown;
   try {
@@ -128,7 +137,7 @@ export async function kvSet(env: Env, scope: KvScope, key: string, rawBody: stri
       ? `INSERT INTO kv (site_id, key, value, updated_at)
            SELECT ?1, ?3, ?4, ?5
             WHERE EXISTS (SELECT 1 FROM kv WHERE site_id = ?1 AND key = ?3)
-               OR (SELECT COUNT(*) FROM kv WHERE site_id = ?1) < ?6
+               ${existingOnly ? "OR ?6 < 0" : "OR (SELECT COUNT(*) FROM kv WHERE site_id = ?1) < ?6"}
          ON CONFLICT(site_id, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
          ${owned ? `WHERE ${OWNED.replace("value", "kv.value")}` : ""}`
       : `INSERT INTO kv_user (site_id, email, key, value, updated_at)
@@ -140,6 +149,7 @@ export async function kvSet(env: Env, scope: KvScope, key: string, rawBody: stri
     .bind(...ownerBinds(scope), key, serialized, now(), cap, ...(owned ? [`$.${owned.field}`, owned.email] : []))
     .run();
   if (!res.meta.changes) {
+    if (existingOnly && t === "kv" && !(await exists(env, scope, key))) throw gmailOnlyFromAutomations();
     if (owned && (await exists(env, scope, key))) throw notAllowed();
     throw t === "kv"
       ? err(409, "too_many_keys", `This app already has ${KV_MAX_KEYS} keys.`, "Delete keys you no longer need, or combine small values into one key.")
