@@ -1,11 +1,11 @@
 # Scheduled jobs: follow-ups, reminders, sweeps and emails that happen later
 
-Status: **design, waiting for decisions (section 13).** Written Dec 6, 2026. Backlog items E-4 and
+Status: **design approved (decisions in section 13), Dec 6, 2026.** Written Dec 6, 2026. Backlog items E-4 and
 E-5 (FL-05) of the [AXCRM platform investigation](2026-12-05-axcrm-platform-investigation.md).
 Builds on [App Data](2026-12-06-app-data-tables.md) and [Actions](2026-12-06-app-actions.md), both
 built. Finishes the `schedule`, `cancel` and `email` effects that Actions refuses at publish today.
 
-Labels: **repo** (read in this repository), **decision** (needs Ramzy's approval, section 13).
+Labels: **repo** (read in this repository), **decision** (made by Ramzy, section 13).
 
 ---
 
@@ -286,17 +286,17 @@ CREATE INDEX _jobs_due ON _jobs(status, due_at);
 | Runaway apps | Per-app pending, per-tick and per-day caps; pausing after repeated failures |
 | Deleted or unpublished apps | Pending jobs cancelled when the app is deleted or its tables dropped (`dropAppData`); a removed job's pending rows are cancelled at publish |
 
-## 13. Decisions (for Ramzy)
+## 13. Decisions (made by Ramzy, Dec 6, 2026)
 
-| # | Question | Options | Recommendation |
-|---|---|---|---|
-| 1 | Where jobs are stored | (a) in the app's App Data shard, atomic with actions; (b) the main database, as the investigation proposed | **(a)**: scheduling can't be atomic with an action otherwise |
-| 2 | An email whose "from" mailbox isn't connected and granted | (a) skip the email, the action still succeeds and the audit says why; (b) fail the action; (c) send from a fallback mailbox | **(a)**, with the owner told once per mailbox |
-| 3 | Gmail-derived addresses and threads in `email` | (a) allowed in `to` and `thread` only, never in text or AI results; (b) not allowed (no follow-up emails possible) | **(a)** |
-| 4 | Repeating schedules | (a) plain `every` + `at` in the app's time zone; (b) cron expressions | **(a)**: covers the AXCRM cases and is readable |
-| 5 | Jobs that are late (Formelab down, app paused) | (a) skip if later than `late`, default 6 hours; (b) always run; (c) always skip if more than a few minutes late | **(a)** |
-| 6 | Automatic opt-out from replies | (a) on by default, owner can undo; (b) off, owner adds by hand; (c) on, without undo | **(a)** |
-| 7 | When a published change removes a job | (a) cancel its pending runs, listed in Activity; (b) keep them until they fail | **(a)** |
+| # | Question | Decision |
+|---|---|---|
+| 1 | Where jobs are stored | **In the app's App Data shard** (`_jobs`), so scheduling and cancelling are atomic with the action's writes |
+| 2 | An email whose "from" mailbox isn't connected and granted | **Skip the email; the action still succeeds.** The audit row says why and the owner is told once per mailbox |
+| 3 | Gmail-derived addresses and threads in `email` | **Allowed in `to` and `thread` only**: never in the subject or text (unless the action is system-only), never returned to the caller, never shown to AI tools |
+| 4 | Repeating schedules | **Plain `every` + `at`** in the app's time zone; no cron expressions |
+| 5 | Late jobs | **Skipped when later than `late`**, default 6 hours, at most 7 days, set per job |
+| 6 | Automatic opt-out from replies | **On**: added automatically, pending emails cancelled, shown in Activity, the owner can undo |
+| 7 | A published change removes a job | **Its pending runs are cancelled** at publish and counted in Activity; republishing the job doesn't bring them back |
 
 ## 14. Build plan (one PR)
 
