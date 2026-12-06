@@ -360,6 +360,11 @@ export function checkTableSave(automation: string, save: { table: string; upsert
     throw fail(`.upsert_on must name a unique column of ${save.table}, so each email updates the same row.`);
   }
   if (save.upsert_on !== undefined && !Object.hasOwn(save.values, save.upsert_on)) throw fail(`.values must set ${save.upsert_on}, the column it updates by.`);
+  // The row an email updates is found by this value, so it must be one the sender can't choose:
+  // anything from the email (a name, the sender) could be forged to overwrite another lead's row.
+  if (save.upsert_on !== undefined && !/^\s*\{\{\s*message\.thread_id\s*\}\}\s*$/.test(String(save.values[save.upsert_on]))) {
+    throw fail(`.values.${save.upsert_on} must be exactly "{{message.thread_id}}": the row an email updates is found by it, and anything else in an email can be made up by its sender.`);
+  }
   for (const [name, v] of Object.entries(save.values)) {
     if (!Object.hasOwn(t.columns, name)) throw fail(`.values.${name}: ${save.table} has no column called ${show(name)}.`);
     const c = t.columns[name]!;

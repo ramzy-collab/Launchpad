@@ -778,6 +778,8 @@ describe("Gmail: automations saving into tables (App Data)", () => {
     notUnique.automations.new_lead.save.upsert_on = "name";
     expect(await publish(notUnique)).toMatch(/upsert_on must name a unique column/);
     expect(await publish(TABLE_RULES({ score: "lots" }))).toMatch(/values\.score: it must be a number/);
+    // The row to update is found by the thread id only: a value from the email could be forged.
+    expect(await publish(TABLE_RULES({ thread: "{{name}}" }))).toMatch(/must be exactly "\{\{message\.thread_id\}\}"/);
   });
 
   it("a value the table refuses fails the run at once and tells the owner", async () => {
