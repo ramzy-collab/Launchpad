@@ -186,6 +186,14 @@ database_name = "launchpad"
 database_id = "00000000-0000-0000-0000-000000000000"
 migrations_dir = "migrations"
 
+# App Data (tables, src/appdata): a local shard for wrangler dev only. Staging and production get
+# theirs (formelab-staging-appdata-0, formelab-appdata-0) once those databases exist. Shards need no
+# migrations: Formelab makes their tables itself.
+[[env.dev.d1_databases]]
+binding = "APPDATA_0"
+database_name = "formelab-appdata-0"
+database_id = "00000000-0000-0000-0000-000000000001"
+
 [[env.dev.r2_buckets]]
 binding = "BUCKET"
 bucket_name = "launchpad-sites"

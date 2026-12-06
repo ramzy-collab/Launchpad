@@ -4,7 +4,7 @@
 // machine. All state is in D1: runs retry with backoff and end "dead" after 3 attempts (the dead
 // letters), so no queue is needed at this scale. Email content is never logged or stored by the
 // platform, except a reply's own body in the outbox (purged 30 days after it settles).
-import { type Automation, type Automations, automationsHash, render, renderValue } from "./automationspec";
+import { type Automation, type Automations, automationsHash, isTableSave, render, renderValue, type TableSave } from "./automationspec";
 import { audit } from "./audit";
 import type { Env, User } from "./env";
 import { now } from "./env";
@@ -30,10 +30,12 @@ import {
 } from "./gmail";
 import { appOrigin, siteOrigin } from "./hosts";
 import { kvGet, kvSet } from "./kv";
+import { insert as dbInsert, openDb, select as dbSelect, update as dbUpdate, type AppDb, type Caller } from "./appdata/db";
+import { fromText } from "./appdata/schema";
 import { sendNotification } from "./push";
 import { bumpCounter, bumpToday } from "./secrets";
 import { getSiteById, type SiteRow } from "./sites";
-import { isEmail, normEmail, randomId } from "./util";
+import { escapeHtml, isEmail, normEmail, randomId } from "./util";
 
 const MIN = 60_000;
 const DAY = 86_400_000;
@@ -281,15 +283,95 @@ async function processRuns(s: Session) {
         await env.DB.prepare("UPDATE automation_runs SET status = 'pending', attempts = attempts - 1, lease_until = NULL WHERE id = ?").bind(run.id).run();
         throw e;
       }
-      const dead = run.attempts >= ATTEMPTS;
+      // The app's data can't take the record (full, or the value too large): retrying can't help.
+      const permanent = e instanceof ApiError && PERMANENT_SAVE_ERRORS.includes(e.code);
+      const dead = permanent || run.attempts >= ATTEMPTS;
       await env.DB.prepare("UPDATE automation_runs SET status = ?, error = ?, next_at = ?, lease_until = NULL, updated_at = ? WHERE id = ?")
         .bind(dead ? "dead" : "failed", errorText(e), now() + 2 ** run.attempts * MIN, now(), run.id)
         .run();
       await usage(env, conn.owner_email, run.site_id, { failed: 1 });
-      const name = JSON.parse(run.progress).automation as string | undefined;
+      // The automation is recorded in progress as the run starts; `run` holds the row as it was before.
+      const fresh = await env.DB.prepare("SELECT progress FROM automation_runs WHERE id = ?").bind(run.id).first<{ progress: string }>();
+      const name = JSON.parse(fresh?.progress ?? run.progress).automation as string | undefined;
+      if (permanent) await tellOwner(env, run.site_id, "save_failed", name ?? null, errorText(e));
       if (dead && name) await countFailure(env, run.site_id, name);
     }
   }
+}
+
+/** Errors from saving a record that mean the app's data can't take it (src/kv.ts), so a retry would fail the same way. */
+const PERMANENT_SAVE_ERRORS = ["too_many_keys", "value_too_large", "table_save_refused"];
+
+/**
+ * An automation's save into an App Data table, as the platform: it may fill columns marked
+ * "source": "gmail", and created_by names the automation. With upsert_on, the row holding the same
+ * value is updated (only the columns given), else a row is added. A save the table refuses (a value
+ * that doesn't fit, a full app, no tables) fails the run at once and tells the owner.
+ */
+async function saveToTable(env: Env, site: SiteRow, automation: string, save: TableSave, vars: Record<string, unknown>) {
+  const refused = (message: string) => err(400, "table_save_refused", message, "Fix the automation or the table in formelab.json.");
+  let db: AppDb;
+  try {
+    db = await openDb(env, site);
+  } catch (e) {
+    throw e instanceof ApiError ? refused(e.message) : e;
+  }
+  const t = db.tables[save.table];
+  if (!t) throw refused(`The app has no table called ${save.table}.`);
+  const values: Record<string, unknown> = {};
+  for (const [col, v] of Object.entries(save.values)) {
+    const c = t.columns[col];
+    if (!c) throw refused(`${save.table} has no column called ${col}.`);
+    try {
+      values[col] = fromText(c, typeof v === "string" ? render(v, vars) : v);
+    } catch (e) {
+      throw refused(`${save.table}.${col}: ${e instanceof Error ? e.message : "not a valid value"}.`);
+    }
+  }
+  const caller: Caller = { who: { manages: false, guest: false, email: null, role: null }, via: "automation", actor: `formelab:automation:${automation}` };
+  const attempt = async () => {
+    if (save.upsert_on && values[save.upsert_on] !== null && values[save.upsert_on] !== undefined) {
+      const found = await dbSelect(db, caller, save.table, { where: { [save.upsert_on]: values[save.upsert_on] }, limit: 1, select: [] });
+      const row = found.rows[0];
+      if (row) {
+        const rest = Object.fromEntries(Object.entries(values).filter(([k]) => k !== save.upsert_on));
+        if (Object.keys(rest).length) await dbUpdate(db, caller, save.table, row.id, rest);
+        return;
+      }
+    }
+    await dbInsert(db, caller, save.table, values);
+  };
+  try {
+    await attempt();
+  } catch (e) {
+    // Two emails in the same thread at once: the other made the row first, so update it.
+    if (e instanceof ApiError && e.code === "duplicate" && save.upsert_on) return attempt().catch((e2) => Promise.reject(e2 instanceof ApiError && e2.status < 500 ? refused(e2.message) : e2));
+    if (e instanceof ApiError && e.status < 500) throw refused(e.message);
+    throw e;
+  }
+}
+
+/**
+ * Emails the app's owner that an automation stopped working: a record couldn't be saved, or it paused
+ * itself. At most once a day per app and reason, so a busy mailbox can't flood them. Never email content.
+ */
+async function tellOwner(env: Env, siteId: string, reason: "save_failed" | "auto_paused", automation: string | null, error: string) {
+  const site = await getSiteById(env, siteId);
+  if (!site) return;
+  await audit(env, "formelab", reason === "auto_paused" ? "automation_auto_paused" : "automation_save_failed", `${site.namespace}/${site.mount_path}`, { siteId, name: automation, error });
+  if ((await bumpToday(env, `gmail-tell:${siteId}:${reason}`)) > 1) return;
+  const app = site.title || site.mount_path || site.namespace;
+  const url = `${appOrigin(env)}/connected/gmail`;
+  const what =
+    reason === "auto_paused"
+      ? `The automation ${automation ?? ""} in ${app} failed 10 times in a row, so Formelab paused it. New email isn't handled until you resume it.`
+      : `The automation ${automation ?? ""} in ${app} couldn't save a record from a new email: ${error}. Emails like it aren't saved until this is fixed.`;
+  await sendEmail(env, {
+    to: site.owner_email,
+    subject: reason === "auto_paused" ? `An automation in ${app} was paused` : `An automation in ${app} couldn't save an email`,
+    text: `${what}\n\nSee its runs and resume it here: ${url}`,
+    html: `<p>${escapeHtml(what)}</p><p><a href="${url}">See its runs on the Gmail page</a></p>`,
+  });
 }
 
 /** After 10 dead runs in a row an automation pauses itself, so a broken one can't spin. */
@@ -301,7 +383,8 @@ async function countFailure(env: Env, siteId: string, name: string) {
     .bind(siteId, name, now())
     .first<{ failures: number }>();
   if ((row?.failures ?? 0) >= PAUSE_AFTER_FAILURES) {
-    await env.DB.prepare("UPDATE automation_settings SET paused = 1, updated_by = 'formelab' WHERE site_id = ? AND name = ?").bind(siteId, name).run();
+    const paused = await env.DB.prepare("UPDATE automation_settings SET paused = 1, updated_by = 'formelab' WHERE site_id = ? AND name = ? AND paused = 0").bind(siteId, name).run();
+    if (paused.meta.changes) await tellOwner(env, siteId, "auto_paused", name, "");
   }
 }
 
@@ -345,7 +428,10 @@ async function execute(s: Session, run: RunRow): Promise<Outcome> {
   await env.DB.prepare("UPDATE automation_runs SET progress = ? WHERE id = ?").bind(JSON.stringify({ automation: name, done: [...done] }), run.id).run();
   const vars = varsOf(a, mail, conn.account_email);
 
-  if (a.save) {
+  if (a.save && isTableSave(a.save)) {
+    const save = a.save;
+    await step("save", () => saveToTable(env, site, name, save, vars));
+  } else if (a.save) {
     const save = a.save;
     await step("save", async () => {
       const key = render(save.key, vars).slice(0, 256);
@@ -562,6 +648,92 @@ export async function gmailOverview(env: Env, user: User) {
     })),
     apps,
   };
+}
+
+/** A mailbox polled within this long counts as checking for mail (the tick runs every minute). */
+export const POLL_HEALTHY_MS = 3 * MIN;
+
+/** Why a mailbox or an app's use of it isn't working, as a fixed code: never Google's own error text. */
+export type GmailProblem = "needs_reconnect" | "backing_off" | "not_checked_yet" | "automations_changed" | "not_in_background";
+
+export interface GmailAppStatus {
+  siteId: string;
+  /** namespace/mount_path */
+  app: string;
+  title: string;
+  read: boolean;
+  send: boolean;
+  background: boolean;
+  /** The app's current automations are the ones the owner approved for this mailbox. */
+  automationsApproved: boolean;
+  /** New email in this mailbox reaches the app's automations right now. */
+  working: boolean;
+  problem: GmailProblem | null;
+}
+
+export interface GmailMailboxStatus {
+  account: string;
+  status: "active" | "needs_reconnect";
+  canSend: boolean;
+  lastPollAt: number | null;
+  /** Formelab can reach the mailbox and, if an app uses it in the background, checked it lately. */
+  healthy: boolean;
+  problem: GmailProblem | null;
+  apps: GmailAppStatus[];
+}
+
+/**
+ * The person's Gmail connections and what each of their apps may do with them, for whoami and the
+ * app page. Only their own mailboxes, and only health: no tokens, scopes, message ids or content.
+ * With `siteId`, each mailbox lists only that app (mailboxes the app has no grant on are left out).
+ */
+export async function gmailStatus(env: Env, email: string, siteId?: string): Promise<GmailMailboxStatus[]> {
+  const mailboxes = await listMailboxes(env, email);
+  if (!mailboxes.length) return [];
+  const { results: grants } = await env.DB.prepare(
+    `SELECT g.*, s.namespace, s.mount_path, s.title FROM connection_grants g JOIN connections c ON c.id = g.connection_id JOIN sites s ON s.id = g.site_id
+      WHERE c.owner_email = ?1 AND s.owner_email = ?1 ${siteId ? "AND g.site_id = ?2" : ""}`,
+  )
+    .bind(email, ...(siteId ? [siteId] : []))
+    .all<Grant & { connection_id: string; namespace: string; mount_path: string; title: string | null }>();
+  const hashes = new Map<string, string>();
+  const hashOf = async (id: string) => {
+    if (!hashes.has(id)) {
+      const site = await getSiteById(env, id);
+      hashes.set(id, site ? await automationsHash(await automationsOf(env, site)) : "");
+    }
+    return hashes.get(id)!;
+  };
+  const at = now();
+  const out: GmailMailboxStatus[] = [];
+  for (const c of mailboxes) {
+    const mine = grants.filter((g) => g.connection_id === c.id);
+    if (siteId && !mine.length) continue;
+    const polled = mine.some((g) => g.can_read && g.background);
+    const problem: GmailProblem | null =
+      c.status !== "active" ? "needs_reconnect"
+      : c.backoff_until && c.backoff_until > at ? "backing_off"
+      : polled && (c.last_poll_at === null || at - c.last_poll_at > POLL_HEALTHY_MS) ? "not_checked_yet"
+      : null;
+    const apps: GmailAppStatus[] = [];
+    for (const g of mine) {
+      const automationsApproved = g.approved_hash !== null && g.approved_hash === (await hashOf(g.site_id));
+      const appProblem: GmailProblem | null = problem ?? (!g.can_read || !g.background ? "not_in_background" : !automationsApproved ? "automations_changed" : null);
+      apps.push({
+        siteId: g.site_id,
+        app: `${g.namespace}/${g.mount_path}`,
+        title: g.title || g.mount_path || g.namespace,
+        read: !!g.can_read,
+        send: !!g.can_send && canSend(c),
+        background: !!g.background,
+        automationsApproved,
+        working: appProblem === null,
+        problem: appProblem,
+      });
+    }
+    out.push({ account: c.account_email, status: c.status === "active" ? "active" : "needs_reconnect", canSend: canSend(c), lastPollAt: c.last_poll_at, healthy: problem === null, problem, apps });
+  }
+  return out;
 }
 
 /** Dry run or live, paused or not. Live needs the gmail_live_send flag (off on staging until a controlled test). */

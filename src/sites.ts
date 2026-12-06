@@ -14,6 +14,7 @@ import { appSharedEmail, namespaceSharedEmail, sendEach, shareEmailAllowance } f
 import { aiOrigin, appOrigin, siteOrigin } from "./hosts";
 import { flagOnForOwner } from "./flags";
 import { connectorNameList } from "./connectors";
+import { appDataOf, applyAdditive, confirmSchema, dropAppData, finishSchema, planSchema, shards, unlock, type SchemaPlan } from "./appdata/store";
 import { confirmPublic, needsRules, needsSources, parseRules, RULES_FILE, rulesRequired, scanAccess, sourcesRequired, storedAccess, type Rules, type StoredAccess } from "./rules";
 
 /** Addresses in `next` that weren't in `prev` (both normalized). */
@@ -635,6 +636,8 @@ export interface PublishInput {
   rulesRequired?: boolean;
   /** The person accepted that rules allowing in-app invites make the app public (see confirmPublic). */
   confirmPublic?: unknown;
+  /** The hash a refused publish gave for a schema change that removes data (App Data, see confirmSchema). */
+  confirmSchema?: unknown;
 }
 
 /** Shown to AI apps whose publish was refused for lack of an icon. */
@@ -800,6 +803,21 @@ export async function publishSite(ctx: Ctx, input: PublishInput) {
 
   const version = sortableId();
   const id = existing?.id ?? randomId("s_");
+  // App Data (src/appdata): the tables formelab.json declares are made or changed before the new
+  // version goes live; what removes data is confirmed by the owner first.
+  const ownerEmail = existing?.owner_email ?? user.email;
+  const tables = access.rules && "tables" in access.rules ? (access.rules.tables ?? null) : null;
+  let dataPlan: SchemaPlan | null = null;
+  if (tables && !(await flagOnForOwner(env, "app_tables", ownerEmail))) {
+    throw err(400, "not_available", "This app declares tables, which aren't available to it yet.", "Remove \"tables\" from formelab.json, or ask a Formelab admin to turn on Tables.");
+  }
+  if (tables || (existing && (await appDataOf(env, id)))) {
+    dataPlan = await planSchema(env, id, tables);
+    // Only the owner removes data (decision 3), whatever code is sent: the code itself only proves
+    // the person saw this exact change, and anyone with the files could work it out.
+    if (dataPlan?.lost.length && (ownerEmail !== user.email || input.confirmSchema !== dataPlan.confirmHash)) throw confirmSchema(dataPlan, ownerEmail === user.email);
+    if (dataPlan && !dataPlan.changed) dataPlan = null;
+  }
   const hostLabel = existing?.host_label ?? (await newHostLabel(env, label, mount));
   const prefix = versionPrefix({ id, current_version: version });
   let totalBytes = 0;
@@ -811,6 +829,15 @@ export async function publishSite(ctx: Ctx, input: PublishInput) {
   } catch (e) {
     ctx.waitUntil(deletePrefix(env.BUCKET, prefix).catch(() => {}));
     throw e;
+  }
+
+  if (dataPlan) {
+    try {
+      await applyAdditive(env, dataPlan);
+    } catch (e) {
+      ctx.waitUntil(deletePrefix(env.BUCKET, prefix).catch(() => {}));
+      throw e;
+    }
   }
 
   let row: SiteRow;
@@ -869,13 +896,16 @@ export async function publishSite(ctx: Ctx, input: PublishInput) {
     }
     row = (await getSiteById(env, id))!;
   } catch (e) {
-    // The old version (if any) is still live; drop the files we just wrote.
+    // The old version (if any) is still live; drop the files we just wrote. Tables or columns just
+    // made stay (unused by the old version) and the next publish takes them as they are.
     ctx.waitUntil(deletePrefix(env.BUCKET, prefix).catch(() => {}));
+    if (dataPlan) await unlock(env, dataPlan);
     if (e instanceof Error && /UNIQUE/i.test(e.message)) {
       throw err(409, "conflict", "Someone else published to this path at the same moment.", "Publish again.");
     }
     throw e;
   }
+  if (dataPlan) await finishSchema(env, dataPlan, user.email);
   if (existing) ctx.waitUntil(deletePrefix(env.BUCKET, versionPrefix(existing)).catch(() => {}));
   await env.DB.prepare("UPDATE sites SET icon_path = ?, share_path = ? WHERE id = ? AND current_version = ?").bind(icon, share, id, version).run();
   row.icon_path = icon;
@@ -886,6 +916,7 @@ export async function publishSite(ctx: Ctx, input: PublishInput) {
     files: input.files.size,
     bytes: totalBytes,
     ...(confirmedPublic ? { confirmedPublic: true } : {}),
+    ...(dataPlan?.lost.length ? { removedData: dataPlan.lost } : {}),
   });
   const held = existing ? [] : await notifyShared(ctx, row, allowed ?? [], editors ?? []);
   const site = siteView(env, row, ctx.requestUrl);
@@ -1107,6 +1138,7 @@ export async function removeSite(env: Env, site: SiteRow) {
     env.DB.prepare("DELETE FROM sites WHERE id = ?").bind(site.id),
   ]);
   await deletePrefix(env.BUCKET, `sites/${site.id}/`);
+  if (shards(env).length) await dropAppData(env, site.id);
   await revokeAppGrants(env, site.id, [...listed, site.owner_email]);
   await dropUnlistedAppUsers(env, listed);
 }

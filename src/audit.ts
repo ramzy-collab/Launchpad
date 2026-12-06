@@ -253,6 +253,10 @@ export function describeActivity(row: AuditRow): string {
       return `Connected ${d.client ?? "an AI app"}${d.siteId ? " to this app" : ""}${d.access === "read" ? ", to look only" : ""}`;
     case "oauth_disconnect":
       return "Disconnected an AI app";
+    case "automation_auto_paused":
+      return `Paused the automation ${d.name ?? ""} after 10 failed runs in a row`;
+    case "automation_save_failed":
+      return `The automation ${d.name ?? ""} couldn't save a record from an email (${d.error ?? "error"})`;
     default:
       return `${row.action}${t ? ` ${t}` : ""}`;
   }

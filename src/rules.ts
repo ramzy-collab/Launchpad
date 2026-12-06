@@ -1,7 +1,8 @@
 // An app's access rules (formelab.json) and the fixed scan publish uses to tell whether an app
 // needs them: does its code save shared data, use Google Sheets or call connectors. No AI is
 // involved. See docs/specs/2026-11-22-agent-access.md, step 2.
-import { parseAutomations, type Automations } from "./automationspec";
+import { isTableSave, parseAutomations, type Automations } from "./automationspec";
+import { checkTableSave, parseTables, type Tables } from "./appdata/schema";
 import { err, notAllowed } from "./errors";
 import { KV_MAX_KEY, type OwnedBy } from "./kv";
 import type { FileMap } from "./upload";
@@ -36,7 +37,7 @@ export interface Sources {
 /** Either the one-line open rule (everyone may read and write everything) or rules per record type. */
 export type Rules =
   | { everyone: "all" }
-  | { default_role?: string; manage_roles?: string[]; records: Record<string, RecordRule>; sources?: Sources; automations?: Automations };
+  | { default_role?: string; manage_roles?: string[]; records: Record<string, RecordRule>; sources?: Sources; automations?: Automations; tables?: Tables };
 
 const HINT = "Fix formelab.json and publish again. The guide's Access rules section shows the format.";
 const bad = (message: string) => err(400, "rules_invalid", `formelab.json: ${message}`, HINT);
@@ -129,10 +130,21 @@ export function parseRules(bytes: Uint8Array): Rules {
     return { everyone: "all" };
   }
 
-  onlyKeys(raw, "", ["default_role", "manage_roles", "records", "sources", "automations"]);
+  onlyKeys(raw, "", ["default_role", "manage_roles", "records", "sources", "automations", "tables"]);
   if (raw.automations !== undefined) parseAutomations(raw.automations);
-  if (!isObject(raw.records)) throw bad(`it needs "records" (each kind of record and who may see and change it), or {"everyone": "all"}.`);
   const used = new Set<string>();
+  // App Data tables (src/appdata): an app may have tables, records, or both.
+  if (raw.tables !== undefined) {
+    const parsed = parseTables(raw.tables);
+    raw.tables = parsed.tables;
+    for (const role of parsed.roles) used.add(role);
+    if (raw.records === undefined) raw.records = {};
+  }
+  if (!isObject(raw.records)) throw bad(`it needs "records" or "tables" (each kind of data and who may see and change it), or {"everyone": "all"}.`);
+  // Automations that save into tables name real tables and columns (src/appdata/schema.ts).
+  for (const [n, a] of Object.entries((raw.automations ?? {}) as Automations)) if (a.save && isTableSave(a.save)) checkTableSave(n, a.save, raw.tables as Tables | undefined);
+  // Their AI tools would share names (get_<name>, delete_<name>).
+  for (const t of Object.keys(isObject(raw.tables) ? raw.tables : {})) if (Object.hasOwn(raw.records, t)) throw bad(`${show(t)} is both a record type and a table. Give them different names.`);
   const prefixes: [string, string][] = [];
   for (const [type, r] of Object.entries(raw.records)) {
     const where = `records.${type}`;
@@ -163,14 +175,14 @@ export function parseRules(bytes: Uint8Array): Rules {
 
   if (raw.default_role !== undefined) {
     const role = name(raw.default_role, "default_role");
-    if (!used.has(role)) throw bad(`default_role ${show(role)} isn't given access to any record.`);
+    if (!used.has(role)) throw bad(`default_role ${show(role)} isn't given access to any record or table.`);
   }
   if (raw.manage_roles !== undefined) {
     if (!Array.isArray(raw.manage_roles)) throw bad(`manage_roles must be a list of roles, like ["manager"].`);
     for (const role of raw.manage_roles) {
       name(role, "manage_roles");
       if (role === "guest") throw bad(`manage_roles can't include "guest" (signed-out visitors can't manage people).`);
-      if (!used.has(role)) throw bad(`manage_roles ${show(role)} isn't given access to any record.`);
+      if (!used.has(role)) throw bad(`manage_roles ${show(role)} isn't given access to any record or table.`);
     }
   }
   return raw as Rules;
@@ -287,11 +299,15 @@ export interface Who {
   role: string | null;
 }
 
+/** A key's own entry in a map parsed from formelab.json, never an inherited one (like "constructor"). */
+const own = <T>(map: Record<string, T> | undefined, key: string | null): T | undefined => (map && key && Object.hasOwn(map, key) ? map[key] : undefined);
+
 /** The roles the rules give anything to, which are the roles people can be given ("guest" is never one). */
 export function rolesIn(rules: Rules): string[] {
   if ("everyone" in rules) return [];
   const maps = [
     ...Object.values(rules.records).flatMap((r) => [r.read, r.write]),
+    ...Object.values(rules.tables ?? {}).flatMap((t) => Object.values(t.access)),
     ...Object.values(rules.sources?.sheets ?? {}).flatMap((r) => [r.read, r.write]),
     ...Object.values(rules.sources?.connectors ?? {}),
   ];
@@ -307,7 +323,7 @@ export function levelFor(rules: Rules, who: Who, key: string, op: "read" | "writ
   const rule = Object.values(rules.records).find((r) => key.startsWith(r.prefix));
   if (!rule) return { level: "none" };
   const role = who.guest ? "guest" : who.role;
-  return { level: (role && rule[op]?.[role]) || "none", rule };
+  return { level: own(rule[op], role) || "none", rule };
 }
 
 /**
@@ -321,8 +337,8 @@ export function sourceLevel(rules: Rules | null, who: Who, strict: boolean, kind
   if (!rules.sources && !strict) return "all";
   const role = who.guest ? "guest" : who.role;
   if (!role) return "none";
-  if (kind === "connectors") return rules.sources?.connectors?.[id]?.[role] ?? "none";
-  return rules.sources?.sheets?.[id]?.[op]?.[role] ?? "none";
+  if (kind === "connectors") return own(own(rules.sources?.connectors, id), role) ?? "none";
+  return own(own(rules.sources?.sheets, id)?.[op], role) ?? "none";
 }
 
 /** Throws not_allowed unless the person may use the connector, saved key or "gemini" called `name`. */

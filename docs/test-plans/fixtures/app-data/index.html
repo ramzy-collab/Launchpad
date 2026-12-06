@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Table test</title>
+<meta name="description" content="Synthetic data only: a console for testing Formelab tables.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%235B4CF5'/%3E%3Cpath d='M8 10h16M8 16h16M8 22h16M14 10v12' stroke='white' stroke-width='2'/%3E%3C/svg%3E">
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; margin: 0; padding: 16px; max-width: 760px; margin-inline: auto; }
+  label { display: block; font-weight: 600; margin-top: 12px; }
+  select, textarea, button { font: inherit; }
+  textarea { width: 100%; min-height: 120px; box-sizing: border-box; }
+  .buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  pre { background: #f4f3ef; padding: 12px; overflow: auto; white-space: pre-wrap; word-break: break-word; }
+  @media (prefers-color-scheme: dark) { body { background: #161513; color: #eee; } pre { background: #24231f; } }
+</style>
+<script src="/_platform/sdk.js"></script>
+</head>
+<body>
+<h1>Table test</h1>
+<p>Synthetic data only. Pick a table, write the arguments as JSON, and press a button.</p>
+<p id="me">Signed in as …</p>
+<label for="table">Table</label>
+<select id="table"><option>properties</option><option>leads</option><option>notes</option></select>
+<label for="id">Row id (get, update, delete, history)</label>
+<input id="id" style="width:100%;box-sizing:border-box">
+<label for="args">JSON: a query for select, get and count; values for insert and update; writes for batch; {"ifVersion": n} for delete</label>
+<textarea id="args">{}</textarea>
+<div class="buttons">
+  <button data-op="select">Select</button>
+  <button data-op="get">Get</button>
+  <button data-op="count">Count</button>
+  <button data-op="insert">Insert</button>
+  <button data-op="update">Update</button>
+  <button data-op="delete">Delete</button>
+  <button data-op="batch">Batch</button>
+  <button data-op="history">History</button>
+</div>
+<h2>Result</h2>
+<pre id="out" aria-live="polite">Nothing yet.</pre>
+<script>
+  var out = document.getElementById("out");
+  formelab.me().then(function (m) {
+    document.getElementById("me").textContent = m ? "Signed in as " + m.email + " (role: " + (m.manages ? "owner or editor" : m.role) + ")" : "Not signed in (public link)";
+  });
+  document.querySelectorAll("[data-op]").forEach(function (b) {
+    b.addEventListener("click", function () {
+      var t = document.getElementById("table").value, id = document.getElementById("id").value.trim(), args;
+      try { args = JSON.parse(document.getElementById("args").value || "{}"); } catch (e) { out.textContent = "That isn't valid JSON."; return; }
+      var db = formelab.db, op = b.dataset.op, p;
+      if (op === "select") p = db.select(t, args);
+      else if (op === "get") p = db.get(t, id, args);
+      else if (op === "count") p = db.count(t, args);
+      else if (op === "insert") p = db.insert(t, args);
+      else if (op === "update") p = db.update(t, id, args.values || args, args.ifVersion !== undefined ? { ifVersion: args.ifVersion } : undefined);
+      else if (op === "delete") p = db["delete"](t, id, args);
+      else if (op === "batch") p = db.batch(args);
+      else p = db.history(t, id);
+      out.textContent = "Working…";
+      p.then(function (r) { out.textContent = JSON.stringify(r, null, 2); }, function (e) { out.textContent = "Error " + e.code + ": " + e.message; });
+    });
+  });
+</script>
+</body>
+</html>

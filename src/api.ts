@@ -144,6 +144,7 @@ export function managementApi(kind: "admin" | "deploy") {
       editors: fields.editors,
       dataWrites: fields.data_writes,
       confirmPublic: fields.confirm_public,
+      confirmSchema: fields.confirm_schema,
     });
     return c.json({ ...result, ...(publish.changed ? { changed: publish.changed } : {}) }, result.replaced ? 200 : 201);
   });

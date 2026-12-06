@@ -688,6 +688,72 @@ app with rules, the rules decide who can change its data and `data_writes` no lo
 `formelab.kv.mine` isn't affected. An app made since access rules arrived that has no rules can't
 use shared data, Sheets or connectors at all: those calls fail with `rules_required`.
 
+<!-- flag:app_tables -->
+### Tables (`formelab.db`)
+
+For data with real structure (leads, listings, showings, notes) declare **tables** in
+`formelab.json` instead of kv records. Each table has typed columns, links to other tables, and
+access per role; the server checks every read and write, so a person only ever gets the rows and
+columns their role allows. An app can have both `records` and `tables` (they can't share a name).
+
+```json
+{
+"default_role": "agent",
+"manage_roles": ["admin"],
+"tables": {
+  "leads": {
+    "owner_column": "assigned_to",
+    "columns": {
+      "assigned_to":  { "type": "email" },
+      "stage":        { "type": "text", "enum": ["new", "contacted", "won", "lost"], "default": "new" },
+      "name":         { "type": "text", "required": true, "max": 120 },
+      "listing_id":   { "type": "ref", "table": "listings", "on_delete": "set_null" },
+      "last_contact": { "type": "timestamp" }
+    },
+    "indexes": [["stage"], ["assigned_to", "stage"]],
+    "access": { "read": { "admin": "all", "agent": "own" }, "create": { "admin": "all", "agent": "own" },
+                "update": { "admin": "all", "agent": "own" }, "delete": { "admin": "all" } },
+    "readonly": { "agent": ["assigned_to"] }
+  },
+  "listings": {
+    "columns": { "address": { "type": "text", "required": true }, "rent": { "type": "integer", "min": 0 } },
+    "access": { "read": { "admin": "all", "agent": "all", "guest": "all" }, "create": { "admin": "all" }, "update": { "admin": "all" } }
+  }
+}
+}
+```
+
+- **Names**: tables and columns use lowercase letters, digits and `_`, start with a letter, at most 40 characters. At most 30 tables, 60 columns each.
+- **Types**: `text` (`max`, default 2,000, at most 64 KB; `enum`; `pattern`), `email` (stored lower-case), `integer`, `real` (`min`, `max`), `boolean`, `timestamp` (milliseconds; ISO strings are converted), `date` (`2026-12-06`), `json` (at most 16 KB; can't be filtered or sorted), `ref` (the id of a row in `table`; `on_delete`: `restrict` (default), `cascade` or `set_null`). Options: `required`, `default`, `unique`.
+- **Every row has** `id`, `created_at`, `updated_at`, `created_by`, `updated_by` and `_version`. Formelab sets them; they can't be written.
+- **Access**: `read`, `create`, `update` and `delete`, each `all`, `own` or `none` per role; missing roles get `none`. The owner and editors get `all`. `own` needs `owner_column` (an `email` column: the row is that person's) or `owner_via` (a `ref` column: the row is yours when the row it links to is yours). `guest` (public link) can only read. `readonly` lists columns a role can't set; `hidden` lists columns a role never receives.
+- **Sorting** works on `created_at`, `updated_at`, `id`, and columns that start an index (links and `owner_column` get one automatically). Add `indexes` for what the app sorts or filters by most.
+
+```js
+const { rows, next } = await formelab.db.select("leads", {
+  where: { stage: { in: ["new", "contacted"] }, last_contact: { lt: Date.now() - 3 * 864e5 } },
+  order: ["-updated_at"],      // up to 2 columns; "-" for newest or largest first
+  limit: 50,                   // at most 200
+  after: cursor,               // the previous page's next (null on the last page)
+  include: { listing: "listing_id" },   // the linked row, or { from: "notes", by: "lead_id", limit: 5 } for rows that link here
+});
+const lead = await formelab.db.get("leads", id);                  // null if it doesn't exist or isn't theirs
+const total = await formelab.db.count("leads", { where: { stage: "new" } });
+const perStage = await formelab.db.count("leads", { group: "stage" });   // [{ stage: "new", count: 4 }, ...]
+const { row } = await formelab.db.insert("leads", { name: "Ada" });      // an agent's own row gets their email in assigned_to
+await formelab.db.update("leads", row.id, { stage: "contacted" }, { ifVersion: row._version });
+await formelab.db.delete("leads", row.id);
+await formelab.db.batch([{ insert: "notes", values: { lead_id: row.id, text: "Called" } }, { update: "leads", id: row.id, values: { stage: "won" } }]);  // all or nothing, at most 50
+const changes = await formelab.db.history("leads", row.id);       // owner and editors: who changed which columns when
+```
+
+- **Filters**: a value (equals), or operators `eq`, `ne`, `in` (at most 50), `lt`, `lte`, `gt`, `gte`, `null` (true or false), `prefix`; `or` takes up to 5 groups. At most 10 conditions.
+- **Errors** (`e.code`): `not_allowed` (the role can't), `bad_request` (names the column and the rule), `not_found`, `conflict` (`ifVersion` didn't match: read the row again), `duplicate` (a `unique` column), `in_use` (other rows link to it), `too_many_rows` (the app has 100,000 rows), `rate_limited` (120 calls a minute per person).
+- **Changing tables**: publish a new `formelab.json`. New tables, columns and indexes are added before the new version goes live. A new `required` column needs a `default` if the table has rows. Tighter rules (`max` down, an `enum` value removed, `required` added, `unique` added) are refused while existing rows don't fit. Changing a column's type or a link's target isn't supported yet: add a new column instead.
+- **Removing** a table or column that has data asks the app's owner first: publish answers `confirm_schema` with what would be lost; publish again with `confirm_schema` set to the code it gave only if they say yes. Removed data is kept 30 days, and publishing the old `formelab.json` again within that time brings it back.
+- **AI tools**: the app's address for AI tools gets `search_`, `get_`, `count_`, `create_`, `update_` and `delete_<table>` tools for what each person's role allows.
+<!-- /flag:app_tables -->
+
 <!-- flag:gmail -->
 ### Automations (Gmail)
 
@@ -715,13 +781,20 @@ Formelab's Connected apps → Gmail page and lets the app use the mailbox. Decla
 - `on`: `gmail.message` (a new email) or `gmail.reply` (a later email in a thread this app handled).
 - `match`: patterns (case-insensitive regular expressions) on `from`, `to`, `subject`, `body`; all must match. The first matching automation runs.
 - `extract`: a name and a pattern with one group; the group's text becomes `{{name}}`.
-- `save.key` must start with `gmail:`. Records made from email are kept apart: AI tools can't read them. `merge` keeps the record's other fields; `append` adds to a list (the last 100).
+- `save.key` must start with `gmail:`. Records made from email are kept apart: AI tools can't read, change or delete them. Only automations create them: the app (`formelab.kv.set`) may change or delete one, as its access rules allow, but creating a new `gmail:` key fails with `gmail_key_reserved`. `merge` keeps the record's other fields; `append` adds to a list (the last 100).
+- Keep what people and AI tools work on (stage, notes, who it's assigned to) in the app's own records, like `lead:<thread id>`, holding the email record's thread id rather than copies of what the email said. AI tools can then work with those records; don't copy email content into them.
+- Automations handle email that arrives after the owner gives the app the mailbox. Email already in the mailbox isn't handled, and there's no import of older email yet.
+- If an automation can't save a record (the app has 1,000 records already, or the record is over 64 KB), the run fails at once and the owner gets an email. An automation whose runs fail 10 times in a row pauses itself, and the owner gets an email too.
+- To check from an AI tool that Gmail is working, use `whoami` on the Formelab connector: `gmail.mailboxes` lists each connected mailbox and, for each app, `working` (new email reaches its automations) or a `problem`: `needs_reconnect`, `backing_off`, `not_checked_yet`, `automations_changed` or `not_in_background`.
 - `reply` answers in the thread, once per `once_per`. Replies are dry runs (shown on the Gmail page, not sent) until the owner turns sending on for the automation.
 - When the automations change, the owner approves them again on the Gmail page before they run.
 - Patterns can't repeat a group that already repeats, like `(a+)+`.
 - `notify` sends a push notification to the owner.
 - Placeholders: your extracted names, `{{message.subject}}`, `{{message.from}}`, `{{message.from_email}}`, `{{message.from_name}}`, `{{message.date}}`, `{{message.snippet}}`, `{{message.body}}`, `{{message.thread_id}}`, `{{mailbox}}`.
 - Read the saved records in the app with `formelab.kv.list("gmail:lead:")`, and give them an access rule like any record.
+<!-- flag:app_tables -->
+- **Saving into a table** instead: `"save": {"table": "leads", "upsert_on": "thread", "values": {"thread": "{{message.thread_id}}", "name": "{{name}}", "last_email": "{{message.body}}"}}`. With `upsert_on` (a `unique` column, set to exactly `{{message.thread_id}}`, which senders can't choose), a later email in the same thread updates that row (only the columns given); without it, every email adds a row. Values are converted to the column's type (`"1,200"` becomes 1200, `"yes"` true, `""` empty). The email's own text (`{{message.body}}`, `{{message.snippet}}`) may only go into columns marked `"source": "gmail"`, which AI tools never see and the app can't change. Rows show `formelab:automation:<name>` in `created_by`. A value the table refuses fails the run at once, and the owner gets an email.
+<!-- /flag:app_tables -->
 <!-- /flag:gmail -->
 
 ## 5. Patterns

@@ -1,0 +1,55 @@
+{
+  "default_role": "agent",
+  "manage_roles": ["admin"],
+  "tables": {
+    "properties": {
+      "columns": {
+        "name": { "type": "text", "required": true, "max": 200 },
+        "address": { "type": "text", "max": 300 }
+      },
+      "access": {
+        "read": { "admin": "all", "agent": "all", "guest": "all" },
+        "create": { "admin": "all" },
+        "update": { "admin": "all" },
+        "delete": { "admin": "all" }
+      }
+    },
+    "leads": {
+      "owner_column": "assigned_to",
+      "columns": {
+        "assigned_to": { "type": "email" },
+        "property_id": { "type": "ref", "table": "properties", "on_delete": "set_null" },
+        "stage": { "type": "text", "enum": ["new", "contacted", "showing", "won", "lost"], "default": "new" },
+        "display_name": { "type": "text", "max": 120 },
+        "inquiry_thread": { "type": "text", "max": 64, "unique": true },
+        "prospect_email": { "type": "email", "source": "gmail" },
+        "score": { "type": "integer", "min": 0, "max": 100 },
+        "opted_out": { "type": "boolean", "default": false },
+        "last_contact": { "type": "timestamp" },
+        "private_note": { "type": "text" }
+      },
+      "indexes": [["stage"], ["assigned_to", "stage"]],
+      "access": {
+        "read": { "admin": "all", "agent": "own" },
+        "create": { "admin": "all", "agent": "own" },
+        "update": { "admin": "all", "agent": "own" },
+        "delete": { "admin": "all" }
+      },
+      "readonly": { "agent": ["inquiry_thread"] },
+      "hidden": { "agent": ["private_note"] }
+    },
+    "notes": {
+      "owner_via": "lead_id",
+      "columns": {
+        "lead_id": { "type": "ref", "table": "leads", "on_delete": "cascade", "required": true },
+        "text": { "type": "text", "required": true, "max": 4000 }
+      },
+      "access": {
+        "read": { "admin": "all", "agent": "own" },
+        "create": { "admin": "all", "agent": "own" },
+        "update": { "admin": "all" },
+        "delete": { "admin": "all" }
+      }
+    }
+  }
+}

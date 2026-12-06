@@ -15,7 +15,7 @@ import { siteName } from "../sites";
 import { sheetsConfigured, sheetsStatus } from "../sheets";
 import { ago, escapeHtml as e, parseJsonArray } from "../util";
 import { AI_LOGOS } from "./logos";
-import { connectorLogo, fmtTime, SHEETS_LOGO, shell } from "./page";
+import { connectorLogo, fmtTime, GMAIL_LOGO, SHEETS_LOGO, shell } from "./page";
 import { SERVICE_ICONS, SPRITE_URL } from "./services";
 
 const on = (c: Context<AppEnv>) => !!c.get("features")?.has("connected_apps");
@@ -419,7 +419,6 @@ ${
 // Gmail (behind the gmail flag): mailboxes, what each app may do with them, emails and runs.
 // ---------------------------------------------------------------------------
 
-const GMAIL_LOGO = `<svg viewBox="0 0 24 24" width="28" height="28" aria-hidden="true"><path fill="#4285F4" d="M2 6.5 12 13l10-6.5V18a2 2 0 0 1-2 2h-2V9.8l-6 3.9-6-3.9V20H4a2 2 0 0 1-2-2z"/><path fill="#EA4335" d="M2 6.5V6a2 2 0 0 1 3.1-1.7L12 9l6.9-4.7A2 2 0 0 1 22 6v.5L12 13z"/></svg>`;
 const GMAIL_OUTCOME: Record<string, [boolean, string]> = {
   connected: [true, "Gmail is connected. Choose which apps may use it below."],
   reconnected: [true, "Gmail is reconnected."],

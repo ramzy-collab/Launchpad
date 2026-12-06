@@ -1,5 +1,10 @@
 export interface Env {
   DB: D1Database;
+  /**
+   * App Data shards (docs/specs/2026-12-06-app-data-tables.md, section 4): D1 databases holding apps'
+   * tables, APPDATA_0, APPDATA_1, ... Optional: without one, apps can't declare tables.
+   */
+  APPDATA_0?: D1Database;
   BUCKET: R2Bucket;
   PROXY_LIMITER?: RateLimit;
   /** Public waitlist sign-ups per client IP. */
