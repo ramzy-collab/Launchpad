@@ -148,25 +148,32 @@ conversation key:
   `sendOne` re-reads the conversation record and cancels the send if `assigned_to` changed
   (`Reassigned before sending`) or `grantUsable` fails.
 
-### 4.5 Agents stay app users
+### 4.5 Agents stay app users, and stay on the app's address
 
-App members are not Formelab users and never need to become one. Everything an agent does with
-their mailbox starts from inside the app and uses Formelab-drawn pages scoped to that one app:
+App members are not Formelab users, never need to become one, and are never asked to sign in to
+Formelab. They sign in to the app ("Sign in to AXCRM", the existing app sign-in, which makes them
+app users), and everything they do with their mailbox happens on the **app's own address**:
 
-- **Pages:** `app.DOMAIN/connections/gmail/app/<siteId>` shows the agent only their own mailbox for
-  that app: Connect (or Reconnect), Allow sending, the app's automations to approve, Remove from
-  this app. The Google callback stays at the one registered redirect URI on `app.DOMAIN`.
-- **Sign-in:** app users are let through on `/connections/gmail/app/*`, `/connections/gmail/connect`
-  and `/connections/gmail/callback` only (the same pattern as `/auth/app` at `src/index.ts:153`),
-  and only when the app allows their role (`mailboxes.roles`). The rest of the web app stays closed
-  to them.
-- **Return:** each page and the callback send the agent back to the app (`returnTo`, same origin as
-  the app only), with `?gmail=<outcome>`.
-- **Flags:** the `gmail` flag is checked for the **app owner** (it turns the feature on for the
-  app); `gmail_live_send` for both the agent and the app owner (M8). Flags are stored by email, so
-  app users can be added in the admin panel without an account.
-- **Account deletion:** dropping an app user (`dropUnlistedAppUsers`) disconnects their mailboxes,
-  as account deletion already does.
+- **Page on the app host:** `<app host>/_platform/gmail` (like `/_platform/sign-out`), drawn by
+  Formelab, showing only the agent's own mailbox for this app: Connect or Reconnect, Allow sending,
+  the app's automations to approve, Remove from this app. The SDK calls in section 5 open it or act
+  directly; apps can also build their own screens on the SDK.
+- **Google round trip:** the app host starts the flow (state, PKCE verifier and session tag in a
+  cookie on the app host). Google returns to the one registered redirect URI on `app.DOMAIN`, which
+  is a **stateless relay**: it checks only that `state` has the right shape, looks up which app host
+  started it (a short-lived D1 row keyed by a hash of `state`), and redirects there with `code` and
+  `state` untouched. The app host checks the cookie and exchanges the code (with the same
+  `redirect_uri`). No Formelab session is involved and nothing is shown on `app.DOMAIN`.
+- **Who may:** signed in to the app, role in `mailboxes.roles` (owner and editors always). The
+  Formelab web app stays closed to app users, unchanged.
+- **Flags:** `gmail` is checked for the **app owner**; `gmail_live_send` for both the agent and the
+  app owner (M8). Flags are stored by email, so app users can be added in the admin panel without
+  an account.
+- **Messages to agents:** the reconnect email names the app and links to `<app host>/_platform/gmail`,
+  not to Formelab. The owner's own mailboxes keep today's email and page.
+- **Account deletion:** dropping an app user (`dropUnlistedAppUsers`) disconnects their mailboxes.
+- **Google's consent screen** shows the Gmail project's app name; renaming it (Internal project, no
+  review) is the owner's choice.
 
 ### 4.6 Manual sends from the app
 
@@ -357,7 +364,7 @@ synthetic joinax.com test mailboxes, `gmail_live_send` off until you approve a c
 | Phase | Builds | Acceptance criteria covered |
 |---|---|---|
 | **0. Setup** (no code) | Decisions M1 to M8 made; create 2 or 3 synthetic joinax.com mailboxes and a test AXCRM app with `agent` and `admin` roles | |
-| **1. Member mailboxes** | Migration; `mailboxes` in `formelab.json` (validated at publish); app-scoped Gmail pages open to app users (4.5); `setGrant` for members; `grantUsable` in poll, run and send; grant cleanup on member removal; new message fields and `mailbox_user`, `match.mailbox`; audits | 1, 2, 9 (reads), 11, 12 |
+| **1. Member mailboxes** | Migration; `mailboxes` in `formelab.json` (validated at publish); Gmail page on the app's host with the callback relay (4.5); `setGrant` for members; `grantUsable` in poll, run and send; grant cleanup on member removal; new message fields and `mailbox_user`, `match.mailbox`; audits | 1, 2, 9 (reads), 11, 12 |
 | **2. Manual send SDK** | `formelab.gmail.status / connect / disconnect / send`; runtime endpoints; conversation write check; immediate send through `sendOne`; Message-ID recorded; outbound appended to the conversation; caps; audits | 3, 4, 8, 9, 10 |
 | **3. Cross-mailbox continuity and assignee sends** | `gmail_rfc_ids`; reply detection by Message-ID; `{{conversation}}`; `reply.from: "assignee:..."` with revalidation before send | 5, 6, 7 |
 | **4. Rollout** | Cowork runs the test plans on staging; controlled live test with two synthetic mailboxes and your approval; production behind the flags, AXCRM agents first | all |
