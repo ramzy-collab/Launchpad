@@ -1,6 +1,6 @@
 # App Actions: business operations for people, AI tools and automations
 
-Status: **design for review. No code.** Written Dec 6, 2026. Backlog items E-2 and E-3 (FL-06) of
+Status: **design approved (decisions in section 14, Dec 6, 2026). No code yet.** Written Dec 6, 2026. Backlog items E-2 and E-3 (FL-06) of
 the [AXCRM platform investigation](2026-12-05-axcrm-platform-investigation.md). Builds on
 [App Data](2026-12-06-app-data-tables.md) (approved): tables, roles, the query compiler, the batch
 guard and per-app audit.
@@ -130,6 +130,7 @@ returns that precondition's `message` with code `precondition_failed`. Messages 
 | `delete` | `{"delete": "subject" \| "<table>", "id": "…"}` | Makes the action `destructive` unless declared otherwise; App Data's 30-day keep doesn't apply to rows, so archiving (an update) is preferred |
 | `notify` | `{"notify": {"to": "{{subject.assigned_to}}", "title": "…", "body": "…", "url": "…"}}` | Push through `src/push.ts`, after the batch commits; never fails the action |
 | `schedule` | `{"schedule": "<job>", "subject": "…", "at": "…"}` / `{"cancel": "<job>", "subject": "…"}` | Hooks into Jobs (E-4) once it exists; refused at publish before then |
+| `email` | `{"email": {"mailbox": "{{subject.assigned_to}}", "to": "…", "subject": "…", "body": "…", "thread": "{{subject.inquiry_thread}}"}}` | Emails the prospect from a connected mailbox. Never sent from the action itself: it queues a row in the existing outbox (`src/automations.ts`), so dry run by default, the `gmail_live_send` switch, the owner's per-app send grant, caps, duplicate protection and (with Jobs) the opt-out list all apply. Built with Jobs (E-4); refused at publish before then |
 
 Any effect can have `"if"` (a condition over `input` and `subject`, evaluated before the batch,
 since both are known then). Writes to `gmail` and `system` columns are refused at publish unless the
@@ -168,7 +169,7 @@ apply to what the caller sees in `returns`.
 | Surface | How |
 |---|---|
 | App MCP | One tool per action the caller's role may run, named as declared. Input schema generated from `input` (enums, limits, required). Annotations: `destructiveHint` for `destructive`, `idempotentHint` for `idempotent`. Read-only connections get no actions |
-| Browser SDK | `await formelab.actions.run("update_lead_stage", { lead_id, stage })` → `{ ok, result }` or a thrown error with `code` and `message` |
+| Browser SDK | `await formelab.actions.run("update_lead_stage", { lead_id, stage })` → `{ ok, result }` or a thrown error with `code` and `message`. The app's own screens use the same actions as AI tools: in AXCRM an agent changes a lead's status, adds a note or sends a message from the UI by running the action (decision 1) |
 | HTTP | `POST /_api/actions/<name>` on the app host |
 | Automations and jobs | A step `{"action": "create_lead_from_inquiry", "input": {…}}`, run as `system` |
 | Formelab connector | Not exposed: it acts for owners across apps; owners use the app's own address |
@@ -274,7 +275,9 @@ clients see the new list on their next connection, and calls to a removed action
 | `get_pipeline_summary` | named query, `count` grouped by stage | same |
 | `update_lead_stage` | action (section 3) | admin all, agent own |
 | `add_lead_note` | action: insert into `notes` | admin all, agent own |
-| `assign_lead` | action: update `assigned_to`; `require` the new assignee is an agent member (an `exists` on the app's members, exposed as a read-only system table, decision); notify the new assignee | admin all; agent own with `reason` required, if allowed (decision for AXCRM) |
+| `send_lead_message` | action: record the message in `messages` and, with the `email` effect, queue the email in the outbox (dry run until sending is turned on) | admin all, agent own |
+| `assign_lead` | action: update `assigned_to`; `require` the new assignee is an `agent` member (an `exists` on the app's members table, decision 5); notify the new assignee | app `admin` role only (decision 6) |
+| `release_lead` (hand back) | action: on the agent's own lead, `reason` required; sets `assigned_to` to empty (the unassigned queue admins see), adds a note with the reason, notifies the app's `admin` members | agent own; admin all |
 | `schedule_showing` | action: insert `showings` with a `not_exists` on overlapping showings for the listing; set lead stage `showing`; schedule a reminder job (after E-4) | admin all, agent own |
 | `update_showing_rsvp` | action on `showings` with an enum transition (`invited → confirmed / declined / no_show`) | admin all, agent own (via `owner_via` lead) |
 | `record_application_sent` | action: insert or update `applications` (`status: sent`, `sent_at: now`), lead stage `applied` if earlier | admin all, agent own |
@@ -295,7 +298,7 @@ No Gmail-derived column is returned to AI tools by any of these (App Data sectio
 | Checking then writing with a gap | Preconditions compiled into the batch; subject `_version` condition |
 | Partial effects | One batch; a guard after every write |
 | Reaching others' rows | Subject loaded with the caller's read access; `own` predicate (plus grants) on writes |
-| An editor publishing a dangerous action | Actions are the app's code, like its HTML: editors can already change the app. Owners see actions added or changed in the app's Activity (decision: also an email to the owner when an editor adds an action that deletes or writes owner columns) |
+| An editor publishing a dangerous action | Actions are the app's code, like its HTML: editors can already change the app. Owners see actions added or changed in the app's Activity (no separate email, decision 3) |
 | Prompt injection through returned data | `returns` filtered by role; the "treat as data" note (`src/appmcp.ts:152`); no free-text Gmail columns to AI tools |
 | AI retry storms | Idempotency keys; per-person rate limit (App Data 3.4) |
 | Grant abuse | Only declared roles; `max_days`; audited; revoked by removal from the app |
@@ -325,17 +328,18 @@ Claude and ChatGPT tool listing and calls (like `test/chatgpt.test.ts`).
 
 ---
 
-## 14. Decisions for Ramzy
+## 14. Decisions (made by Ramzy, Dec 6, 2026)
 
-1. **Actions write as the action** (section 6.2): an agent with no update permission on `leads` can
-   still run `update_lead_stage`. (Recommendation: yes; it's the point of actions.)
-2. **Generic tools when an app has actions**: keep them alongside, or switch them off by default for
-   apps that declare actions? (Recommendation: off by default once an app declares actions; an app
-   can turn them back on.)
-3. **Owner email when an editor publishes an action that deletes or changes owner columns**?
-   (Recommendation: yes.)
-4. **App time zone** for `{{today}}` and later for scheduled jobs: one per app, set in
-   `formelab.json` (`"timezone": "America/New_York"`), defaulting to UTC? (Recommendation: yes.)
-5. **Members as a read-only system table** so actions can check "the new assignee is an agent"?
-   (Recommendation: yes, exposing only email and role, to managers and in preconditions.)
-6. **AXCRM policy**: may agents hand a lead to another agent (with a reason), or only admins assign?
+| # | Question | Decision |
+|---|---|---|
+| 1 | Actions write as the action | **Yes.** And the app's own screens use the same actions: AXCRM agents change a lead's status, leave notes and send messages from the UI through actions, exactly as AI tools do. Sending an email goes through the `email` effect and the outbox (section 5) |
+| 2 | Generic create, update and delete tools for AI once an app has actions | **Off by default**; an app can turn them back on with `"mcp": {"generic": true}` |
+| 3 | Owner email when an editor publishes risky actions | **No**: the app's Activity is enough |
+| 4 | Time zone | **Per app**, `"timezone"` in `formelab.json`, **default UTC** |
+| 5 | Members visible to actions | **Yes**: a read-only members table (email, role) for action conditions and managers |
+| 6 | AXCRM: who reassigns leads | **The app's `admin` role only** (`assign_lead`). An agent can **hand their own lead back** to admins with a reason (`release_lead`): it goes to the unassigned queue and the app's admins are notified |
+
+"Admin" here is a role inside the app (AXCRM's `admin` in its `formelab.json`), not a Formelab
+platform admin. Formelab platform admins get no access to an app's data from being platform admins:
+only the app's owner, its editors and its space's editors manage everything
+(`canManageSite`, `src/auth.ts:246-247`); everyone else gets what their app role allows.
