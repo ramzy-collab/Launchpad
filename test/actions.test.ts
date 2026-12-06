@@ -438,6 +438,19 @@ describe("Actions: access grants", () => {
     const ops = (await x.audit("action:grant_leads_access")).map((row) => row.outcome);
     expect(ops).toEqual(["not_allowed", "ok", "ok"]);
   });
+
+  it("an agent who may share sees who their own rows are shared with, not other agents' rows", async () => {
+    const x = await app({ ...RULES, grants: { leads: { by: ["agent"], level: ["read"], max_days: 30 } } });
+    const mine = await x.insert({ display_name: "Mine", assigned_to: AGENT });
+    const theirs = await x.insert({ display_name: "Theirs", assigned_to: AGENT2 });
+    expect((await x.act(AGENT2, "grant_leads_access", { id: theirs.id, email: AGENT, days: 3 })).status).toBe(200);
+    // AGENT can now read the row through the grant, but it isn't theirs to share or to list.
+    expect((await x.post(AGENT, "grants/leads", { id: theirs.id })).status).toBe(404);
+    expect((await x.act(AGENT, "grant_leads_access", { id: theirs.id, email: AGENT2, days: 3 })).error.code).toBe("not_found");
+    const own = await x.post(AGENT, "grants/leads", { id: mine.id });
+    expect(own.status).toBe(200);
+    expect((await own.json<{ grants: unknown[] }>()).grants).toEqual([]);
+  });
 });
 
 describe("Actions: publishing", () => {

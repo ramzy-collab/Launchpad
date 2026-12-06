@@ -1263,6 +1263,16 @@ export function mayGrant(g: GrantDef, c: Caller): boolean {
   return c.who.manages || (!!c.who.role && g.by.includes(c.who.role));
 }
 
+/** Whether the caller can see the row to share it: for "own" readers, one that's theirs (not one shared with them). */
+async function sharable(r: Run, tn: string, id: string) {
+  const { a, caller } = r;
+  const t = a.tables[tn]!;
+  const lv = caller.who.manages ? "all" : (roleEntry(t.access.read, caller.who.role) ?? "none");
+  const scope = lv === "own" ? ownerPredicate(a, t, caller, "read", false) : lv === "all" ? { sql: "1", binds: [] } : { sql: "0", binds: [] };
+  const row = await a.db.prepare(`SELECT ${q("id")} FROM ${q(tableName(a.key, tn))} WHERE ${q("id")} = ? AND ${scope.sql}`).bind(id, ...scope.binds).first();
+  return { lv, row };
+}
+
 async function runGrant(r: Run, tn: string, granting: boolean, rawInput: unknown): Promise<{ ok: true; result: unknown }> {
   const { a, caller } = r;
   const g = r.logic.grants![tn]!;
@@ -1277,11 +1287,7 @@ async function runGrant(r: Run, tn: string, granting: boolean, rawInput: unknown
   const input = checkInput(granting ? grantInput(tn, g) : revokeInput(tn), rawInput);
   const id = input.id as string;
   const email = input.email as string;
-  // The row must be one they can see; for "own" readers, one that's theirs (not one shared with them).
-  const lv = caller.who.manages ? "all" : (roleEntry(t.access.read, caller.who.role) ?? "none");
-  const T = q(tableName(a.key, tn));
-  const scope = lv === "own" ? ownerPredicate(a, t, caller, "read", false) : lv === "all" ? { sql: "1", binds: [] } : { sql: "0", binds: [] };
-  const row = await a.db.prepare(`SELECT ${q("id")} FROM ${T} WHERE ${q("id")} = ? AND ${scope.sql}`).bind(id, ...scope.binds).first();
+  const { lv, row } = await sharable(r, tn, id);
   if (!row) {
     await logRefused(r, op, lv === "none" ? "not_allowed" : "not_found", tn, id);
     throw lv === "none" ? notAllowed(`You can't share ${tn} rows in this app.`) : notFoundRow(tn, id);
@@ -1319,6 +1325,9 @@ export async function listGrants(r: Run, tn: string, id: unknown) {
   if (!g || !Object.hasOwn(r.logic.grants!, tn)) throw err(404, "not_found", `${tn} rows can't be shared in this app.`, "Declare grants for the table in formelab.json.");
   if (!mayGrant(g, r.caller)) throw notAllowed(`You can't see who ${tn} rows are shared with.`);
   if (typeof id !== "string") throw invalid("id must be a row's id.");
+  if (!r.a.tables[tn]) throw notFoundRow(tn, id);
+  const { lv, row } = await sharable(r, tn, id);
+  if (!row) throw lv === "none" ? notAllowed(`You can't see who ${tn} rows are shared with.`) : notFoundRow(tn, id);
   const { results } = await r.a.db
     .prepare("SELECT email, level, expires_at, granted_by, reason, at FROM _grants WHERE site_key = ? AND tbl = ? AND row_id = ? AND expires_at > ? ORDER BY at DESC")
     .bind(r.a.key, tn, id, now())
