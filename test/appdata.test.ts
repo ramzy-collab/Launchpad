@@ -189,6 +189,29 @@ describe("App Data: reading and writing by role", () => {
     expect((await a.rows(ADMIN, "notes")).length).toBe(2);
   });
 
+  it("gives roles only their own entries in the rules, never inherited names like constructor", async () => {
+    // "constructor" is a real role here (it can read notes), but leads say nothing about it.
+    const rules = structuredClone(RULES) as { tables: Record<string, { access: Record<string, Record<string, string>> }> };
+    Object.assign(rules.tables.notes!.access.read!, { constructor: "all" });
+    const a = await app(rules);
+    const tricky = "tricky@example.com";
+    await call(`${a.origin}/_api/roles/${encodeURIComponent(tricky)}`, { as: OWNER, mount: "/", method: "PUT", json: { role: "constructor" } });
+    await a.insert(ADMIN, "leads", { display_name: "Secret" });
+    expect(await a.fail(tricky, "select", { table: "leads" })).toMatchObject({ status: 403, code: "not_allowed" });
+    expect(await a.fail(tricky, "write", { writes: [{ insert: "leads", values: { display_name: "x" } }] })).toMatchObject({ status: 403 });
+    expect((await a.rows(tricky, "notes"))).toEqual([]);
+  });
+
+  it("lets hidden name who made or changed rows", async () => {
+    const rules = structuredClone(RULES) as { tables: Record<string, { hidden?: Record<string, string[]> }> };
+    rules.tables.properties!.hidden = { agent: ["created_by", "updated_by"] };
+    const a = await app(rules);
+    await a.insert(ADMIN, "properties", { name: "Elm" });
+    const [row] = await a.rows(AGENT, "properties");
+    expect(row).not.toHaveProperty("created_by");
+    expect((await a.rows(ADMIN, "properties"))[0]!.created_by).toBe(ADMIN);
+  });
+
   it("validates values against the columns, naming the column and the rule", async () => {
     const a = await app();
     const bad = (values: unknown) => a.fail(ADMIN, "write", { writes: [{ insert: "leads", values }], single: true });
@@ -355,7 +378,12 @@ describe("App Data: reading and writing by role", () => {
     const guest = (op: string, body: unknown) => a.fail(null, op, body, { cookie });
     const res = await a.db(null, "select", { table: "properties" }, { cookie });
     expect(res.status).toBe(200);
-    expect((await res.json<{ rows: Row[] }>()).rows.map((r) => r.name)).toEqual(["Elm"]);
+    const seen = (await res.json<{ rows: Row[] }>()).rows;
+    expect(seen.map((r) => r.name)).toEqual(["Elm"]);
+    // Guests never get the emails of who made or changed a row, or filter on them.
+    expect(seen[0]).not.toHaveProperty("created_by");
+    expect(seen[0]).not.toHaveProperty("updated_by");
+    expect(await guest("select", { table: "properties", query: { where: { created_by: ADMIN } } })).toMatchObject({ status: 400 });
     expect(await guest("select", { table: "leads" })).toMatchObject({ status: 403, code: "not_allowed" });
     expect(await guest("write", { writes: [{ insert: "properties", values: { name: "x" } }] })).toMatchObject({ status: 401, code: "sign_in_required" });
     expect(await guest("history", { table: "properties", id: "x" })).toMatchObject({ status: 401 });
@@ -374,6 +402,23 @@ describe("App Data: reading and writing by role", () => {
     const origin = await appAt(ns, "plain");
     const res = await call(`${origin}/_api/db/select`, { as: OWNER, mount: "/", method: "POST", json: { table: "leads" } });
     expect((await res.json<Err>()).error.code).toBe("no_tables");
+  });
+});
+
+describe("App Data: query plans", () => {
+  it("sorts every sortable column and finds own rows through an index, not a full scan", async () => {
+    const a = await app();
+    const key = (await env.DB.prepare("SELECT site_key FROM app_data WHERE site_id = ?").bind(a.id).first<{ site_key: string }>())!.site_key;
+    const plan = async (sql: string, ...binds: unknown[]) =>
+      (await env.APPDATA_0!.prepare(`EXPLAIN QUERY PLAN ${sql}`).bind(...binds).all<{ detail: string }>()).results.map((r) => r.detail).join(" | ");
+    const T = `"t_${key}_leads"`;
+    for (const col of ["stage", "assigned_to", "property_id", "created_at", "updated_at"]) {
+      const p = await plan(`SELECT * FROM ${T} WHERE 1 AND 1 ORDER BY "${col}" DESC, "id" DESC LIMIT ?`, 51);
+      expect(p, col).toMatch(/USING (COVERING )?INDEX/);
+      expect(p, col).not.toMatch(/^SCAN [^ ]+$/);
+    }
+    expect(await plan(`SELECT * FROM ${T} WHERE "assigned_to" = ? ORDER BY "created_at" DESC LIMIT 51`, AGENT)).toMatch(/USING (COVERING )?INDEX/);
+    expect(await plan(`SELECT * FROM "t_${key}_notes" WHERE "lead_id" IN (SELECT "id" FROM ${T} WHERE "assigned_to" = ?)`, AGENT)).toMatch(/USING (COVERING )?INDEX/);
   });
 });
 
@@ -450,6 +495,8 @@ describe("App Data: changing tables on publish", () => {
     res = await publish(a.ns, withTables(next));
     expect(res.status).toBe(409);
     const { error } = await res.json<Err>();
+    // Not even with the right code.
+    expect((await publish(a.ns, withTables(next), { confirm_schema: error.details!.confirm_schema as string }, EDITOR)).status).toBe(403);
     expect(error.code).toBe("confirm_schema");
     expect(error.details!.lost).toEqual(["the column leads.score and its values", "the table notes and its 1 row"]);
     expect((await publish(a.ns, withTables(next), { confirm_schema: "wrong" })).status).toBe(409);

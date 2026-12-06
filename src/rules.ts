@@ -141,6 +141,8 @@ export function parseRules(bytes: Uint8Array): Rules {
     if (raw.records === undefined) raw.records = {};
   }
   if (!isObject(raw.records)) throw bad(`it needs "records" or "tables" (each kind of data and who may see and change it), or {"everyone": "all"}.`);
+  // Their AI tools would share names (get_<name>, delete_<name>).
+  for (const t of Object.keys(isObject(raw.tables) ? raw.tables : {})) if (Object.hasOwn(raw.records, t)) throw bad(`${show(t)} is both a record type and a table. Give them different names.`);
   const prefixes: [string, string][] = [];
   for (const [type, r] of Object.entries(raw.records)) {
     const where = `records.${type}`;
@@ -295,6 +297,9 @@ export interface Who {
   role: string | null;
 }
 
+/** A key's own entry in a map parsed from formelab.json, never an inherited one (like "constructor"). */
+const own = <T>(map: Record<string, T> | undefined, key: string | null): T | undefined => (map && key && Object.hasOwn(map, key) ? map[key] : undefined);
+
 /** The roles the rules give anything to, which are the roles people can be given ("guest" is never one). */
 export function rolesIn(rules: Rules): string[] {
   if ("everyone" in rules) return [];
@@ -316,7 +321,7 @@ export function levelFor(rules: Rules, who: Who, key: string, op: "read" | "writ
   const rule = Object.values(rules.records).find((r) => key.startsWith(r.prefix));
   if (!rule) return { level: "none" };
   const role = who.guest ? "guest" : who.role;
-  return { level: (role && rule[op]?.[role]) || "none", rule };
+  return { level: own(rule[op], role) || "none", rule };
 }
 
 /**
@@ -330,8 +335,8 @@ export function sourceLevel(rules: Rules | null, who: Who, strict: boolean, kind
   if (!rules.sources && !strict) return "all";
   const role = who.guest ? "guest" : who.role;
   if (!role) return "none";
-  if (kind === "connectors") return rules.sources?.connectors?.[id]?.[role] ?? "none";
-  return rules.sources?.sheets?.[id]?.[op]?.[role] ?? "none";
+  if (kind === "connectors") return own(own(rules.sources?.connectors, id), role) ?? "none";
+  return own(own(rules.sources?.sheets, id)?.[op], role) ?? "none";
 }
 
 /** Throws not_allowed unless the person may use the connector, saved key or "gemini" called `name`. */

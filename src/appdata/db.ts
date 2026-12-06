@@ -7,7 +7,7 @@ import { flagOnForOwner } from "../flags";
 import type { Who } from "../rules";
 import type { SiteRow } from "../sites";
 import { b64decode, b64url, sortableId } from "../util";
-import { checkValue, fromStored, SYSTEM_COLUMNS, tableLevel, type Column, type Op, type Table, type Tables } from "./schema";
+import { checkValue, fromStored, PERSON_COLUMNS, roleEntry, SYSTEM_COLUMNS, tableLevel, type Column, type Op, type Table, type Tables } from "./schema";
 import { appDataOf, auditName, ensureShard, guard, MAX_BATCH, q, schemaOf, shardDb, sortable, tableName, type AppDataRow } from "./store";
 
 export const MAX_LIMIT = 200;
@@ -91,8 +91,10 @@ function table(a: AppDb, name: unknown): [string, Table] {
 /** The columns this caller may see: hidden ones for their role go, and gmail ones for AI tools. */
 export function visibleColumns(t: Table, c: Caller): string[] {
   const role = c.who.manages || platform(c) ? null : c.who.guest ? "guest" : c.who.role;
-  const hidden = new Set(role ? (t.hidden?.[role] ?? []) : []);
-  return [...SYSTEM_COLUMNS, ...Object.keys(t.columns).filter((n) => !hidden.has(n) && !(c.via === "ai" && t.columns[n]!.source === "gmail"))];
+  const hidden = new Set<string>(roleEntry(t.hidden, role) ?? []);
+  // Who made or changed a row is an email: never for people who aren't signed in.
+  if (c.who.guest) for (const p of PERSON_COLUMNS) hidden.add(p);
+  return [...SYSTEM_COLUMNS, ...Object.keys(t.columns)].filter((n) => !hidden.has(n) && !(c.via === "ai" && t.columns[n]?.source === "gmail"));
 }
 
 const colOf = (t: Table, name: string): Column | undefined => (Object.hasOwn(SYSTEM, name) ? SYSTEM[name] : t.columns[name]);
@@ -310,7 +312,7 @@ function selectColumns(t: Table, c: Caller, select: unknown): string[] {
   if (select === undefined) return visible;
   if (!Array.isArray(select) || !select.every((s) => typeof s === "string")) throw bad("select must be a list of column names.");
   for (const s of select) if (!visible.includes(s)) throw bad(`select: ${show(s)} isn't a column you can see.`);
-  return [...new Set([...SYSTEM_COLUMNS, ...select])];
+  return visible.filter((n) => (SYSTEM_COLUMNS as readonly string[]).includes(n) || select.includes(n));
 }
 
 interface Include {
@@ -506,8 +508,8 @@ interface Planned {
 function writeValues(t: Table, tname: string, c: Caller, values: unknown, op: "insert" | "update"): Record<string, string | number | null> {
   if (!isObject(values)) throw bad(`values must be an object of ${tname}'s columns.`);
   const role = c.who.manages || platform(c) ? null : c.who.role;
-  const readonly = new Set(role ? (t.readonly?.[role] ?? []) : []);
-  const hidden = new Set(role ? (t.hidden?.[role] ?? []) : []);
+  const readonly = new Set(roleEntry(t.readonly, role) ?? []);
+  const hidden = new Set(roleEntry(t.hidden, role) ?? []);
   const stored: Record<string, string | number | null> = {};
   for (const [name, v] of Object.entries(values)) {
     if ((SYSTEM_COLUMNS as readonly string[]).includes(name)) throw notAllowed(`${name} is set by Formelab and can't be written.`, "Leave it out of values.");

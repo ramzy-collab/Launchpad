@@ -49,6 +49,8 @@ export type Tables = Record<string, Table>;
 
 /** Columns every table has; none can be declared or written. */
 export const SYSTEM_COLUMNS = ["id", "created_at", "updated_at", "created_by", "updated_by", "_version"] as const;
+/** System columns naming people: hidden from guests always, and from roles that list them in hidden. */
+export const PERSON_COLUMNS = ["created_by", "updated_by"] as const;
 /** Columns that can be filtered and sorted on without being declared indexes. */
 export const SORTABLE_SYSTEM = ["id", "created_at", "updated_at"] as const;
 
@@ -206,7 +208,7 @@ export function parseTables(v: unknown): { tables: Tables; roles: string[] } {
       ...(t.owner_via !== undefined ? { owner_via: t.owner_via as string } : {}),
       access,
       ...(t.readonly !== undefined ? { readonly: roleColumns(t.readonly, `${where}.readonly`, colNames, roles) } : {}),
-      ...(t.hidden !== undefined ? { hidden: roleColumns(t.hidden, `${where}.hidden`, colNames, roles) } : {}),
+      ...(t.hidden !== undefined ? { hidden: roleColumns(t.hidden, `${where}.hidden`, [...colNames, ...PERSON_COLUMNS], roles) } : {}),
     };
   }
   // owner_via points at a table that itself says whose rows are whose, one hop only.
@@ -302,6 +304,10 @@ export function fromStored(c: Column | undefined, v: unknown): unknown {
 export function tableLevel(t: Table, op: Op, who: { manages: boolean; guest: boolean; role: string | null; system?: boolean }): Level {
   if (who.manages || who.system) return "all";
   const role = who.guest ? "guest" : who.role;
-  if (!role) return "none";
-  return t.access[op]?.[role] ?? "none";
+  return (role && roleEntry(t.access[op], role)) || "none";
+}
+
+/** A role's entry in a map from formelab.json, never something inherited (a role called "constructor"). */
+export function roleEntry<T>(map: Record<string, T> | undefined, role: string | null): T | undefined {
+  return map && role && Object.hasOwn(map, role) ? map[role] : undefined;
 }

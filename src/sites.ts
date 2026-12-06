@@ -813,7 +813,9 @@ export async function publishSite(ctx: Ctx, input: PublishInput) {
   }
   if (tables || (existing && (await appDataOf(env, id)))) {
     dataPlan = await planSchema(env, id, tables);
-    if (dataPlan?.lost.length && input.confirmSchema !== dataPlan.confirmHash) throw confirmSchema(dataPlan, ownerEmail === user.email);
+    // Only the owner removes data (decision 3), whatever code is sent: the code itself only proves
+    // the person saw this exact change, and anyone with the files could work it out.
+    if (dataPlan?.lost.length && (ownerEmail !== user.email || input.confirmSchema !== dataPlan.confirmHash)) throw confirmSchema(dataPlan, ownerEmail === user.email);
     if (dataPlan && !dataPlan.changed) dataPlan = null;
   }
   const hostLabel = existing?.host_label ?? (await newHostLabel(env, label, mount));
