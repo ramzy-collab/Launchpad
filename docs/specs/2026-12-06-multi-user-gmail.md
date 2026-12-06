@@ -395,3 +395,5 @@ per-mailbox call budget.
 | M6 | Retention of Gmail-derived history | Kept indefinitely, no legal review (accepted risk, section 8) |
 | M7 | Confirmation before manual sends | None at launch; revisit if misuse appears |
 | M8 | Live sending switch | `gmail_live_send` must be on for both the mailbox owner and the app owner |
+| M9 | App sign-in page at a Formelab address ("Sign in to AXCRM") | Keep for launch; sign-in on each app's own address is a possible separate project later |
+| M10 | Google return passes through `app.DOMAIN` | Keep the invisible relay (4.5); no per-app redirect URIs |
