@@ -67,6 +67,16 @@ export async function ensureShard(db: D1Database, shard: number) {
       "CREATE TABLE IF NOT EXISTS _migrations (id INTEGER PRIMARY KEY, site_key TEXT NOT NULL, at INTEGER NOT NULL, from_hash TEXT, to_hash TEXT NOT NULL, statements TEXT NOT NULL, by TEXT NOT NULL)",
     ),
     db.prepare("CREATE INDEX IF NOT EXISTS _migrations_site ON _migrations (site_key, at)"),
+    // Access grants (actions spec, section 8): a row shared with one person until expires_at.
+    db.prepare(
+      "CREATE TABLE IF NOT EXISTS _grants (site_key TEXT NOT NULL, tbl TEXT NOT NULL, row_id TEXT NOT NULL, email TEXT NOT NULL, level TEXT NOT NULL, expires_at INTEGER NOT NULL, granted_by TEXT NOT NULL, reason TEXT, at INTEGER NOT NULL, PRIMARY KEY (site_key, tbl, email, row_id))",
+    ),
+    db.prepare("CREATE INDEX IF NOT EXISTS _grants_expiry ON _grants (expires_at)"),
+    // Idempotency keys of action runs (section 6.4), kept a day.
+    db.prepare(
+      "CREATE TABLE IF NOT EXISTS _action_keys (site_key TEXT NOT NULL, action TEXT NOT NULL, key TEXT NOT NULL, email TEXT NOT NULL, result TEXT, at INTEGER NOT NULL, PRIMARY KEY (site_key, action, email, key))",
+    ),
+    db.prepare("CREATE INDEX IF NOT EXISTS _action_keys_at ON _action_keys (at)"),
   ]);
   ready.add(String(shard));
 }
@@ -81,6 +91,12 @@ export const guard = (db: D1Database, item: number) => db.prepare("INSERT INTO _
 export const q = (name: string) => `"${name}"`;
 export const tableName = (key: string, table: string) => `t_${key}_${table}`;
 export const auditName = (key: string) => `a_${key}`;
+/** The audit table: per write, who, through what and which columns; vals and outcome are for actions. */
+export const auditTableSql = (key: string) => [
+  `CREATE TABLE ${q(auditName(key))} (id INTEGER PRIMARY KEY, at INTEGER NOT NULL, actor TEXT NOT NULL, via TEXT NOT NULL, client TEXT, op TEXT NOT NULL, tbl TEXT NOT NULL, row_id TEXT, columns TEXT, vals TEXT, outcome TEXT)`,
+  `CREATE INDEX ${q(`${auditName(key)}_row`)} ON ${q(auditName(key))} (tbl, row_id, at)`,
+  `CREATE INDEX ${q(`${auditName(key)}_at`)} ON ${q(auditName(key))} (at)`,
+];
 const indexName = (key: string, table: string, cols: string[]) => `i_${key}_${table}__${cols.join("__")}`;
 const uniqueName = (key: string, table: string, col: string) => `u_${key}_${table}__${col}`;
 
@@ -341,11 +357,13 @@ export async function planSchema(env: Env, siteId: string, next: Tables | null):
   if (destructive.length) destructive.unshift("PRAGMA defer_foreign_keys = ON");
   if (restoring) additive.unshift("PRAGMA defer_foreign_keys = ON");
   if (!row) {
-    additive.unshift(
-      `CREATE TABLE ${q(auditName(key))} (id INTEGER PRIMARY KEY, at INTEGER NOT NULL, actor TEXT NOT NULL, via TEXT NOT NULL, client TEXT, op TEXT NOT NULL, tbl TEXT NOT NULL, row_id TEXT, columns TEXT)`,
-      `CREATE INDEX ${q(`${auditName(key)}_row`)} ON ${q(auditName(key))} (tbl, row_id, at)`,
-      `CREATE INDEX ${q(`${auditName(key)}_at`)} ON ${q(auditName(key))} (at)`,
-    );
+    additive.unshift(...auditTableSql(key));
+  } else {
+    // Audit tables made before actions get their two new columns.
+    const { results: auditCols } = await db.prepare("SELECT name FROM pragma_table_info(?)").bind(auditName(key)).all<{ name: string }>();
+    if (auditCols.length && !auditCols.some((c) => c.name === "vals")) {
+      additive.push(`ALTER TABLE ${q(auditName(key))} ADD COLUMN vals TEXT`, `ALTER TABLE ${q(auditName(key))} ADD COLUMN outcome TEXT`);
+    }
   }
   const confirmHash = lost.length ? (await sha256Hex(`${siteId}\n${row?.schema_hash}\n${toHash}\n${lost.join("\n")}`)).slice(0, 12) : null;
   return {
@@ -465,6 +483,7 @@ export async function dropAppData(env: Env, siteId: string) {
   for (const name of phys.tables.keys()) stmts.push(db.prepare(`ALTER TABLE ${q(tableName(row.site_key, name))} RENAME TO ${q(`_dropped_${row.site_key}_${name}_${stamp}`)}`));
   stmts.push(db.prepare(`ALTER TABLE ${q(auditName(row.site_key))} RENAME TO ${q(`_dropped_${row.site_key}__audit_${stamp}`)}`));
   stmts.push(db.prepare("DELETE FROM _counts WHERE site_key = ?").bind(row.site_key));
+  stmts.push(db.prepare("DELETE FROM _grants WHERE site_key = ?").bind(row.site_key), db.prepare("DELETE FROM _action_keys WHERE site_key = ?").bind(row.site_key));
   await db.batch(stmts);
 }
 
@@ -489,6 +508,7 @@ export async function appDataHousekeeping(env: Env) {
       .prepare("SELECT m.name AS tbl, p.name AS col FROM sqlite_master m JOIN pragma_table_info(m.name) p WHERE m.type = 'table' AND substr(m.name, 1, 2) = 't_' AND substr(p.name, 1, 9) = '_dropped_'")
       .all<{ tbl: string; col: string }>();
     for (const { tbl, col } of cols) if (old(col)) stmts.push(db.prepare(`ALTER TABLE ${q(tbl)} DROP COLUMN ${q(col)}`));
+    stmts.push(db.prepare("DELETE FROM _grants WHERE expires_at < ?").bind(t), db.prepare("DELETE FROM _action_keys WHERE at < ?").bind(t - DAY));
     for (const stmt of stmts) {
       try {
         await db.batch([db.prepare("PRAGMA defer_foreign_keys = ON"), stmt]);

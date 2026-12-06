@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Action test</title>
+<meta name="description" content="Synthetic data only: a console for testing Formelab actions, queries and grants.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%235B4CF5'/%3E%3Cpath d='M10 9l12 7-12 7z' fill='white'/%3E%3C/svg%3E">
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; margin: 0; padding: 16px; max-width: 760px; margin-inline: auto; }
+  label { display: block; font-weight: 600; margin-top: 12px; }
+  input, select, textarea, button { font: inherit; }
+  input, select { width: 100%; box-sizing: border-box; }
+  textarea { width: 100%; min-height: 120px; box-sizing: border-box; }
+  .buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  pre { background: #f4f3ef; padding: 12px; overflow: auto; white-space: pre-wrap; word-break: break-word; }
+  @media (prefers-color-scheme: dark) { body { background: #161513; color: #eee; } pre { background: #24231f; } }
+</style>
+<script src="/_platform/sdk.js"></script>
+</head>
+<body>
+<h1>Action test</h1>
+<p>Synthetic data only. Name an action, query or table, write the input as JSON, and press a button.</p>
+<p id="me">Signed in as …</p>
+<label for="name">Action, query or table name</label>
+<input id="name" list="names" autocomplete="off">
+<datalist id="names">
+  <option>update_lead_stage</option><option>add_lead_note</option><option>assign_lead</option><option>release_lead</option>
+  <option>schedule_showing</option><option>delete_lead</option><option>touch_and_fix_note</option><option>create_lead_from_email</option>
+  <option>grant_leads_access</option><option>revoke_leads_access</option><option>search_leads</option><option>pipeline</option>
+  <option>leads</option><option>notes</option><option>showings</option>
+</datalist>
+<label for="key">Idempotency key (optional, for actions)</label>
+<input id="key" autocomplete="off">
+<label for="args">JSON: the action's input, the query's params, or for a table a select query (for Who has access: {"id": "..."})</label>
+<textarea id="args">{}</textarea>
+<div class="buttons">
+  <button data-op="action">Run action</button>
+  <button data-op="confirm">Run action, confirmed</button>
+  <button data-op="query">Run query</button>
+  <button data-op="select">Select table</button>
+  <button data-op="history">History</button>
+  <button data-op="grants">Who has access</button>
+</div>
+<h2>Result</h2>
+<pre id="out" aria-live="polite">Nothing yet.</pre>
+<script>
+  var out = document.getElementById("out");
+  formelab.me().then(function (m) {
+    document.getElementById("me").textContent = m ? "Signed in as " + m.email + " (role: " + (m.manages ? "owner or editor" : m.role) + ")" : "Not signed in (public link)";
+  });
+  document.querySelectorAll("[data-op]").forEach(function (b) {
+    b.addEventListener("click", function () {
+      var n = document.getElementById("name").value.trim(), key = document.getElementById("key").value.trim(), args;
+      try { args = JSON.parse(document.getElementById("args").value || "{}"); } catch (e) { out.textContent = "That isn't valid JSON."; return; }
+      var op = b.dataset.op, p;
+      if (op === "action" || op === "confirm") p = formelab.actions.run(n, args, { confirm: op === "confirm", idempotencyKey: key || undefined });
+      else if (op === "query") p = formelab.queries.run(n, args);
+      else if (op === "select") p = formelab.db.select(n, args);
+      else if (op === "history") p = formelab.db.history(n, args.id);
+      else p = formelab.db.grants(n, args.id);
+      out.textContent = "Working…";
+      p.then(function (r) { out.textContent = JSON.stringify(r, null, 2); }, function (e) { out.textContent = "Error " + e.code + ": " + e.message; });
+    });
+  });
+</script>
+</body>
+</html>

@@ -3,6 +3,7 @@
 // involved. See docs/specs/2026-11-22-agent-access.md, step 2.
 import { isTableSave, parseAutomations, type Automations } from "./automationspec";
 import { checkTableSave, parseTables, type Tables } from "./appdata/schema";
+import { checkActionStep, parseLogic, type Logic } from "./appdata/actions";
 import { err, notAllowed } from "./errors";
 import { KV_MAX_KEY, type OwnedBy } from "./kv";
 import type { FileMap } from "./upload";
@@ -37,7 +38,7 @@ export interface Sources {
 /** Either the one-line open rule (everyone may read and write everything) or rules per record type. */
 export type Rules =
   | { everyone: "all" }
-  | { default_role?: string; manage_roles?: string[]; records: Record<string, RecordRule>; sources?: Sources; automations?: Automations; tables?: Tables };
+  | ({ default_role?: string; manage_roles?: string[]; records: Record<string, RecordRule>; sources?: Sources; automations?: Automations; tables?: Tables } & Logic);
 
 const HINT = "Fix formelab.json and publish again. The guide's Access rules section shows the format.";
 const bad = (message: string) => err(400, "rules_invalid", `formelab.json: ${message}`, HINT);
@@ -130,7 +131,7 @@ export function parseRules(bytes: Uint8Array): Rules {
     return { everyone: "all" };
   }
 
-  onlyKeys(raw, "", ["default_role", "manage_roles", "records", "sources", "automations", "tables"]);
+  onlyKeys(raw, "", ["default_role", "manage_roles", "records", "sources", "automations", "tables", "actions", "queries", "grants", "mcp", "timezone"]);
   if (raw.automations !== undefined) parseAutomations(raw.automations);
   const used = new Set<string>();
   // App Data tables (src/appdata): an app may have tables, records, or both.
@@ -143,6 +144,9 @@ export function parseRules(bytes: Uint8Array): Rules {
   if (!isObject(raw.records)) throw bad(`it needs "records" or "tables" (each kind of data and who may see and change it), or {"everyone": "all"}.`);
   // Automations that save into tables name real tables and columns (src/appdata/schema.ts).
   for (const [n, a] of Object.entries((raw.automations ?? {}) as Automations)) if (a.save && isTableSave(a.save)) checkTableSave(n, a.save, raw.tables as Tables | undefined);
+  // Actions, named queries and grants (src/appdata/actions.ts) work on the tables.
+  for (const role of parseLogic(raw, raw.tables as Tables | undefined, Object.keys(raw.records))) used.add(role);
+  for (const [n, a] of Object.entries((raw.automations ?? {}) as Automations)) if (a.action) checkActionStep(n, a.action, raw as Logic);
   // Their AI tools would share names (get_<name>, delete_<name>).
   for (const t of Object.keys(isObject(raw.tables) ? raw.tables : {})) if (Object.hasOwn(raw.records, t)) throw bad(`${show(t)} is both a record type and a table. Give them different names.`);
   const prefixes: [string, string][] = [];
@@ -310,8 +314,10 @@ export function rolesIn(rules: Rules): string[] {
     ...Object.values(rules.tables ?? {}).flatMap((t) => Object.values(t.access)),
     ...Object.values(rules.sources?.sheets ?? {}).flatMap((r) => [r.read, r.write]),
     ...Object.values(rules.sources?.connectors ?? {}),
+    ...Object.values(rules.actions ?? {}).map((a) => a.roles),
+    ...Object.values(rules.grants ?? {}).map((g) => Object.fromEntries(g.by.map((r) => [r, "all"]))),
   ];
-  return [...new Set(maps.flatMap((m) => Object.keys(m ?? {})))].filter((r) => r !== "guest").sort();
+  return [...new Set(maps.flatMap((m) => Object.keys(m ?? {})))].filter((r) => r !== "guest" && r !== "system").sort();
 }
 
 /**

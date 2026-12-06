@@ -94,7 +94,9 @@ export function describeActivity(row: AuditRow): string {
     case "replace": {
       const what = row.action === "publish" ? "Published the app" : "Published a new version";
       const invites = d.confirmedPublic ? ", and accepted that people using it can invite anyone" : "";
-      return `${what} (${plural(d.files, "file")}, ${size(d.bytes)})${invites}`;
+      const actions = list(d.actionsChanged) ? `. Actions added or changed: ${list(d.actionsChanged)}` : "";
+      const removed = list(d.removedData) ? `. Removed (kept 30 days): ${list(d.removedData)}` : "";
+      return `${what} (${plural(d.files, "file")}, ${size(d.bytes)})${invites}${actions}${removed}`;
     }
     case "update_site": {
       const parts: string[] = [];

@@ -1,6 +1,6 @@
 # App Actions: business operations for people, AI tools and automations
 
-Status: **design approved (decisions in section 14, Dec 6, 2026). No code yet.** Written Dec 6, 2026. Backlog items E-2 and E-3 (FL-06) of
+Status: **built behind the Tables (App Data) feature (section 15), Dec 6, 2026.** Design approved (decisions in section 14). Written Dec 6, 2026. Backlog items E-2 and E-3 (FL-06) of
 the [AXCRM platform investigation](2026-12-05-axcrm-platform-investigation.md). Builds on
 [App Data](2026-12-06-app-data-tables.md) (approved): tables, roles, the query compiler, the batch
 guard and per-app audit.
@@ -343,3 +343,36 @@ Claude and ChatGPT tool listing and calls (like `test/chatgpt.test.ts`).
 platform admin. Formelab platform admins get no access to an app's data from being platform admins:
 only the app's owner, its editors and its space's editors manage everything
 (`canManageSite`, `src/auth.ts:246-247`); everyone else gets what their app role allows.
+
+---
+
+## 15. What was built (Dec 6, 2026)
+
+Code: `src/appdata/actions.ts` (parsing and publish checks, the runner, named queries, grants),
+wired into `src/rules.ts`, `src/runtime.ts` (`POST /_api/actions/<name>`, `/_api/queries/<name>`,
+`/_api/grants/<table>`), `src/sdk.js` (`formelab.actions.run`, `formelab.queries.run`,
+`formelab.db.grants`), `src/appmcp.ts` (tools), `src/automations.ts` and `src/automationspec.ts` (the
+`action` step), and `src/appdata/db.ts` (grants in the `own` predicate). Tests: `test/actions.test.ts`,
+plus cases in `test/appmcp.test.ts` and `test/gmail.test.ts`. Browser test plan:
+`docs/test-plans/2026-12-06-app-actions.md`.
+
+Where the build differs from the sections above, and why:
+
+| Topic | As built |
+|---|---|
+| Subject conditions (`transition`, `where`, `input`, `if`) | Evaluated in the Worker against the subject read before the batch. The batch's first statement checks the subject's `_version` (guard item 1), so if the row changed after it was read the whole action fails with `conflict`: the same guarantee as compiling them into the update, with simpler SQL. `exists` and `not_exists` on tables are guard statements in the batch, as designed |
+| `members` table | Checked just before the batch, from Formelab's own database (owner and editors with no role, share list with `default_role`, member rows), since it can't join the App Data shard. A table the app declares called `members` takes precedence |
+| Gmail inputs | An action input may be `"source": "gmail"`, only in an action whose only role is `system`; its value may only go into `gmail` columns. Automations' `{{message.body}}` and `{{message.snippet}}` may only fill such inputs |
+| Query names | A query named `search_<table>`, `get_<table>` or `count_<table>` replaces that generated tool for AI tools (the spec's own `search_leads` example needs this); all other collisions are refused |
+| Generic tools (decision 2) | With actions and no `"mcp": {"generic": true}`, AI tools lose `create_`, `update_` and `delete_<table>`; `search_`, `get_` and `count_` stay |
+| Grants | Only on tables with an `owner_column`; a grant also reaches rows that point at the granted row through `owner_via` (a covered lead's notes). `read` grants let the person see the row; `write` grants also let them make `own` writes and run `own` actions on it. Granters with `own` read may only share rows that are directly theirs. The person must be able to open the app when granted; removing them from the app makes the grant useless at once, and hourly housekeeping deletes expired grants. `formelab.db.grants(table, id)` lists a row's current grants for those who may grant |
+| `precondition_failed` | HTTP 409. In an automation's action step it ends the run normally (for example "the lead already exists"); any other refusal fails the run and tells the owner, as table saves do |
+| Audit | One row per run in the app's audit table, now with `vals` and `outcome`; audit tables made before this get the two columns on the next publish. Refused runs are logged outside the batch with no values. The publish audit lists actions added or changed (decision 3) and the app's Activity shows them, with removed data |
+| Upserts | Reserve one row against the app's limit even when they update; the hourly recount corrects it |
+| `returns` | Without `returns`, an action returns `{ inserted: { <as>: <id> } }` for named inserts, else `{}` |
+| `notify` | After the commit, through `sendNotification` as a manager (the action decided who may notify), only when push notifications are on for the app's owner; `{"role": "<role>"}` sends to that role's members (at most 50) |
+
+Not built yet: the `schedule`, `cancel` and `email` steps (with Jobs, E-4, refused at publish until
+then), an Activity tab view filtered by action and person, and the AXCRM example on the Integration
+Lab.
+

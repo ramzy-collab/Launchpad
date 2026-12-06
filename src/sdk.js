@@ -141,9 +141,20 @@
         insert: function (t, v) { return w({ insert: t, values: v }); },
         update: function (t, id, v, o) { return w({ update: t, id: id, values: v }, o); },
         "delete": function (t, id, o) { return w({ "delete": t, id: id }, o); },
-        batch: function (ws) { return q("write", { writes: ws }, "results"); }
+        batch: function (ws) { return q("write", { writes: ws }, "results"); },
+        grants: function (t, id) { return call("POST", "grants/" + enc(t), { id: id }).then(function (r) { return r.grants; }); }
       };
     })(),
+    // Actions and named queries (formelab.json): the server checks who may run them and does all of it or nothing.
+    actions: {
+      run: function (n, input, o) {
+        o = o || {};
+        return call("POST", "actions/" + enc(n), { input: input || {}, idempotency_key: o.idempotencyKey, confirm: o.confirm === true });
+      }
+    },
+    queries: {
+      run: function (n, p, o) { o = o || {}; return call("POST", "queries/" + enc(n), { params: p || {}, after: o.after, limit: o.limit }); }
+    },
     roles: {
       list: function () { return call("GET", "roles"); },
       set: function (email, role) { return call("PUT", "roles/" + enc(email), { role: role }); },

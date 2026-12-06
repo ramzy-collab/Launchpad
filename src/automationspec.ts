@@ -27,6 +27,8 @@ export interface Automation {
   match?: Partial<Record<Field, string>>;
   extract?: Record<string, Extract>;
   save?: KvSave | TableSave;
+  /** Run one of the app's actions (src/appdata/actions.ts) as "system", with inputs filled from the email. */
+  action?: ActionStep;
   reply?: { body: string; subject?: string; to?: string; once_per: string };
   notify?: { title: string; body?: string; url?: string };
 }
@@ -43,6 +45,11 @@ export interface TableSave {
   table: string;
   upsert_on?: string;
   values: Record<string, string | number | boolean | null>;
+}
+/** An automation step that runs an action: its inputs are text with placeholders, numbers, booleans or null. */
+export interface ActionStep {
+  name: string;
+  input?: Record<string, string | number | boolean | null>;
 }
 export const isTableSave = (s: KvSave | TableSave): s is TableSave => "table" in s;
 /** Placeholders holding the email's own text: only for columns marked "source": "gmail". */
@@ -87,7 +94,7 @@ export function parseAutomations(v: unknown): Automations {
     const w = `.${name.slice(0, 32)}`;
     if (!NAME_RE.test(name)) throw bad(` name ${JSON.stringify(name).slice(0, 40)} must use lowercase letters, digits, "_" or "-", start with a letter and be at most 32 characters.`);
     if (!isObject(a)) throw bad(`${w} must be an object.`);
-    onlyKeys(a, w, ["on", "match", "extract", "save", "reply", "notify"]);
+    onlyKeys(a, w, ["on", "match", "extract", "save", "action", "reply", "notify"]);
     if (!TRIGGERS.includes(a.on as Trigger)) throw bad(`${w}.on must be "gmail.message" (a new email) or "gmail.reply" (a reply in a thread the app handled).`);
     if (a.match !== undefined) {
       if (!isObject(a.match)) throw bad(`${w}.match must be an object, like {"from": "zillow\\\\.com"}.`);
@@ -132,6 +139,20 @@ export function parseAutomations(v: unknown): Automations {
           for (const [f, item] of Object.entries(s.append)) valueTemplate(item, `${w}.save.append.${f}`);
         }
         if (s.value === undefined && s.append === undefined) throw bad(`${w}.save needs "value" or "append".`);
+      }
+    }
+    if (a.action !== undefined) {
+      const s = a.action;
+      if (!isObject(s)) throw bad(`${w}.action must be an object, like {"name": "create_lead_from_email", "input": {"name": "{{name}}"}}.`);
+      onlyKeys(s, `${w}.action`, ["name", "input"]);
+      if (typeof s.name !== "string" || !s.name) throw bad(`${w}.action.name must name one of the app's actions.`);
+      if (s.input !== undefined) {
+        if (!isObject(s.input)) throw bad(`${w}.action.input must be an object of the action's inputs.`);
+        if (JSON.stringify(s.input).length > MAX_VALUE_JSON) throw bad(`${w}.action.input is larger than 8 KB.`);
+        for (const [c, v] of Object.entries(s.input)) {
+          if (v !== null && !["string", "number", "boolean"].includes(typeof v)) throw bad(`${w}.action.input.${c} must be text (with placeholders), a number, true, false or null.`);
+          if (typeof v === "string") template(v, `${w}.action.input.${c}`, false);
+        }
       }
     }
     if (a.reply !== undefined) {

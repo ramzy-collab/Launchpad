@@ -4,7 +4,7 @@
 // machine. All state is in D1: runs retry with backoff and end "dead" after 3 attempts (the dead
 // letters), so no queue is needed at this scale. Email content is never logged or stored by the
 // platform, except a reply's own body in the outbox (purged 30 days after it settles).
-import { type Automation, type Automations, automationsHash, isTableSave, render, renderValue, type TableSave } from "./automationspec";
+import { type ActionStep, type Automation, type Automations, automationsHash, isTableSave, render, renderValue, type TableSave } from "./automationspec";
 import { audit } from "./audit";
 import type { Env, User } from "./env";
 import { now } from "./env";
@@ -32,9 +32,10 @@ import { appOrigin, siteOrigin } from "./hosts";
 import { kvGet, kvSet } from "./kv";
 import { insert as dbInsert, openDb, select as dbSelect, update as dbUpdate, type AppDb, type Caller } from "./appdata/db";
 import { fromText } from "./appdata/schema";
+import { runAction } from "./appdata/actions";
 import { sendNotification } from "./push";
 import { bumpCounter, bumpToday } from "./secrets";
-import { getSiteById, type SiteRow } from "./sites";
+import { getSiteById, rulesOfSite, type SiteRow } from "./sites";
 import { escapeHtml, isEmail, normEmail, randomId } from "./util";
 
 const MIN = 60_000;
@@ -300,7 +301,39 @@ async function processRuns(s: Session) {
 }
 
 /** Errors from saving a record that mean the app's data can't take it (src/kv.ts), so a retry would fail the same way. */
-const PERMANENT_SAVE_ERRORS = ["too_many_keys", "value_too_large", "table_save_refused"];
+const PERMANENT_SAVE_ERRORS = ["too_many_keys", "value_too_large", "table_save_refused", "action_refused"];
+
+/**
+ * An automation's action step: the action runs as the "system" role, inputs filled from the email
+ * (as text, then turned into each input's type). An action whose precondition isn't met (the lead
+ * already exists, say) is a normal outcome, not a failure. Anything else it refuses fails the run.
+ */
+async function runActionStep(env: Env, site: SiteRow, automation: string, step: ActionStep, vars: Record<string, unknown>) {
+  const refused = (message: string) => err(400, "action_refused", message, "Fix the automation or the action in formelab.json.");
+  const rules = await rulesOfSite(env, site);
+  if (!rules || "everyone" in rules) throw refused("The app's access rules have no actions.");
+  const def = rules.actions?.[step.name];
+  if (!def || !Object.hasOwn(rules.actions!, step.name)) throw refused(`The app has no action called ${step.name}.`);
+  const input: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(step.input ?? {})) {
+    const f = def.input?.[k];
+    if (!f) throw refused(`${step.name} has no input called ${k}.`);
+    try {
+      input[k] = fromText(f, typeof v === "string" ? render(v, vars) : v);
+    } catch (e) {
+      throw refused(`${step.name}, input ${k}: ${e instanceof Error ? e.message : "not a valid value"}.`);
+    }
+  }
+  try {
+    const a = await openDb(env, site, rules);
+    const caller: Caller = { who: { manages: false, guest: false, email: null, role: null }, via: "automation", actor: `formelab:automation:${automation}` };
+    await runAction({ env, site, logic: rules, a, caller }, step.name, input);
+  } catch (e) {
+    if (e instanceof ApiError && e.code === "precondition_failed") return;
+    if (e instanceof ApiError && e.status < 500) throw refused(e.message);
+    throw e;
+  }
+}
 
 /**
  * An automation's save into an App Data table, as the platform: it may fill columns marked
@@ -428,6 +461,10 @@ async function execute(s: Session, run: RunRow): Promise<Outcome> {
   await env.DB.prepare("UPDATE automation_runs SET progress = ? WHERE id = ?").bind(JSON.stringify({ automation: name, done: [...done] }), run.id).run();
   const vars = varsOf(a, mail, conn.account_email);
 
+  if (a.action) {
+    const act = a.action;
+    await step("action", () => runActionStep(env, site, name, act, vars));
+  }
   if (a.save && isTableSave(a.save)) {
     const save = a.save;
     await step("save", () => saveToTable(env, site, name, save, vars));
