@@ -259,6 +259,33 @@ describe("Jobs: scheduling from actions", () => {
     expect((await x.act(AGENT, "nudge_any", { other: mine.id })).status).toBe(200);
   });
 
+  it("an agent can't hand a job someone else's row through its input (it runs as system)", async () => {
+    const rules = {
+      ...RULES,
+      actions: {
+        ...ACTIONS,
+        merge: { description: "Mark one lead won in place of another.", input: { ...LEAD, into: { type: "ref", table: "leads", required: true } }, roles: { system: "all" }, subject: "lead_id", do: [{ update: "subject", set: { stage: "won" } }] },
+        link: {
+          description: "Later, mark another lead won.",
+          input: { ...LEAD, other: { type: "ref", table: "leads", required: true } },
+          roles: { admin: "all", agent: "own" },
+          subject: "lead_id",
+          do: [{ schedule: "merge_later", subject: "{{subject.id}}", in: "PT5M", input: { into: "{{input.other}}" } }],
+        },
+      },
+      jobs: { ...JOBS, merge_later: { description: "Merge later.", action: "merge", subject: "leads" } },
+    };
+    const x = await app(rules);
+    const theirs = await x.lead(AGENT2, "Theirs");
+    const mine = await x.lead(AGENT, "Mine");
+    const other = await x.lead(AGENT, "Other");
+    const r = await x.act(AGENT, "link", { lead_id: mine.id, other: theirs.id });
+    expect(r.error.code, JSON.stringify(r.body)).toBe("not_found");
+    expect(await x.pending("merge_later")).toEqual([]);
+    expect((await x.act(AGENT, "link", { lead_id: mine.id, other: other.id })).status).toBe(200);
+    expect(await x.pending("merge_later")).toHaveLength(1);
+  });
+
   it("deleting a row cancels its jobs", async () => {
     const x = await app();
     const lead = await x.lead(ADMIN, "Ada");

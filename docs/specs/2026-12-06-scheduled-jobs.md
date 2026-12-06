@@ -345,6 +345,10 @@ while building:
   assigned to the app's owner; for anyone else the email is skipped, the action still runs, and the
   owner is told once a month per mailbox. Letting agents connect their mailbox to an app they use is
   a separate decision (FL-04).
+- **`thread` must already be the app's** in that mailbox (a thread its automations handled or its
+  email started); any other id is skipped with `email_skipped`, so an action can't send into, or
+  start reading replies from, a private conversation. Ref inputs handed to a job are checked like the subject: an
+  `own` caller can only pass rows they may change, since the job runs as `system`.
 - **At most once, not at least once, for email.** The outbox row is added right after the action's
   data is saved. If the worker stops between the two, the action's changes are kept and that one
   email isn't queued. A retry of the job is refused by the action's own checks or its idempotency

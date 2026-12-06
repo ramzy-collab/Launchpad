@@ -1305,6 +1305,8 @@ export async function runAction(r: Run, name: unknown, rawInput: unknown, opts: 
         } catch (x) {
           throw invalid(`Step ${i + 1}, ${jobName} input ${f}: ${x instanceof Error ? x.message : "not a valid value"}.`);
         }
+        // The job runs as system: a row it is handed must be one this caller may change now.
+        if (col.type === "ref" && col.table && typeof jobInput[f] === "string") ownsRow(col.table, jobInput[f] as string, i);
       }
       if (!pendingCap) {
         pendingCap = true;

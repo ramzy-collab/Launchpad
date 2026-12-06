@@ -991,6 +991,20 @@ describe("Gmail: actions and jobs that email (scheduled jobs spec, FL-05)", () =
     expect(await env.DB.prepare("SELECT email, by FROM optouts WHERE site_id = ?").bind(x.siteId).all().then((r) => r.results)).toEqual([{ email: "leads@zillow.com", by: "formelab:reply" }]);
   });
 
+  it("an email only goes into a thread the app already handled in that mailbox", async () => {
+    const x = await ready({ live: true });
+    arrive(lead("p1"));
+    await tick();
+    // Someone points the lead at another conversation in the owner's mailbox.
+    const { key } = x;
+    await env.APPDATA_0!.prepare(`UPDATE "t_${key}_leads" SET thread = 'private-thread'`).run();
+    await x.runDue();
+    await tick();
+    expect(g.sent).toHaveLength(0);
+    expect(await x.skips()).toEqual(["Not sent: that thread isn't one this app handled in that mailbox"]);
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM gmail_threads WHERE thread_id = 'private-thread'").first()).toEqual({ n: 0 });
+  });
+
   it("the outbox never sends to an opted-out address, from an action or a Gmail reply step", async () => {
     const x = await ready({ live: true });
     arrive(lead("d1"));

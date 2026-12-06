@@ -137,6 +137,12 @@ export async function queueEmails(r: Run, action: string, list: { e: EmailEffect
       continue;
     }
     const thread = e.thread ? asText(resolve(e.thread, ctx)).slice(0, 64) || null : null;
+    // Only a thread the app already has in this mailbox (one its automations handled or its email
+    // started): any other id could send into, and then read replies from, a private conversation.
+    if (thread && !(await r.env.DB.prepare("SELECT 1 FROM gmail_threads WHERE site_id = ? AND connection_id = ? AND thread_id = ?").bind(r.site.id, conn!.id, thread).first())) {
+      await skipped(r, action, tbl, rowId, "Not sent: that thread isn't one this app handled in that mailbox");
+      continue;
+    }
     const out = await optedOut(r.env, r.site.id, to);
     const live = setting?.mode === "live" && canSend(conn!) && (await flagOnForOwner(r.env, "gmail_live_send", conn!.owner_email));
     const blocked = out ? "Opted out" : setting?.mode === "live" && !live ? "Not sent: sending real emails is turned off" : null;
@@ -162,7 +168,5 @@ export async function queueEmails(r: Run, action: string, list: { e: EmailEffect
         blocked,
       )
       .run();
-    // Replies in that thread then reach the app's gmail.reply automations (and opt-out detection).
-    if (thread) await r.env.DB.prepare("INSERT OR IGNORE INTO gmail_threads (site_id, connection_id, thread_id, created_at) VALUES (?, ?, ?, ?)").bind(r.site.id, conn!.id, thread, at).run();
   }
 }
