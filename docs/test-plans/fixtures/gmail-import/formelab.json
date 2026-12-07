@@ -1,0 +1,70 @@
+{
+  "default_role": "agent",
+  "manage_roles": ["admin"],
+  "tables": {
+    "leads": {
+      "owner_column": "assigned_to",
+      "columns": {
+        "thread": { "type": "text", "unique": true, "max": 64, "source": "gmail" },
+        "assigned_to": { "type": "email" },
+        "name": { "type": "text", "max": 120, "source": "gmail" },
+        "email": { "type": "email", "source": "gmail" },
+        "stage": { "type": "text", "enum": ["new", "replied", "contacted"], "default": "new" }
+      },
+      "indexes": [["stage"]],
+      "access": { "read": { "admin": "all", "agent": "own" } }
+    },
+    "alerts": {
+      "columns": {
+        "thread": { "type": "text", "unique": true, "max": 64, "source": "gmail" },
+        "subject": { "type": "text", "max": 200, "source": "gmail" }
+      },
+      "access": { "read": { "admin": "all", "agent": "all" } }
+    }
+  },
+  "actions": {
+    "create_lead": {
+      "description": "Make a lead from an email, welcome them and follow up in a day.",
+      "input": {
+        "thread": { "type": "text", "required": true, "max": 64, "source": "gmail" },
+        "email": { "type": "email", "source": "gmail" },
+        "name": { "type": "text", "max": 120, "source": "gmail" },
+        "owner": { "type": "email" }
+      },
+      "roles": { "system": "all" },
+      "require": [{ "not_exists": { "table": "leads", "where": { "thread": "{{input.thread}}" } } }],
+      "do": [
+        { "insert": "leads", "values": { "thread": "{{input.thread}}", "email": "{{input.email}}", "name": "{{input.name}}", "assigned_to": "{{input.owner}}" }, "as": "lead" },
+        { "email": { "from": "{{input.owner}}", "to": "{{input.email}}", "subject": "QA welcome", "body": "Hi {{input.name}}, this is a test welcome from Import test.", "thread": "{{input.thread}}" } },
+        { "schedule": "follow_up", "subject": "{{inserted.lead.id}}", "in": "P1D" }
+      ]
+    },
+    "touch": {
+      "description": "Mark a lead contacted.",
+      "input": { "lead_id": { "type": "ref", "table": "leads", "required": true } },
+      "roles": { "admin": "all", "agent": "own", "system": "all" },
+      "subject": "lead_id",
+      "do": [{ "update": "subject", "set": { "stage": "contacted" } }]
+    }
+  },
+  "jobs": {
+    "follow_up": { "description": "Follow up a day later.", "action": "touch", "subject": "leads" }
+  },
+  "automations": {
+    "new_lead": {
+      "on": "gmail.message",
+      "match": { "subject": "QA lead" },
+      "extract": { "name": "Name:\\s*(.+)" },
+      "action": { "name": "create_lead", "input": { "thread": "{{message.thread_id}}", "email": "{{message.from_email}}", "name": "{{name}}", "owner": "{{mailbox}}" } }
+    },
+    "listing_alert": {
+      "on": "gmail.message",
+      "match": { "from": "zillow\\.com" },
+      "save": { "table": "alerts", "upsert_on": "thread", "values": { "thread": "{{message.thread_id}}", "subject": "{{message.subject}}" } }
+    },
+    "lead_reply": {
+      "on": "gmail.reply",
+      "save": { "table": "leads", "upsert_on": "thread", "values": { "thread": "{{message.thread_id}}", "stage": "replied" } }
+    }
+  }
+}

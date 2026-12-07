@@ -39,7 +39,7 @@ import { insert as dbInsert, openDb, select as dbSelect, update as dbUpdate, typ
 import { fromText } from "./appdata/schema";
 import { runAction, type Dropped } from "./appdata/actions";
 import { addOptOut, asksToStop, optedOut } from "./appdata/sending";
-import { runImports } from "./gmailimport";
+import { importProgress, runImports } from "./gmailimport";
 import { sendNotification } from "./push";
 import { bumpCounter, bumpToday } from "./secrets";
 import { getSiteById, rulesOfSite, type SiteRow } from "./sites";
@@ -783,6 +783,8 @@ export interface GmailAppStatus {
   /** New email in this mailbox reaches the app's automations right now. */
   working: boolean;
   problem: GmailProblem | null;
+  /** A check or import of past email going on now: counts only, never content. */
+  import: { mode: "dry_run" | "import"; status: string; threads: number; done: number; added: number; updated: number } | null;
 }
 
 export interface GmailMailboxStatus {
@@ -849,6 +851,7 @@ export async function gmailStatus(env: Env, email: string, siteId?: string): Pro
         automationsApproved,
         working: appProblem === null,
         problem: appProblem,
+        import: await importProgress(env, c.id, g.site_id).then((r) => (r ? { mode: r.mode as "dry_run" | "import", status: r.status as string, threads: r.listed as number, done: r.done_threads as number, added: r.added as number, updated: r.updated as number } : null)),
       });
     }
     out.push({ account: c.account_email, status: c.status === "active" ? "active" : "needs_reconnect", canSend: canSend(c), lastPollAt: c.last_poll_at, healthy: problem === null, problem, apps });

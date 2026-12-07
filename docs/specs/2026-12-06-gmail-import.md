@@ -1,6 +1,6 @@
 # Gmail import: past emails into an app, and agents' own mailboxes
 
-Status: **design approved (decisions in section 13), Dec 6, 2026.** Backlog item E-6 (FL-04) of the
+Status: **built (section 15), Dec 7, 2026; decisions in section 13.** Backlog item E-6 (FL-04) of the
 [AXCRM platform investigation](2026-12-05-axcrm-platform-investigation.md), plus the mailbox limit
 found while building [scheduled jobs](2026-12-06-scheduled-jobs.md) (section 15 there). Builds on
 [Gmail automations](2026-12-03-background-automation.md), [App Data](2026-12-06-app-data-tables.md)
@@ -240,3 +240,31 @@ All under the management API, owner-checked on the server:
 7. Guide, privacy page line, tests (query builder, paging and resume after a crash, rerun, live
    overlap, zero outbox, notify and jobs, dry run, undo, member offer and accept, member removed),
    browser test plan, CHANGELOG.
+
+## 15. What was built
+
+Built as planned in section 14, with these differences:
+
+- **No `offered_by` column.** A grant's mailbox owner is the one who offered it, so
+  `connection_grants.accepted_at` alone says whether it is in use. A SQLite trigger,
+  `sites_mailbox_acceptance`, clears acceptances when the app's people, editors or owner change
+  (whatever code path changes them) and counts the new owner's own mailboxes as accepted. A member
+  asking for more (read, send or background) clears acceptance too, and the owner is emailed again.
+- **Undo goes by last writer, not `_version`.** Replies in the same import update the rows it added,
+  so undo deletes rows whose `created_by` and `updated_by` are both still `formelab:import:<id>`,
+  each with the version it read (a change in between keeps the row). A tick that deletes nothing
+  ends the undo; the report says how many rows were kept.
+- **Undo needs a place on the app.** From the security review: someone taken off the app can't undo
+  their own import (403 `not_on_app`), and an undo going on stops when its mailbox owner is taken
+  off.
+- **Live sending from a member's mailbox** needs `gmail_live_send` for both the app's owner (to set
+  an action or automation live) and the mailbox's owner (to send).
+- **Oldest first.** Gmail lists newest first, so every thread is listed before any runs, and they run
+  in reverse listing order: a reply never runs before the message that started its thread.
+- **Senders are required** (1 to 20 domains or addresses). The Gmail page suggests them from the
+  app's `gmail.message` automations' plain-domain `from` patterns.
+- **Audit** lines: `gmail_import_start`, `gmail_import_done`, `gmail_import_pause`,
+  `gmail_import_resume`, `gmail_import_cancel`, `gmail_import_undo`, `gmail_member_accept`,
+  `gmail_member_remove`. `whoami`'s Gmail status gains `import` (counts only) and the problems
+  `waiting_for_owner` and `not_on_app`.
+- **Test plan:** `docs/test-plans/2026-12-06-gmail-import.md`.

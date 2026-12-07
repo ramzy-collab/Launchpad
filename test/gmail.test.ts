@@ -4,6 +4,8 @@ import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { runScheduled } from "../src/automations";
 import { buildRaw, normalizeText, parseMessage } from "../src/gmail";
 import { appAt, call, ICON_PAGE, onOutbound, OWNER, publishZip, uniq } from "./helpers";
+import { parseRules } from "../src/rules";
+import IMPORT_FIXTURE from "../docs/test-plans/fixtures/gmail-import/formelab.json";
 
 const READ = "https://www.googleapis.com/auth/gmail.readonly";
 const SEND = "https://www.googleapis.com/auth/gmail.send";
@@ -631,7 +633,7 @@ describe("Gmail: status for AI tools and the app page (FL-02)", () => {
         lastPollAt: null,
         healthy: false,
         problem: "not_checked_yet",
-        apps: [{ app: `${ns}/crm`, title: "crm", read: true, send: false, background: true, automationsApproved: true, working: false, problem: "not_checked_yet" }],
+        apps: [{ app: `${ns}/crm`, title: "crm", read: true, send: false, background: true, automationsApproved: true, working: false, problem: "not_checked_yet", import: null }],
       },
     ]);
     for (const secret of ["ciphertext", "scopes", "history_id", "rt-1", "at-1", "siteId"]) expect(text).not.toContain(secret);
@@ -1337,6 +1339,10 @@ describe("Gmail import: past emails into an app (FL-04)", () => {
     await tick();
     await tick();
     expect((await x.imports()).find((i) => i.id === id)).toMatchObject({ status: "paused", listed: 2 });
+    // AI tools see the progress (counts only) in the mailbox's status.
+    const { gmailStatus } = await import("../src/automations");
+    const st = await gmailStatus(env, x.me);
+    expect(st[0]!.apps[0]!.import).toEqual({ mode: "import", status: "paused", threads: 2, done: 0, added: 0, updated: 0 });
     expect((await call(`/_api/admin/gmail/imports/${id}`, { as: x.me, method: "PATCH", json: { paused: false } })).status).toBe(200);
     await tick(); // second page
     // A worker that stopped mid-thread: its lease runs out and the thread is done again, once.
@@ -1344,6 +1350,34 @@ describe("Gmail import: past emails into an app (FL-04)", () => {
     const done = await x.settle(id);
     expect(done).toMatchObject({ status: "done", listed: 5, failed: 0 });
     expect(await x.leads()).toHaveLength(5);
+  });
+
+  it("the browser test plan's fixture checks as the plan says: two leads, a reply, an opt-out, a skipped email", async () => {
+    expect(() => parseRules(new TextEncoder().encode(JSON.stringify(IMPORT_FIXTURE)))).not.toThrow();
+    const x = await ready();
+    // The plan answers "Publish anyway" to the invite question; the roles don't matter here.
+    const { default_role: _d, manage_roles: _m, ...rules } = IMPORT_FIXTURE;
+    expect((await x.publish(rules)).status).toBe(200);
+    expect((await grant(x.me, x.c.id, x.siteId, { approve: await shownHash(x.me, x.siteId) })).status).toBe(200);
+    g.past = [
+      old("q1", "t-q1", 10, "Lead <lead@example.com>", "Name: Test Lead 1"),
+      { ...old("q2", "t-q2", 8, "Lead <lead@example.com>", "Name: Test Lead 2"), subject: "QA lead" },
+      { ...old("q2-r", "t-q2", 7, "Lead <lead@example.com>", "Saturday works"), subject: "Re: QA lead" },
+      { ...old("q3", "t-q3", 6, "Lead <lead@example.com>", "Name: Test Lead 3"), subject: "QA lead" },
+      { ...old("q3-r", "t-q3", 5, "Lead <lead@example.com>", "Please unsubscribe me."), subject: "Re: QA lead" },
+      { ...old("h1", "t-h1", 4, "Lead <lead@example.com>", "Just saying hello"), subject: "Hello" },
+    ].map((m) => (m.subject === "New lead" ? { ...m, subject: "QA lead" } : m));
+    const page = await (await call("/app/connected/gmail", { as: x.me })).text();
+    expect(page).toContain('value="zillow.com"');
+    const res = await x.check({ after: ago(30), senders: ["example.com"] });
+    expect(res.status, await res.clone().text()).toBe(200);
+    const dry = await x.settle((await res.json<{ id: string }>()).id);
+    expect(dry).toMatchObject({ status: "done", listed: 4 });
+    const report = dry.report as { automations: Record<string, { matched: number; updated: number }>; optouts: number; noMatch: number };
+    expect(report.automations.new_lead).toMatchObject({ matched: 3 });
+    expect(report.automations.lead_reply).toMatchObject({ matched: 2 });
+    expect(report.optouts).toBe(1);
+    expect(report.noMatch).toBe(1);
   });
 
   it("undo removes the rows an import added that nobody changed, and keeps the rest", async () => {

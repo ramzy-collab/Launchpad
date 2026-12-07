@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Import test</title>
+<meta name="description" content="Synthetic data only: a console for testing Formelab's Gmail import.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%235B4CF5'/%3E%3Cpath d='M8 11h16v11H8z M8 11l8 6 8-6' fill='none' stroke='white' stroke-width='2'/%3E%3C/svg%3E">
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; margin: 0; padding: 16px; max-width: 760px; margin-inline: auto; }
+  label { display: block; font-weight: 600; margin-top: 12px; }
+  input, textarea, button { font: inherit; }
+  input { width: 100%; box-sizing: border-box; }
+  textarea { width: 100%; min-height: 80px; box-sizing: border-box; }
+  .buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  pre { background: #f4f3ef; padding: 12px; overflow: auto; white-space: pre-wrap; word-break: break-word; }
+  @media (prefers-color-scheme: dark) { body { background: #161513; color: #eee; } pre { background: #24231f; } }
+</style>
+<script src="/_platform/sdk.js"></script>
+</head>
+<body>
+<h1>Import test</h1>
+<p>Synthetic data only. Lists what the app's automations saved, and runs an action by name.</p>
+<p id="me">Signed in as …</p>
+<div class="buttons">
+  <button data-op="leads">Show leads</button>
+  <button data-op="alerts">Show alerts</button>
+</div>
+<label for="name">Action name</label>
+<input id="name" list="names" autocomplete="off">
+<datalist id="names"><option>touch</option></datalist>
+<label for="args">Input as JSON (for History: {"id": "..."})</label>
+<textarea id="args">{}</textarea>
+<div class="buttons">
+  <button data-op="action">Run action</button>
+  <button data-op="history">History of a lead</button>
+</div>
+<h2>Result</h2>
+<pre id="out" aria-live="polite">Nothing yet.</pre>
+<script>
+  var out = document.getElementById("out");
+  formelab.me().then(function (m) {
+    document.getElementById("me").textContent = m ? "Signed in as " + m.email + " (role: " + (m.manages ? "owner or editor" : m.role) + ")" : "Not signed in (public link)";
+  });
+  document.querySelectorAll("[data-op]").forEach(function (b) {
+    b.addEventListener("click", function () {
+      var op = b.dataset.op, args, p;
+      try { args = JSON.parse(document.getElementById("args").value || "{}"); } catch (e) { out.textContent = "That isn't valid JSON."; return; }
+      if (op === "leads") p = formelab.db.select("leads", {});
+      else if (op === "alerts") p = formelab.db.select("alerts", {});
+      else if (op === "history") p = formelab.db.history("leads", args.id);
+      else p = formelab.actions.run(document.getElementById("name").value.trim(), args);
+      out.textContent = "Working…";
+      p.then(function (r) { out.textContent = JSON.stringify(r, null, 2); }, function (e) { out.textContent = "Error " + e.code + ": " + e.message; });
+    });
+  });
+</script>
+</body>
+</html>
