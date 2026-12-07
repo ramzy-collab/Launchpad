@@ -317,18 +317,21 @@ export async function setGrant(env: Env, user: User, id: string, siteId: string,
   if (g.send && !canSend(c)) throw err(409, "send_not_allowed", "This mailbox hasn't allowed sending yet.", "Choose Allow sending for the mailbox first. Google asks you to confirm.");
   if ((g.send || g.background) && !g.read) throw err(400, "bad_request", "An app needs read access to send or run in the background.", "Turn on read access too.");
   const at = now();
+  const widened = member && !!cur && ((g.read && !cur.can_read) || (g.send && !cur.can_send) || (g.background && !cur.background));
   const wasPolled = await env.DB.prepare("SELECT 1 FROM connection_grants WHERE connection_id = ? AND can_read = 1 AND background = 1").bind(id).first();
   if (!g.read && !g.send && !g.background) {
     await env.DB.prepare("DELETE FROM connection_grants WHERE connection_id = ? AND site_id = ?").bind(id, siteId).run();
   } else {
     await env.DB.prepare(
       `INSERT INTO connection_grants (connection_id, site_id, can_read, can_send, background, approved_hash, created_at, updated_at, accepted_at) VALUES (?1, ?2, ?3, ?4, ?5, ?7, ?6, ?6, ?8)
-       ON CONFLICT(connection_id, site_id) DO UPDATE SET can_read = ?3, can_send = ?4, background = ?5, approved_hash = ?7, updated_at = ?6`,
+       ON CONFLICT(connection_id, site_id) DO UPDATE SET can_read = ?3, can_send = ?4, background = ?5, approved_hash = ?7, updated_at = ?6,
+         accepted_at = CASE WHEN ?9 THEN NULL ELSE accepted_at END`,
     )
-      // The owner's own mailbox is in use at once; a member's waits for the owner to accept it.
-      .bind(id, siteId, g.read, g.send, g.background, at, approvedHash, member ? null : at)
+      // The owner's own mailbox is in use at once; a member's waits for the owner to accept it, and
+      // again whenever the member widens what it allows (sending, the background): the owner accepted less.
+      .bind(id, siteId, g.read, g.send, g.background, at, approvedHash, member ? null : at, widened ? 1 : 0)
       .run();
-    if (member && !cur) await tellOfferedTo(env, site, user.email, c.account_email);
+    if (member && (!cur || (widened && cur.accepted_at !== null))) await tellOfferedTo(env, site, user.email, c.account_email);
   }
   // A mailbox nobody polled starts again from its current point: nothing from the gap is handled.
   if (!wasPolled && g.read && g.background) await env.DB.prepare("UPDATE connections SET history_id = NULL WHERE id = ?").bind(id).run();
@@ -534,6 +537,32 @@ type Part = { mimeType?: string; headers?: { name: string; value: string }[]; bo
 export async function getMessage(s: Session, id: string): Promise<Mail> {
   const m = await api<{ id: string; threadId: string; internalDate?: string; labelIds?: string[]; snippet?: string; payload?: Part }>(s, `/messages/${encodeURIComponent(id)}?format=full`);
   return parseMessage(m);
+}
+
+/**
+ * The search for a Gmail import (Gmail import spec, section 4), built only from the owner's choices:
+ * dates, and senders as domains or addresses (anything else is refused). Sent, Spam and Trash are
+ * left out (decision 3); the rest of the mailbox is searched, archived mail included.
+ */
+export function importQuery(afterMs: number, beforeMs: number, senders: string[]): string {
+  const ok = /^(?:[a-z0-9._%+-]+@)?[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i;
+  const list = senders.map((x) => x.trim().toLowerCase()).filter(Boolean);
+  if (!list.length || list.some((x) => !ok.test(x))) throw new Error("senders must be domains like zillow.com or email addresses");
+  return `after:${Math.floor(afterMs / 1000)} before:${Math.floor(beforeMs / 1000)} from:(${list.join(" OR ")}) -in:sent -in:spam -in:trash`;
+}
+
+/** One page of thread ids matching `q` (up to 100), and the next page's token. */
+export async function threadsList(s: Session, q: string, pageToken?: string | null): Promise<{ ids: string[]; next: string | null }> {
+  const p = new URLSearchParams({ q, maxResults: "100" });
+  if (pageToken) p.set("pageToken", pageToken);
+  const r = await api<{ threads?: { id: string }[]; nextPageToken?: string }>(s, `/threads?${p}`);
+  return { ids: (r.threads ?? []).map((t) => t.id), next: r.nextPageToken ?? null };
+}
+
+/** A thread's messages, oldest first. */
+export async function getThread(s: Session, id: string): Promise<Mail[]> {
+  const t = await api<{ messages?: { id: string; threadId: string; internalDate?: string; labelIds?: string[]; snippet?: string; payload?: Part }[] }>(s, `/threads/${encodeURIComponent(id)}?format=full`);
+  return (t.messages ?? []).map(parseMessage).sort((x, y) => x.internalDate - y.internalDate);
 }
 
 /** The latest message of a thread, to reply to it: its Message-ID and References (built for the reply). */

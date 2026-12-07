@@ -3,7 +3,29 @@
 -- Members' mailboxes (section 8): a grant is in use once the app's owner accepted it. The owner's
 -- own mailboxes count as accepted from the start.
 ALTER TABLE connection_grants ADD COLUMN accepted_at INTEGER;
-UPDATE connection_grants SET accepted_at = created_at;
+-- Only grants of the app's current owner's own mailboxes: any other (an app handed to someone else)
+-- waits for the owner to accept it.
+UPDATE connection_grants SET accepted_at = created_at
+ WHERE EXISTS (SELECT 1 FROM connections c JOIN sites s ON s.id = connection_grants.site_id
+                WHERE c.id = connection_grants.connection_id AND c.owner_email = s.owner_email);
+
+-- An acceptance holds only while the member is on the app, under the owner who gave it. Whatever
+-- path changes the app's lists or owner, this drops acceptances that no longer fit, so being added
+-- back later needs the owner to accept again. The new owner's own mailboxes count as accepted.
+CREATE TRIGGER sites_mailbox_acceptance AFTER UPDATE OF allowed_emails, editors, owner_email ON sites
+BEGIN
+  UPDATE connection_grants SET accepted_at = NULL
+   WHERE site_id = NEW.id AND accepted_at IS NOT NULL
+     AND connection_id IN (
+       SELECT c.id FROM connections c
+        WHERE lower(c.owner_email) <> lower(NEW.owner_email)
+          AND (lower(c.owner_email) = lower(OLD.owner_email) AND OLD.owner_email <> NEW.owner_email
+               OR (lower(c.owner_email) NOT IN (SELECT lower(value) FROM json_each(COALESCE(NEW.allowed_emails, '[]')))
+                   AND lower(c.owner_email) NOT IN (SELECT lower(value) FROM json_each(COALESCE(NEW.editors, '[]'))))));
+  UPDATE connection_grants SET accepted_at = CAST(strftime('%s', 'now') AS INTEGER) * 1000
+   WHERE site_id = NEW.id AND accepted_at IS NULL
+     AND connection_id IN (SELECT c.id FROM connections c WHERE lower(c.owner_email) = lower(NEW.owner_email));
+END;
 
 -- One import (or its check-first dry run) of past email from a mailbox into an app (section 7).
 -- Thread ids and counts only; `samples` holds up to 10 example values for the mailbox owner,

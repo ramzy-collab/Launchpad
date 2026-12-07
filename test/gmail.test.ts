@@ -1084,6 +1084,14 @@ describe("Gmail: actions and jobs that email (scheduled jobs spec, FL-05)", () =
     expect((await call(`/_api/admin/sites/${siteId}/mailboxes/${c.id}/accept`, { as: agent, method: "POST" })).status).toBe(404);
     expect((await call(`/_api/admin/sites/${siteId}/mailboxes/${c.id}/accept`, { as: owner, method: "POST" })).status).toBe(200);
     expect((await env.DB.prepare("SELECT action FROM audit WHERE action = 'gmail_member_accept' AND detail LIKE ?").bind(`%${siteId}%`).first())).toBeTruthy();
+    const accepted = async () => (await env.DB.prepare("SELECT accepted_at FROM connection_grants WHERE site_id = ? AND connection_id = ?").bind(siteId, c.id).first<{ accepted_at: number | null }>())!.accepted_at !== null;
+    // Narrowing keeps the owner's yes; widening again needs a new one.
+    expect((await grant(agent, c.id, siteId, { send: false })).status).toBe(200);
+    expect(await accepted()).toBe(true);
+    expect((await grant(agent, c.id, siteId, { send: true })).status).toBe(200);
+    expect(await accepted()).toBe(false);
+    expect((await call(`/_api/admin/sites/${siteId}/mailboxes/${c.id}/accept`, { as: owner, method: "POST" })).status).toBe(200);
+    expect(await accepted()).toBe(true);
 
     // Now a lead in the agent's mailbox becomes a lead assigned to them, and the follow-up goes out from their mailbox.
     // Real sending needs the switch for both: the owner turns the action live, and the mailbox's owner sends.
@@ -1105,6 +1113,11 @@ describe("Gmail: actions and jobs that email (scheduled jobs spec, FL-05)", () =
     arrive(lead("m3"));
     await tick();
     expect((await env.APPDATA_0!.prepare(`SELECT COUNT(*) AS n FROM "t_${key}_leads"`).first<{ n: number }>())!.n).toBe(1);
+    // Taken off the app drops the acceptance; added back, it waits for the owner again.
+    expect(await accepted()).toBe(false);
+    await env.DB.prepare("UPDATE sites SET allowed_emails = ? WHERE id = ?").bind(JSON.stringify([agent]), siteId).run();
+    expect(await accepted()).toBe(false);
+    await env.DB.prepare("UPDATE sites SET allowed_emails = '[]' WHERE id = ?").bind(siteId).run();
     const { gmailStatus } = await import("../src/automations");
     expect((await gmailStatus(env, agent))[0]!.apps.find((a) => a.siteId === siteId)).toMatchObject({ working: false, problem: "not_on_app" });
 
