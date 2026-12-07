@@ -37,8 +37,9 @@ import { appOrigin, siteOrigin } from "./hosts";
 import { kvGet, kvSet } from "./kv";
 import { insert as dbInsert, openDb, select as dbSelect, update as dbUpdate, type AppDb, type Caller } from "./appdata/db";
 import { fromText } from "./appdata/schema";
-import { runAction } from "./appdata/actions";
+import { runAction, type Dropped } from "./appdata/actions";
 import { addOptOut, asksToStop, optedOut } from "./appdata/sending";
+import { runImports } from "./gmailimport";
 import { sendNotification } from "./push";
 import { bumpCounter, bumpToday } from "./secrets";
 import { getSiteById, rulesOfSite, type SiteRow } from "./sites";
@@ -117,6 +118,8 @@ async function tickConnection(env: Env, conn: ConnRow) {
     await poll(s);
     await processRuns(s);
     await processOutbox(s);
+    // Past mail last, so live mail always goes first (Gmail import spec, section 7).
+    await runImports(s);
     await env.DB.prepare("UPDATE connections SET failures = 0, backoff_until = NULL, last_error = NULL, last_poll_at = ? WHERE id = ?").bind(now(), conn.id).run();
   } catch (e) {
     console.warn("gmail tick failed", e instanceof GmailError ? e.status : "error");
@@ -238,7 +241,7 @@ interface RunRow {
   attempts: number;
 }
 
-function matches(a: Automation, m: Mail): boolean {
+export function matches(a: Automation, m: Mail): boolean {
   const fields = { from: m.from, to: m.to, subject: m.subject, body: m.body };
   return Object.entries(a.match ?? {}).every(([f, p]) => new RegExp(p as string, "i").test(fields[f as keyof typeof fields]));
 }
@@ -317,7 +320,17 @@ const PERMANENT_SAVE_ERRORS = ["too_many_keys", "value_too_large", "table_save_r
  * (as text, then turned into each input's type). An action whose precondition isn't met (the lead
  * already exists, say) is a normal outcome, not a failure. Anything else it refuses fails the run.
  */
-async function runActionStep(env: Env, site: SiteRow, automation: string, step: ActionStep, vars: Record<string, unknown>) {
+/** Who an automation step writes as: the automation (live mail), or an import (Gmail import spec, section 4). */
+export interface StepMode {
+  via?: "automation" | "import";
+  actor?: string;
+  /** Check only (an import's dry run): nothing is written. */
+  dry?: boolean;
+}
+
+export type ActionStepOutcome = { ran: boolean; message?: string; dropped?: Dropped };
+
+export async function runActionStep(env: Env, site: SiteRow, automation: string, step: ActionStep, vars: Record<string, unknown>, mode: StepMode = {}): Promise<ActionStepOutcome> {
   const refused = (message: string) => err(400, "action_refused", message, "Fix the automation or the action in formelab.json.");
   const rules = await rulesOfSite(env, site);
   if (!rules || "everyone" in rules) throw refused("The app's access rules have no actions.");
@@ -335,10 +348,11 @@ async function runActionStep(env: Env, site: SiteRow, automation: string, step: 
   }
   try {
     const a = await openDb(env, site, rules);
-    const caller: Caller = { who: { manages: false, guest: false, email: null, role: null }, via: "automation", actor: `formelab:automation:${automation}` };
-    await runAction({ env, site, logic: rules, a, caller }, step.name, input);
+    const caller: Caller = { who: { manages: false, guest: false, email: null, role: null }, via: mode.via ?? "automation", actor: mode.actor ?? `formelab:automation:${automation}` };
+    const out = await runAction({ env, site, logic: rules, a, caller }, step.name, input, { dryRun: mode.dry });
+    return { ran: true, dropped: out.dropped };
   } catch (e) {
-    if (e instanceof ApiError && e.code === "precondition_failed") return;
+    if (e instanceof ApiError && e.code === "precondition_failed") return { ran: false, message: e.message };
     if (e instanceof ApiError && e.status < 500) throw refused(e.message);
     throw e;
   }
@@ -350,7 +364,7 @@ async function runActionStep(env: Env, site: SiteRow, automation: string, step: 
  * value is updated (only the columns given), else a row is added. A save the table refuses (a value
  * that doesn't fit, a full app, no tables) fails the run at once and tells the owner.
  */
-async function saveToTable(env: Env, site: SiteRow, automation: string, save: TableSave, vars: Record<string, unknown>) {
+export async function saveToTable(env: Env, site: SiteRow, automation: string, save: TableSave, vars: Record<string, unknown>, mode: StepMode = {}): Promise<"added" | "updated"> {
   const refused = (message: string) => err(400, "table_save_refused", message, "Fix the automation or the table in formelab.json.");
   let db: AppDb;
   try {
@@ -370,21 +384,22 @@ async function saveToTable(env: Env, site: SiteRow, automation: string, save: Ta
       throw refused(`${save.table}.${col}: ${e instanceof Error ? e.message : "not a valid value"}.`);
     }
   }
-  const caller: Caller = { who: { manages: false, guest: false, email: null, role: null }, via: "automation", actor: `formelab:automation:${automation}` };
-  const attempt = async () => {
+  const caller: Caller = { who: { manages: false, guest: false, email: null, role: null }, via: mode.via ?? "automation", actor: mode.actor ?? `formelab:automation:${automation}` };
+  const attempt = async (): Promise<"added" | "updated"> => {
     if (save.upsert_on && values[save.upsert_on] !== null && values[save.upsert_on] !== undefined) {
       const found = await dbSelect(db, caller, save.table, { where: { [save.upsert_on]: values[save.upsert_on] }, limit: 1, select: [] });
       const row = found.rows[0];
       if (row) {
         const rest = Object.fromEntries(Object.entries(values).filter(([k]) => k !== save.upsert_on));
-        if (Object.keys(rest).length) await dbUpdate(db, caller, save.table, row.id, rest);
-        return;
+        if (Object.keys(rest).length && !mode.dry) await dbUpdate(db, caller, save.table, row.id, rest);
+        return "updated";
       }
     }
-    await dbInsert(db, caller, save.table, values);
+    if (!mode.dry) await dbInsert(db, caller, save.table, values);
+    return "added";
   };
   try {
-    await attempt();
+    return await attempt();
   } catch (e) {
     // Two emails in the same thread at once: the other made the row first, so update it.
     if (e instanceof ApiError && e.code === "duplicate" && save.upsert_on) return attempt().catch((e2) => Promise.reject(e2 instanceof ApiError && e2.status < 500 ? refused(e2.message) : e2));
@@ -476,11 +491,11 @@ async function execute(s: Session, run: RunRow): Promise<Outcome> {
 
   if (a.action) {
     const act = a.action;
-    await step("action", () => runActionStep(env, site, name, act, vars));
+    await step("action", async () => void (await runActionStep(env, site, name, act, vars)));
   }
   if (a.save && isTableSave(a.save)) {
     const save = a.save;
-    await step("save", () => saveToTable(env, site, name, save, vars));
+    await step("save", async () => void (await saveToTable(env, site, name, save, vars)));
   } else if (a.save) {
     const save = a.save;
     await step("save", async () => {

@@ -3,6 +3,7 @@ import { listOptOuts, removeOptOut } from "./appdata/sending";
 import { Hono, type Context } from "hono";
 import { gmailOverview, listOutbox, listRuns, resolveEmail, setAutomation } from "./automations";
 import { decideMailbox, disconnectMailbox, setGrant } from "./gmail";
+import { cancelImport, listImports, setImportPaused, startCheck, startImport, undoImport } from "./gmailimport";
 import { removeMemberInSettings } from "./members";
 import { listTokens, mintToken, revokeToken, TOKEN_DEFAULT_TTL_HOURS } from "./auth";
 import type { AppEnv } from "./env";
@@ -310,6 +311,13 @@ export function managementApi(kind: "admin" | "deploy") {
     api.get("/gmail", async (c) => c.json(await gmailOverview(c.env, c.get("user"))));
     api.delete("/gmail/mailboxes/:id", async (c) => c.json(await disconnectMailbox(c.env, c.get("user"), c.req.param("id"))));
     api.put("/gmail/mailboxes/:id/apps/:siteId", async (c) => c.json(await setGrant(c.env, c.get("user"), c.req.param("id"), c.req.param("siteId"), await jsonBody(c))));
+    // Gmail import (docs/specs/2026-12-06-gmail-import.md, section 11): the mailbox's owner only.
+    api.get("/gmail/imports", async (c) => c.json(await listImports(c.env, c.get("user"))));
+    api.post("/gmail/mailboxes/:id/apps/:siteId/imports", async (c) => c.json(await startCheck(c.env, c.get("user"), c.req.param("id"), c.req.param("siteId"), await jsonBody(c))));
+    api.post("/gmail/imports/:importId/start", async (c) => c.json(await startImport(c.env, c.get("user"), c.req.param("importId"))));
+    api.patch("/gmail/imports/:importId", async (c) => c.json(await setImportPaused(c.env, c.get("user"), c.req.param("importId"), await jsonBody(c))));
+    api.delete("/gmail/imports/:importId", async (c) => c.json(await cancelImport(c.env, c.get("user"), c.req.param("importId"))));
+    api.post("/gmail/imports/:importId/undo", async (c) => c.json(await undoImport(c.env, c.get("user"), c.req.param("importId"))));
     // Members' mailboxes offered to an app: its owner accepts or removes them (Gmail import spec, section 8).
     api.post("/sites/:id/mailboxes/:cid/accept", async (c) => c.json(await decideMailbox(c.env, c.get("user"), c.req.param("id"), c.req.param("cid"), true)));
     api.delete("/sites/:id/mailboxes/:cid", async (c) => c.json(await decideMailbox(c.env, c.get("user"), c.req.param("id"), c.req.param("cid"), false)));

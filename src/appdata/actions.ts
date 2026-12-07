@@ -994,6 +994,18 @@ export interface RunOptions {
   job?: boolean;
   /** The person confirmed a destructive action (the SDK's { confirm: true }; AI tools ask through destructiveHint). */
   confirm?: boolean;
+  /**
+   * A Gmail import's check-first run (Gmail import spec, section 6): every check runs against the data
+   * for real, then the batch is rolled back, so nothing is written, logged, queued or sent.
+   */
+  dryRun?: boolean;
+}
+
+/** What an import's run left out: imports never email, notify or schedule (Gmail import spec, decision 4). */
+export interface Dropped {
+  email: number;
+  notify: number;
+  schedule: number;
 }
 
 export const platform = (c: Caller) => c.via === "automation" || c.via === "import" || c.via === "job";
@@ -1042,7 +1054,7 @@ async function membersOf(env: Env, site: SiteRow, defaultRole: string | undefine
 }
 
 interface GuardInfo {
-  kind: "conflict" | "precondition" | "step" | "limit";
+  kind: "conflict" | "precondition" | "step" | "limit" | "dry";
   message?: string;
   table?: string;
   id?: unknown;
@@ -1091,12 +1103,14 @@ function stored(t: Table, tn: string, values: Record<string, unknown>, ctx: Ctx,
 }
 
 /** Runs one action for the caller. Returns { result } (and repeated: true for a known idempotency key). */
-export async function runAction(r: Run, name: unknown, rawInput: unknown, opts: RunOptions = {}): Promise<{ ok: true; result: unknown; repeated?: boolean }> {
+export async function runAction(r: Run, name: unknown, rawInput: unknown, opts: RunOptions = {}): Promise<{ ok: true; result: unknown; repeated?: boolean; dropped?: Dropped; dryRun?: true }> {
   if (typeof name !== "string") throw err(404, "not_found", "Name the action to run.", "Use one of the app's actions.");
   const grantTable = Object.keys(r.logic.grants ?? {}).find((t) => name === grantName(t) || name === revokeName(t));
   if (grantTable) return runGrant(r, grantTable, name === grantName(grantTable), rawInput);
   const actions = r.logic.actions ?? {};
   if (!Object.hasOwn(actions, name)) throw err(404, "not_found", `This app has no action called ${show(name)}.`, `Its actions: ${Object.keys(actions).join(", ") || "none"}.`);
+  const importing = r.caller.via === "import";
+  const dropped: Dropped = { email: 0, notify: 0, schedule: 0 };
   const def = actions[name]!;
   const { a, caller } = r;
   const op = `action:${name}`;
@@ -1106,7 +1120,7 @@ export async function runAction(r: Run, name: unknown, rawInput: unknown, opts: 
   // 1-2. Who, and may they run it.
   const lv = actionLevel(def, caller);
   if (lv === "none") {
-    await logRefused(r, op, "not_allowed", subjectTable ?? "", rawSubjectId);
+    if (!opts.dryRun) await logRefused(r, op, "not_allowed", subjectTable ?? "", rawSubjectId);
     throw notAllowed(`You can't run ${name} in this app.`);
   }
   if (def.destructive && caller.via === "app" && !opts.confirm) {
@@ -1139,14 +1153,14 @@ export async function runAction(r: Run, name: unknown, rawInput: unknown, opts: 
     const id = input[def.subject!];
     if (filter) subjectRaw = await a.db.prepare(`SELECT * FROM ${T} WHERE ${q("id")} = ? AND ${filter.sql}`).bind(id, ...filter.binds).first<Record<string, unknown>>();
     if (!subjectRaw) {
-      await logRefused(r, op, "not_found", subjectTable!, id);
+      if (!opts.dryRun) await logRefused(r, op, "not_found", subjectTable!, id);
       throw notFoundRow(subjectTable!, id);
     }
     if (lv === "own") {
       const own = ownerPredicate(a, st, caller, "write");
       const mine = await a.db.prepare(`SELECT 1 FROM ${T} WHERE ${q("id")} = ? AND ${own.sql}`).bind(id, ...own.binds).first();
       if (!mine) {
-        await logRefused(r, op, "not_allowed", subjectTable!, id);
+        if (!opts.dryRun) await logRefused(r, op, "not_allowed", subjectTable!, id);
         throw notAllowed(`You can only run ${name} on ${subjectTable} rows that are yours.`);
       }
     }
@@ -1167,7 +1181,7 @@ export async function runAction(r: Run, name: unknown, rawInput: unknown, opts: 
     return { col: st ? colOf(st, x!) : undefined, value: subject?.[x!] };
   };
   const refuse = async (p: Precondition) => {
-    await logRefused(r, op, "precondition_failed", subjectTable ?? "", subjectRaw?.id ?? null);
+    if (!opts.dryRun) await logRefused(r, op, "precondition_failed", subjectTable ?? "", subjectRaw?.id ?? null);
     const message = p.message ? asText(resolve(p.message, ctx)) : `${name} can't run on this ${subjectTable ?? "input"} now.`;
     return err(409, "precondition_failed", message, "Nothing was changed.");
   };
@@ -1259,11 +1273,18 @@ export async function runAction(r: Run, name: unknown, rawInput: unknown, opts: 
   };
   for (const { e, i } of effects) {
     if (e.notify) {
-      notifies.push(e.notify);
+      if (importing) dropped.notify++;
+      else notifies.push(e.notify);
       continue;
     }
     if (e.email) {
-      emails.push({ e: e.email, i });
+      if (importing) dropped.email++;
+      else emails.push({ e: e.email, i });
+      continue;
+    }
+    // An import never schedules: no follow-ups to old leads (cancel still runs).
+    if (importing && e.schedule !== undefined) {
+      dropped.schedule++;
       continue;
     }
     if (e.optout !== undefined) {
@@ -1416,6 +1437,12 @@ export async function runAction(r: Run, name: unknown, rawInput: unknown, opts: 
     stmts.push(a.db.prepare("INSERT INTO _action_keys (site_key, action, key, email, result, at) VALUES (?, ?, ?, ?, NULL, ?)").bind(a.key, name, key, caller.actor, at));
   }
 
+  // A check-first run: a last statement that always fails rolls back everything before it.
+  if (opts.dryRun) {
+    guards.push({ kind: "dry" });
+    stmts.push(a.db.prepare("INSERT INTO _guard (item) SELECT ?").bind(guards.length));
+  }
+
   // 7. Run it; a failed guard names the precondition or step.
   try {
     await a.db.batch(stmts);
@@ -1424,20 +1451,21 @@ export async function runAction(r: Run, name: unknown, rawInput: unknown, opts: 
     const item = /CHECK constraint failed: batch_item_(\d+)/.exec(message);
     if (item) {
       const g = guards[Number(item[1]) - 1];
+      if (g?.kind === "dry") return { ok: true, result: null, dryRun: true, ...(importing ? { dropped } : {}) };
       if (g?.kind === "conflict") {
-        await logRefused(r, op, "conflict", subjectTable!, subjectRaw!.id);
+        if (!opts.dryRun) await logRefused(r, op, "conflict", subjectTable!, subjectRaw!.id);
         throw err(409, "conflict", `This ${subjectTable} row was changed by someone else while ${name} ran.`, "Run the action again: it will use the new version.");
       }
       if (g?.kind === "precondition") {
-        await logRefused(r, op, "precondition_failed", tbl, rowId);
+        if (!opts.dryRun) await logRefused(r, op, "precondition_failed", tbl, rowId);
         throw err(409, "precondition_failed", g.message ?? `${name} can't run now.`, "Nothing was changed.");
       }
       if (g?.kind === "limit") {
-        await logRefused(r, op, "limit", tbl, rowId);
+        if (!opts.dryRun) await logRefused(r, op, "limit", tbl, rowId);
         throw err(429, "limit", g.message!, "Wait for jobs to run, or cancel some, then try again.");
       }
       if (g?.kind === "step") {
-        await logRefused(r, op, "not_found", g.table!, g.id);
+        if (!opts.dryRun) await logRefused(r, op, "not_found", g.table!, g.id);
         throw err(404, "not_found", `Step ${g.step! + 1} of ${name} found no ${g.table} row ${show(g.id)} it may change, so nothing was changed.`, "Check the id; the row may have been deleted, or it isn't yours.");
       }
     }
@@ -1465,7 +1493,7 @@ export async function runAction(r: Run, name: unknown, rawInput: unknown, opts: 
     if (r.waitUntil) r.waitUntil(send);
     else await send;
   }
-  return { ok: true, result };
+  return { ok: true, result, ...(importing ? { dropped } : {}) };
 }
 
 /** What the caller gets back (section 3.1): rows as the caller may see them now. */

@@ -35,7 +35,40 @@ const g = {
   sentSearch: [] as { id: string; sendId: string }[],
   calls: [] as string[],
   revoked: 0,
+  /** Older mail, there before the app had the mailbox: only an import finds it (threads.list). */
+  past: [] as Msg[],
+  threadPageSize: 100,
 };
+
+/** A message as Gmail's API returns it (format=full). */
+const msgJson = (m: Msg) => ({
+  id: m.id,
+  threadId: m.threadId,
+  internalDate: String(m.internalDate ?? Date.now()),
+  labelIds: m.labelIds ?? ["INBOX"],
+  snippet: m.body.slice(0, 50),
+  payload: {
+    mimeType: "multipart/alternative",
+    headers: [
+      { name: "From", value: m.from },
+      { name: "To", value: g.account },
+      { name: "Subject", value: m.subject },
+      { name: "Message-ID", value: `<${m.id}@mail.example>` },
+    ],
+    parts: [{ mimeType: "text/plain", headers: [{ name: "Content-Type", value: "text/plain; charset=UTF-8" }], body: { data: b64u(m.body) } }],
+  },
+});
+
+/** The fake search for threads.list: after/before (seconds) and from:(a OR b), Sent left out. */
+function searchThreads(q: string): string[] {
+  const after = Number(/after:(\d+)/.exec(q)?.[1] ?? 0) * 1000;
+  const before = Number(/before:(\d+)/.exec(q)?.[1] ?? 9e12) * 1000;
+  const from = (/from:\(([^)]*)\)/.exec(q)?.[1] ?? "").split(" OR ").filter(Boolean);
+  const all = [...g.past, ...g.messages.values()];
+  const hit = all.filter((m) => (m.internalDate ?? 0) >= after && (m.internalDate ?? 0) < before && !(m.labelIds ?? []).includes("SENT") && from.some((f) => m.from.toLowerCase().includes(f)));
+  // Newest thread first, like Gmail.
+  return [...new Set(hit.sort((x, y) => (y.internalDate ?? 0) - (x.internalDate ?? 0)).map((m) => m.threadId))];
+}
 
 function mockGoogle() {
   onOutbound(async (req) => {
@@ -75,6 +108,18 @@ function mockGoogle() {
         if (q.startsWith("in:sent")) return Response.json({ messages: g.sentSearch.map((s) => ({ id: s.id })) });
         return Response.json({ messages: [...g.messages.values()].map((m) => ({ id: m.id, threadId: m.threadId })) });
       }
+      if (path === "/threads") {
+        const ids = searchThreads(url.searchParams.get("q") ?? "");
+        const start = Number(url.searchParams.get("pageToken") ?? 0);
+        const page = ids.slice(start, start + g.threadPageSize);
+        return Response.json({ threads: page.map((id) => ({ id })), ...(start + g.threadPageSize < ids.length ? { nextPageToken: String(start + g.threadPageSize) } : {}) });
+      }
+      if (path.startsWith("/threads/")) {
+        const tid = decodeURIComponent(path.split("/")[2] ?? "");
+        const msgs = [...g.past, ...g.messages.values()].filter((m) => m.threadId === tid);
+        if (!msgs.length) return Response.json({ error: { code: 404 } }, { status: 404 });
+        return Response.json({ id: tid, messages: msgs.map(msgJson) });
+      }
       const id = decodeURIComponent(path.split("/")[2] ?? "");
       if (url.searchParams.get("format") === "metadata") {
         const s = g.sentSearch.find((x) => x.id === id);
@@ -82,23 +127,7 @@ function mockGoogle() {
       }
       const m = g.messages.get(id);
       if (!m) return Response.json({ error: { code: 404 } }, { status: 404 });
-      return Response.json({
-        id: m.id,
-        threadId: m.threadId,
-        internalDate: String(m.internalDate ?? Date.now()),
-        labelIds: m.labelIds ?? ["INBOX"],
-        snippet: m.body.slice(0, 50),
-        payload: {
-          mimeType: "multipart/alternative",
-          headers: [
-            { name: "From", value: m.from },
-            { name: "To", value: g.account },
-            { name: "Subject", value: m.subject },
-            { name: "Message-ID", value: `<${m.id}@mail.example>` },
-          ],
-          parts: [{ mimeType: "text/plain", headers: [{ name: "Content-Type", value: "text/plain; charset=UTF-8" }], body: { data: b64u(m.body) } }],
-        },
-      });
+      return Response.json(msgJson(m));
     }
     return new Response("unexpected", { status: 599 });
   });
@@ -148,6 +177,8 @@ async function setup() {
   g.history = [];
   g.historyGone = false;
   g.messages.clear();
+  g.past = [];
+  g.threadPageSize = 100;
   g.sent = [];
   g.sentSearch = [];
   g.sendStatus = 200;
@@ -1132,5 +1163,205 @@ describe("Gmail: actions and jobs that email (scheduled jobs spec, FL-05)", () =
     const s = await setup();
     const site = (await env.DB.prepare("SELECT * FROM sites WHERE id = ?").bind(s.siteId).first())!;
     expect(await approvalHash(env, site as never)).toBe(await automationsHash(await siteAutomations(env, site as never)));
+  });
+});
+
+describe("Gmail import: past emails into an app (FL-04)", () => {
+  const DAY = 86_400_000;
+  const RULES = {
+    tables: {
+      leads: {
+        owner_column: "assigned_to",
+        columns: {
+          assigned_to: { type: "email" },
+          thread: { type: "text", max: 64, unique: true, source: "gmail" },
+          email: { type: "email", source: "gmail" },
+          name: { type: "text", max: 120, source: "gmail" },
+          stage: { type: "text", enum: ["new", "replied"], default: "new" },
+        },
+        access: { read: { agent: "own" } },
+      },
+    },
+    actions: {
+      create_lead: {
+        description: "Make a lead from an email, welcome them and follow up in a day.",
+        input: { thread: { type: "text", required: true, max: 64, source: "gmail" }, email: { type: "email", source: "gmail" }, name: { type: "text", max: 120, source: "gmail" }, owner: { type: "email" } },
+        roles: { system: "all" },
+        require: [{ not_exists: { table: "leads", where: { thread: "{{input.thread}}" } } }],
+        do: [
+          { insert: "leads", values: { thread: "{{input.thread}}", email: "{{input.email}}", name: "{{input.name}}", assigned_to: "{{input.owner}}" }, as: "lead" },
+          { email: { from: "{{input.owner}}", to: "{{input.email}}", subject: "Thanks", body: "Hi {{input.name}}", thread: "{{input.thread}}" } },
+          { schedule: "follow_up", subject: "{{inserted.lead.id}}", in: "P1D" },
+        ],
+      },
+      touch: { description: "Follow up.", input: { lead_id: { type: "ref", table: "leads", required: true } }, roles: { system: "all" }, subject: "lead_id", do: [{ update: "subject", set: { stage: "new" } }] },
+    },
+    jobs: { follow_up: { description: "Follow up a day later.", action: "touch", subject: "leads" } },
+    automations: {
+      new_lead: { on: "gmail.message", match: { from: "zillow\\.com" }, extract: { name: "Name:\\s*(.+)" }, action: { name: "create_lead", input: { thread: "{{message.thread_id}}", email: "{{message.from_email}}", name: "{{name}}", owner: "{{mailbox}}" } } },
+      lead_reply: { on: "gmail.reply", save: { table: "leads", upsert_on: "thread", values: { thread: "{{message.thread_id}}", stage: "replied" } } },
+    },
+  };
+  const ago = (days: number) => Date.now() - days * DAY;
+  const old = (id: string, thread: string, days: number, from: string, body: string, labelIds?: string[]) => ({ id, threadId: thread, from, subject: "New lead", body, internalDate: ago(days), ...(labelIds ? { labelIds } : {}) });
+
+  async function ready() {
+    const s = await setup();
+    expect((await call(`/_api/admin/features/app_tables/users`, { as: OWNER, method: "POST", json: { email: s.me } })).status).toBe(200);
+    const publish = (rules: unknown) => publishZip(s.me, s.ns, "crm", { "index.html": ICON_PAGE("crm"), "formelab.json": JSON.stringify(rules) });
+    expect((await publish(RULES)).status).toBe(200);
+    await connect(s.me);
+    const c = await mailbox(s.me);
+    expect((await grant(s.me, c.id, s.siteId, { read: true, background: true, approve: await shownHash(s.me, s.siteId) })).status).toBe(200);
+    await tick(); // the live cursor
+    const key = (await env.DB.prepare("SELECT site_key FROM app_data WHERE site_id = ?").bind(s.siteId).first<{ site_key: string }>())!.site_key;
+    const leads = async () => (await env.APPDATA_0!.prepare(`SELECT thread, name, stage, created_by, _version FROM "t_${key}_leads" ORDER BY thread`).all<Record<string, string | number>>()).results;
+    const imports = async () => (await (await call("/_api/admin/gmail/imports", { as: s.me })).json<{ imports: Record<string, unknown>[] }>()).imports;
+    const check = (json: unknown, as = s.me) => call(`/_api/admin/gmail/mailboxes/${c.id}/apps/${s.siteId}/imports`, { as, method: "POST", json });
+    /** Ticks until the import is no longer working (at most 30 ticks). */
+    const settle = async (id: string) => {
+      for (let i = 0; i < 30; i++) {
+        const r = (await imports()).find((x) => x.id === id)!;
+        if (!["listing", "running", "undoing"].includes(r.status as string)) return r;
+        await tick();
+      }
+      throw new Error("import didn't finish");
+    };
+    const jobs = async () => (await env.APPDATA_0!.prepare("SELECT COUNT(*) AS n FROM _jobs WHERE site_key = ? AND job = 'follow_up'").bind(key).first<{ n: number }>())!.n;
+    return { ...s, c, key, leads, imports, check, settle, jobs, publish };
+  }
+
+  function pastMail() {
+    g.past = [
+      old("z1", "t-z1", 10, "Zillow <leads@zillow.com>", "Name: Ada Lovelace"),
+      old("z1-me", "t-z1", 9.5, `Me <${g.account}>`, "Sure, Saturday?", ["SENT"]),
+      old("z1-r", "t-z1", 9, "Zillow <leads@zillow.com>", "Saturday works"),
+      old("z2", "t-z2", 5, "Zillow <ann@zillow.com>", "Name: Ann Example"),
+      old("z2-r", "t-z2", 4, "Zillow <ann@zillow.com>", "Please unsubscribe me.\n\nOn Mon someone wrote:\n> Name: Ann"),
+      old("o1", "t-o1", 3, "Friend <friend@example.com>", "Name: Not a lead"),
+      old("z3", "t-z3", 40, "Zillow <late@zillow.com>", "Name: Too Old"),
+    ];
+  }
+
+  it("checks first with no writes, then imports: one lead per thread, replies applied, an old opt-out kept, nothing sent or scheduled", async () => {
+    const x = await ready();
+    pastMail();
+    const res = await x.check({ after: ago(30), senders: ["zillow.com"] });
+    expect(res.status, await res.clone().text()).toBe(200);
+    const { id } = await res.json<{ id: string }>();
+    const dry = await x.settle(id);
+    expect(dry).toMatchObject({ mode: "dry_run", status: "done", listed: 2, canImport: true });
+    const report = dry.report as { automations: Record<string, { matched: number; ran: number }>; dropped: Record<string, number>; optouts: number };
+    expect(report.automations.new_lead).toMatchObject({ matched: 2, ran: 2 });
+    expect(report.dropped).toEqual({ email: 2, notify: 0, schedule: 2 });
+    expect(report.optouts).toBe(1);
+    expect(dry.samples).toEqual([
+      { automation: "new_lead", name: "Ada Lovelace" },
+      { automation: "new_lead", name: "Ann Example" },
+    ]);
+    // A check writes nothing at all.
+    expect(await x.leads()).toEqual([]);
+    expect(await x.jobs()).toBe(0);
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM optouts WHERE site_id = ?").bind(x.siteId).first()).toEqual({ n: 0 });
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM gmail_threads WHERE site_id = ?").bind(x.siteId).first()).toEqual({ n: 0 });
+
+    const start = await call(`/_api/admin/gmail/imports/${id}/start`, { as: x.me, method: "POST" });
+    expect(start.status, await start.clone().text()).toBe(200);
+    const done = await x.settle((await start.json<{ id: string }>()).id);
+    expect(done).toMatchObject({ mode: "import", status: "done", added: 0, failed: 0 });
+    expect(await x.leads()).toEqual([
+      expect.objectContaining({ thread: "t-z1", name: "Ada Lovelace", stage: "replied" }),
+      expect.objectContaining({ thread: "t-z2", name: "Ann Example", stage: "replied" }),
+    ]);
+    expect((await x.leads())[0]!.created_by).toMatch(/^formelab:import:gi_/);
+    // Imports never email, notify or schedule (decision 4).
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM outbox WHERE site_id = ?").bind(x.siteId).first()).toEqual({ n: 0 });
+    expect(await x.jobs()).toBe(0);
+    expect(await env.DB.prepare("SELECT email, by FROM optouts WHERE site_id = ?").bind(x.siteId).all().then((r) => r.results)).toEqual([{ email: "ann@zillow.com", by: "formelab:import" }]);
+    // The examples went when the import started; Activity has the summary.
+    expect((await x.imports()).find((i) => i.id === id)!.samples).toEqual([]);
+    expect(await env.DB.prepare("SELECT action FROM audit WHERE action = 'gmail_import_done' AND detail LIKE ?").bind(`%${x.siteId}%`).first()).toBeTruthy();
+
+    // A live reply later in an imported thread is a reply to the app.
+    arrive({ id: "z1-live", threadId: "t-z1", from: "Zillow <leads@zillow.com>", subject: "Re", body: "Still interested", internalDate: Date.now() + 1000 });
+    await tick();
+    expect((await runs(x.siteId)).at(-1)).toMatchObject({ trigger: "gmail.reply", status: "done", automation: "lead_reply" });
+
+    // Running it all again adds nothing.
+    const again = await (await x.check({ after: ago(30), senders: ["zillow.com"] })).json<{ id: string }>();
+    const second = await x.settle(again.id);
+    expect((second.report as { alreadyHandled: number }).alreadyHandled).toBe(2);
+    const imp2 = await (await call(`/_api/admin/gmail/imports/${again.id}/start`, { as: x.me, method: "POST" })).json<{ id: string }>();
+    await x.settle(imp2.id);
+    expect(await x.leads()).toHaveLength(2);
+  });
+
+  it("refuses what it shouldn't do: too far back, live mail's dates, someone else's mailbox, bad senders, importing without a fresh check", async () => {
+    const x = await ready();
+    expect((await x.check({ after: ago(91), senders: ["zillow.com"] })).status).toBe(400);
+    expect((await x.check({ after: Date.now() + DAY, senders: ["zillow.com"] })).status).toBe(400);
+    expect((await x.check({ after: ago(30), senders: [] })).status).toBe(400);
+    expect((await x.check({ after: ago(30), senders: ["zillow.com) OR (anything"] })).status).toBe(400);
+    expect((await x.check({ after: ago(30), senders: ["zillow.com"], automations: ["nope"] })).status).toBe(400);
+    const stranger = `eve-${uniq()}@joinax.com`;
+    await call("/_api/admin/whoami", { as: stranger });
+    expect((await x.check({ after: ago(30), senders: ["zillow.com"] }, stranger)).status).toBe(404);
+
+    pastMail();
+    const { id } = await (await x.check({ after: ago(30), senders: ["zillow.com"] })).json<{ id: string }>();
+    // One at a time per mailbox, and a check still running can't be imported.
+    expect((await x.check({ after: ago(30), senders: ["zillow.com"] })).status).toBe(409);
+    expect((await call(`/_api/admin/gmail/imports/${id}/start`, { as: x.me, method: "POST" })).status).toBe(409);
+    await x.settle(id);
+    expect((await call(`/_api/admin/gmail/imports/${id}/start`, { as: stranger, method: "POST" })).status).toBe(404);
+    // The app's rules changed since the check: check again.
+    expect((await x.publish({ ...RULES, automations: { ...RULES.automations, lead_reply: { ...RULES.automations.lead_reply, match: { body: "." } } } })).status).toBe(200);
+    expect((await call(`/_api/admin/gmail/imports/${id}/start`, { as: x.me, method: "POST" })).status).toBe(409);
+    // A check older than a day can't be imported.
+    await grant(x.me, x.c.id, x.siteId, { approve: await shownHash(x.me, x.siteId) });
+    const fresh = await (await x.check({ after: ago(30), senders: ["zillow.com"] })).json<{ id: string }>();
+    await x.settle(fresh.id);
+    await env.DB.prepare("UPDATE gmail_imports SET finished_at = ? WHERE id = ?").bind(Date.now() - 2 * DAY, fresh.id).run();
+    expect((await call(`/_api/admin/gmail/imports/${fresh.id}/start`, { as: x.me, method: "POST" })).status).toBe(409);
+  });
+
+  it("pages through many threads, pauses and resumes, and a thread whose worker stopped is done once", async () => {
+    const x = await ready();
+    g.threadPageSize = 2;
+    g.past = Array.from({ length: 5 }, (_, i) => old(`p${i}`, `t-p${i}`, 20 - i, `Zillow <p${i}@zillow.com>`, `Name: Person ${i}`));
+    const { id: checkId } = await (await x.check({ after: ago(30), senders: ["zillow.com"] })).json<{ id: string }>();
+    expect(await x.settle(checkId)).toMatchObject({ listed: 5, status: "done" });
+    const { id } = await (await call(`/_api/admin/gmail/imports/${checkId}/start`, { as: x.me, method: "POST" })).json<{ id: string }>();
+    await tick(); // first page listed
+    expect((await call(`/_api/admin/gmail/imports/${id}`, { as: x.me, method: "PATCH", json: { paused: true } })).status).toBe(200);
+    await tick();
+    await tick();
+    expect((await x.imports()).find((i) => i.id === id)).toMatchObject({ status: "paused", listed: 2 });
+    expect((await call(`/_api/admin/gmail/imports/${id}`, { as: x.me, method: "PATCH", json: { paused: false } })).status).toBe(200);
+    await tick(); // second page
+    // A worker that stopped mid-thread: its lease runs out and the thread is done again, once.
+    await env.DB.prepare("UPDATE gmail_import_threads SET status = 'running', lease_until = ? WHERE import_id = ? AND seq = 0").bind(Date.now() - 1, id).run();
+    const done = await x.settle(id);
+    expect(done).toMatchObject({ status: "done", listed: 5, failed: 0 });
+    expect(await x.leads()).toHaveLength(5);
+  });
+
+  it("undo removes the rows an import added that nobody changed, and keeps the rest", async () => {
+    const x = await ready();
+    pastMail();
+    const { id: checkId } = await (await x.check({ after: ago(30), senders: ["zillow.com"] })).json<{ id: string }>();
+    await x.settle(checkId);
+    const { id } = await (await call(`/_api/admin/gmail/imports/${checkId}/start`, { as: x.me, method: "POST" })).json<{ id: string }>();
+    await x.settle(id);
+    // Someone works one lead: it's no longer the import's to take back.
+    await env.APPDATA_0!.prepare(`UPDATE "t_${x.key}_leads" SET _version = _version + 1, updated_by = 'agent@example.com' WHERE thread = 't-z1'`).run();
+    // Only the mailbox's owner can undo, and only a finished import.
+    expect((await call(`/_api/admin/gmail/imports/${id}/undo`, { as: OWNER, method: "POST" })).status).toBe(404);
+    expect((await call(`/_api/admin/gmail/imports/${checkId}/undo`, { as: x.me, method: "POST" })).status).toBe(409);
+    expect((await call(`/_api/admin/gmail/imports/${id}/undo`, { as: x.me, method: "POST" })).status).toBe(200);
+    const undone = await x.settle(id);
+    expect(undone).toMatchObject({ status: "undone" });
+    expect((undone.report as { kept: number }).kept).toBe(1);
+    expect((await x.leads()).map((l) => l.thread)).toEqual(["t-z1"]);
   });
 });

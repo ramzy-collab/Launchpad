@@ -177,7 +177,7 @@ Today a grant needs the mailbox owner to own the app. Proposed:
   (decision 8). Open compliance item C-5 (retention of imported history) is noted for review, and
   doesn't block staging.
 - **Undo import** (decision 8) deletes the rows the import **added** that nobody changed since
-  (`created_by = formelab:import:<id>` and version 1), in batches, and says how many it couldn't
+  (`created_by` and `updated_by` both still `formelab:import:<id>`), in batches, and says how many it couldn't
   undo (changed since, or rows it updated rather than added).
 
 ## 10. Audit and status
