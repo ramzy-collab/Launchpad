@@ -1,6 +1,6 @@
 # Gmail for each person in an app: test plan
 
-Hands-on browser test plan for phase 1 of multi-user Gmail, written to hand to Claude Cowork. An app's people (agents) connect their own Gmail mailbox from inside the app, on Formelab's page at the app's own address, without a Formelab account. The app's automations then handle new email in each agent's mailbox, and every record says whose mailbox it came from. Nobody can use or give away someone else's mailbox, the app's owner included. Design: `docs/specs/2026-12-06-multi-user-gmail.md` (sections 4.1, 4.2, 4.5 and 6).
+Hands-on browser test plan for phase 1 of multi-user Gmail, written to hand to Claude Cowork. An app's people (agents) connect their own Gmail mailbox from inside the app, on a Formelab page out of the app's code's reach, without a Formelab account. The app's automations then handle new email in each agent's mailbox, and every record says whose mailbox it came from. Nobody can use or give away someone else's mailbox, the app's owner included. Design: `docs/specs/2026-12-06-multi-user-gmail.md` (sections 4.1, 4.2, 4.5 and 6).
 
 **Staging only.** Real sending stays off (`gmail_live_send` off for everyone). Section 9 runs only after Ramzy approves a controlled send test; until then mark it Blocked.
 
@@ -79,9 +79,9 @@ A test lead email: from Lead sender to an agent's mailbox, subject `QA lead N` (
 |---|---|---|
 | `AC-01` | As Agent 1, in a private window, open the test app's address. | "Sign in to" followed by the app's name. Sign in with Google as `qa-agent1@joinax.com`. The app opens. No My apps, New app or other Formelab pages appear at any point. |
 | `AC-02` | In the app, read the Gmail status. | `not_connected`, email empty. |
-| `AC-03` | Choose **Gmail settings**. | A page titled "Gmail for agent-crm" at the app's own address (`…/_platform/gmail`). It lists `new_lead` ("on new email, saves a record, replies by email"), says replies are drafts for now, and has one **Connect Gmail** button. |
+| `AC-03` | Choose **Gmail settings**. | A page titled "Gmail for agent-crm" at Formelab's address (`https://formelab-staging.com/app-gmail/<the app's label>`), not the app's. It lists `new_lead` ("on new email, saves a record, replies by email"), says replies are drafts for now, and has one **Connect Gmail** button. |
 | `AC-04` | Choose **Connect Gmail**. | Google's consent screen for `qa-agent1@joinax.com`, asking to read email only (not send). |
-| `AC-05` | Allow. | Back on the app's Gmail page at the app's address, with "Your Gmail is connected." The address bar may flash a Formelab address for a split second; no Formelab page is shown. The mailbox reads "used". |
+| `AC-05` | Allow. | Back on the Gmail page with "Your Gmail is connected." The mailbox reads "used". The address bar may flash `app.formelab-staging.com` for a split second; at no point does the app's own address show Google's `code=`. |
 | `AC-06` | Choose **Back to agent-crm**. Read the Gmail status. | `active`, email `qa-agent1@joinax.com`, `canSend` false, `liveSending` false. |
 | `AC-07` | Try `https://app.formelab-staging.com/` as Agent 1. | Not the Formelab dashboard: Agent 1 is asked to log in to Formelab or is turned away. |
 | `AC-08` | Repeat AC-01 to AC-06 as Agent 2 in another private window. | Same results for `qa-agent2@joinax.com`. |
@@ -107,9 +107,9 @@ Close every app tab before each "send" step.
 |---|---|---|
 | `IS-01` | As Agent 2, open the Gmail page. | Only `qa-agent2@joinax.com` is listed. Agent 1's mailbox isn't shown anywhere. |
 | `IS-02` | As Owner, open `/connected/gmail`. | No way to give, use or remove the agents' mailboxes there. |
-| `IS-03` | As Viewer, open the app's `/_platform/gmail`. | "Gmail isn't available": the app doesn't let this role connect. No Connect button. The Gmail status reads `not_allowed`. |
-| `IS-04` | As Viewer, open `…/_platform/gmail/connect` directly. | Back on the Gmail page; Google is never shown. |
-| `IS-05` | Open the app's public link (if the owner turns one on) in a signed-out window, then `…/_platform/gmail`. | Not found. No error in the console. Turn the public link off afterwards. |
+| `IS-03` | As Viewer, open the app's `/_platform/gmail` (it moves to Formelab's Gmail page). | "Gmail isn't available": the app doesn't let this role connect. No Connect button. The Gmail status reads `not_allowed`. |
+| `IS-04` | As Viewer, open `https://formelab-staging.com/app-gmail/<label>/connect` directly. | Back on the Gmail page; Google is never shown. |
+| `IS-05` | Open the app's public link (if the owner turns one on) in a signed-out window, then `…/_platform/gmail`. | Sent to Formelab's sign-in, not to a Gmail page. No error in the console. Turn the public link off afterwards. |
 
 ## 7. Agent controls
 
@@ -148,6 +148,7 @@ Close every app tab before each "send" step.
 | `UX-03` | With VoiceOver or NVDA, read the Gmail page after an action. | The outcome ("Your Gmail is connected.") is read. Each button names the mailbox it acts on. |
 | `UX-04` | Switch the system to dark mode, then light. | The page stays light (like Formelab's sign-in pages) and readable in both. |
 | `UX-05` | Read all copy on the Gmail page and its messages. | Plain language, no em dashes. |
+| `UX-06` | In the app's developer console, run `fetch("https://formelab-staging.com/app-gmail/<label>").then(r => r.text())`, and try to show the Gmail page inside an `<iframe>` in the app. | Both fail (blocked by the browser): the app's code can't read or frame the page. |
 
 ## 11. Regression checks
 

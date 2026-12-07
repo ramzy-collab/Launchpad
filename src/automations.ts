@@ -17,8 +17,8 @@ import {
   type ConnRow,
   currentHistoryId,
   findSent,
-  APP_PAGE,
   getMessage,
+  gmailPagePath,
   GmailError,
   gmailConfigured,
   listMailboxes,
@@ -30,7 +30,7 @@ import {
   type Session,
   siteAutomations,
 } from "./gmail";
-import { appOrigin, siteOrigin } from "./hosts";
+import { aiOrigin, appOrigin, siteOrigin } from "./hosts";
 import { kvGet, kvSet } from "./kv";
 import { sendNotification } from "./push";
 import { bumpCounter, bumpToday } from "./secrets";
@@ -146,7 +146,7 @@ async function tellReconnect(env: Env, conn: ConnRow) {
   // Someone who uses Formelab only through apps reconnects in the app; everyone else on their Gmail page.
   const person = await env.DB.prepare("SELECT status FROM users WHERE email = ?").bind(conn.owner_email).first<{ status: string }>();
   const app = person?.status === "app_user" ? (await memberApps(env, conn))[0] : undefined;
-  const url = app ? `${siteOrigin(env, app.host_label)}${APP_PAGE}` : `${appOrigin(env)}/connected/gmail`;
+  const url = app ? `${aiOrigin(env)}${gmailPagePath(app.host_label)}` : `${appOrigin(env)}/connected/gmail`;
   const where = app ? escapeHtml(app.title || app.mount_path) : "Formelab";
   await sendEmail(env, {
     to: conn.owner_email,

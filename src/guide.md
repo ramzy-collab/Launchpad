@@ -728,7 +728,8 @@ Formelab's Connected apps → Gmail page and lets the app use the mailbox. Decla
 
 To let the people of an app (not just its owner) bring their own Gmail, list their roles under
 `"mailboxes"`. Each person connects, approves the automations and disconnects for themselves, on
-Formelab's page on the app's own address; they never need a Formelab account. Nobody can use or
+a Formelab page the app opens with `formelab.gmail.open()` (out of the app's code's reach); they
+never need a Formelab account. Nobody can use or
 give away someone else's mailbox, the app's owner included.
 
 ```json
@@ -743,7 +744,7 @@ give away someone else's mailbox, the app's owner included.
 - Someone who loses the role or is removed from the app stops being served at once.
 - Give each person their own records by putting `{{mailbox_user}}` in the key, like `gmail:lead:{{mailbox_user}}:{{message.from_email}}`, with `"owner_field"` set to a field holding `{{mailbox_user}}`.
 - `formelab.gmail.status()` gives the signed-in person's own state: `{ status, email, canSend, liveSending }`, where `status` is `not_allowed`, `not_connected`, `not_in_app`, `needs_approval`, `needs_reconnect` or `active`.
-- `formelab.gmail.open(returnTo)` opens the page (connect, allow sending, approve, disconnect) and comes back to `returnTo`.
+- `formelab.gmail.open(returnTo)` opens Formelab's page (connect, allow sending, approve, disconnect) and comes back to `returnTo` in the app. The app's code can't read or press that page.
 <!-- /flag:gmail -->
 
 ## 5. Patterns

@@ -606,28 +606,32 @@ describe("Gmail: each person's own mailbox in an app (mailboxes)", () => {
     expect((await setRole(agent, "agent")).status).toBe(200);
     return { owner, agent, ns, siteId, origin, setRole };
   }
-  const page = (origin: string, as: string) => call(`${origin}/_platform/gmail?return=%2Fleads`, { as });
+  const APEX = "https://example.com";
+  const labelOf = (origin: string) => new URL(origin).hostname.split(".")[0]!;
+  /** The app's people's Gmail page: on Formelab's own origin, never the app's. */
+  const pageUrl = (origin: string) => `${APEX}/app-gmail/${labelOf(origin)}`;
+  const page = (origin: string, as: string) => call(`${pageUrl(origin)}?return=%2Fleads`, { as });
   const status = async (origin: string, as: string) => (await call(`${origin}/_api/gmail`, { as, mount: "/" })).json<{ status: string; email: string | null; canSend: boolean; liveSending: boolean }>();
-  const post = (origin: string, as: string, fields: Record<string, string>, from = origin) =>
-    call(`${origin}/_platform/gmail`, { as, method: "POST", headers: { origin: from, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ return: "/leads", ...fields }) });
+  const post = (origin: string, as: string, fields: Record<string, string>, from = APEX) =>
+    call(pageUrl(origin), { as, method: "POST", headers: { origin: from, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ return: "/leads", ...fields }) });
 
-  /** The agent connects from the app: app host → Google → app.DOMAIN (relay, no sign-in) → app host. */
+  /** The agent connects from the app: Formelab's page → Google → app.DOMAIN (relay, no sign-in) → Formelab's page. Google's code never reaches the app's host. */
   async function connectInApp(origin: string, as: string, account = as) {
     const html = await (await page(origin, as)).text();
     const approve = /name="approve" value="([0-9a-f]{64})"/.exec(html)?.[1];
     expect(approve).toBeTruthy();
-    const start = await call(`${origin}/_platform/gmail/connect?return=%2Fleads&approve=${approve}`, { as });
+    const start = await call(`${pageUrl(origin)}/connect?return=%2Fleads&approve=${approve}`, { as });
     const google = new URL(start.headers.get("location")!);
     expect(google.origin).toBe("https://accounts.google.com");
     expect(google.searchParams.get("redirect_uri")).toBe("https://app.example.com/connections/gmail/callback");
     const state = google.searchParams.get("state")!;
-    expect(state.startsWith(new URL(origin).hostname.split(".")[0] + ".")).toBe(true);
-    // Google comes back to app.DOMAIN with no Formelab session at all: it goes straight on to the app.
+    expect(state.startsWith(labelOf(origin) + ".")).toBe(true);
+    // Google comes back to app.DOMAIN with no web app session: it goes on to Formelab's own origin, not the app.
     const relay = await call(`https://app.example.com/connections/gmail/callback?code=good&state=${encodeURIComponent(state)}`);
     expect(relay.status).toBe(302);
     const onward = new URL(relay.headers.get("location")!);
-    expect(onward.origin).toBe(origin);
-    expect(onward.pathname).toBe("/_platform/gmail/callback");
+    expect(onward.origin).toBe(APEX);
+    expect(onward.pathname).toBe("/app-gmail/callback");
     g.account = account;
     const cb = await call(onward.toString(), { as, headers: { cookie: cookieFrom(start, "__Host-fl_gmail")! } });
     return { cb, approve: approve! };
@@ -639,7 +643,13 @@ describe("Gmail: each person's own mailbox in an app (mailboxes)", () => {
     expect(await status(origin, agent)).toMatchObject({ status: "not_connected", email: null });
     expect(await (await page(origin, agent)).text()).toContain("Connect Gmail");
     const { cb, approve } = await connectInApp(origin, agent);
-    expect(cb.headers.get("location")).toBe("/_platform/gmail?return=%2Fleads&gmail=connected");
+    expect(cb.headers.get("location")).toBe(`/app-gmail/${labelOf(origin)}?return=%2Fleads&gmail=connected`);
+    // The app's own /_platform/gmail only sends people to Formelab's page; app code can't read or frame it.
+    const redirect = await call(`${origin}/_platform/gmail?return=%2Fleads`, { as: agent });
+    expect(redirect.headers.get("location")).toBe(`${pageUrl(origin)}?return=%2Fleads`);
+    const shown = await page(origin, agent);
+    expect(shown.headers.get("x-frame-options")).toBe("DENY");
+    expect(shown.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
     const c = await conn(agent);
     expect(c.account_email).toBe(agent);
     const grantRow = await env.DB.prepare("SELECT * FROM connection_grants WHERE connection_id = ? AND site_id = ?").bind(c.id, siteId).first<{ can_read: number; background: number; can_send: number; approved_hash: string }>();
@@ -679,13 +689,16 @@ describe("Gmail: each person's own mailbox in an app (mailboxes)", () => {
     await setRole(viewer, "viewer");
     expect((await page(origin, viewer)).status).toBe(403);
     expect((await status(origin, viewer)).status).toBe("not_allowed");
-    expect(new URL((await call(`${origin}/_platform/gmail/connect`, { as: viewer })).headers.get("location")!, origin).hostname).toBe(new URL(origin).hostname);
+    expect((await call(`${pageUrl(origin)}/connect`, { as: viewer })).headers.get("location")).toBe(`/app-gmail/${labelOf(origin)}?return=%2F`);
     await connectInApp(origin, agent);
     const { id } = await conn(agent);
     await env.DB.prepare("UPDATE connections SET scopes = ? WHERE id = ?").bind(`openid ${READ} ${SEND}`, id).run(); // Google would allow it
     expect((await post(origin, agent, { action: "send", id })).headers.get("location")).toContain("gmail=not_possible"); // "send" isn't in mailboxes
     expect(await env.DB.prepare("SELECT can_send FROM connection_grants WHERE connection_id = ? AND site_id = ?").bind(id, siteId).first("can_send")).toBe(0);
+    // A form posted by the app's own code (its origin) or any other site is refused: only Formelab's page can.
+    expect((await post(origin, agent, { action: "remove", id }, origin)).status).toBe(403);
     expect((await post(origin, agent, { action: "remove", id }, "https://evil.example")).status).toBe(403);
+    expect(await env.DB.prepare("SELECT 1 FROM connection_grants WHERE connection_id = ?").bind(id).first()).not.toBeNull();
   });
 
   it("an agent removed from the app, or moved to a role without mailboxes, is no longer served", async () => {
@@ -708,7 +721,7 @@ describe("Gmail: each person's own mailbox in an app (mailboxes)", () => {
     const { agent, origin } = await team();
     await connectInApp(origin, agent);
     const { id } = await conn(agent);
-    expect((await post(origin, agent, { action: "remove", id })).headers.get("location")).toBe("/_platform/gmail?return=%2Fleads&gmail=removed");
+    expect((await post(origin, agent, { action: "remove", id })).headers.get("location")).toBe(`/app-gmail/${labelOf(origin)}?return=%2Fleads&gmail=removed`);
     expect((await status(origin, agent)).status).toBe("not_in_app");
     const before = g.revoked;
     expect((await post(origin, agent, { action: "disconnect", id })).headers.get("location")).toContain("gmail=disconnected");
@@ -765,7 +778,7 @@ describe("Gmail: an app's guests and its owner's limits", () => {
     const origin = await appAt(ns, "crm");
     const cookie = cookieFrom(await call(publicUrl), "__Host-fl_link")!;
     expect(cookie).toBeTruthy();
-    expect((await call(`${origin}/_platform/gmail`, { headers: { cookie } })).status).toBe(404);
+    expect((await call(`${origin}/_platform/gmail`, { headers: { cookie } })).headers.get("location")).toMatch(/^https:\/\/example\.com\/app-gmail\//);
     expect(await (await call(`${origin}/_api/gmail`, { headers: { cookie } })).json()).toMatchObject({ status: "not_allowed" });
   });
 });
