@@ -265,6 +265,18 @@ export function describeActivity(row: AuditRow): string {
       return `Accepted ${d.account ?? "a mailbox"} from ${d.member ?? "someone on the app"}: new email in it reaches the app`;
     case "gmail_member_remove":
       return `Removed ${d.account ?? "a mailbox"} from ${d.member ?? "someone on the app"}: the app no longer uses it`;
+    case "gmail_import_start":
+      return `Started importing past email from ${d.account ?? "a mailbox"}`;
+    case "gmail_import_done":
+      return `Imported past email from ${d.account ?? "a mailbox"}: ${d.added ?? 0} added, ${d.updated ?? 0} updated`;
+    case "gmail_import_pause":
+      return `Paused the import from ${d.account ?? "a mailbox"}`;
+    case "gmail_import_resume":
+      return `Resumed the import from ${d.account ?? "a mailbox"}`;
+    case "gmail_import_cancel":
+      return `Cancelled the import from ${d.account ?? "a mailbox"}: ${d.added ?? 0} added before it stopped`;
+    case "gmail_import_undo":
+      return `Undid the import from ${d.account ?? "a mailbox"}${d.kept ? `, keeping ${d.kept} changed since` : ""}`;
     case "job_pause":
       return `Paused the job ${d.name ?? ""}`;
     case "job_resume":

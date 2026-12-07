@@ -715,9 +715,21 @@ export async function gmailOverview(env: Env, user: User) {
     const sending = await sendingActions(env, site);
     if (!Object.keys(automations).length && !sending.length) continue;
     const member = site.owner_email !== user.email;
+    // Senders an import suggests: the automations' plain-domain "from" patterns, like zillow\.com.
+    const senders = [
+      ...new Set(
+        Object.values(automations)
+          .filter((x) => x.on === "gmail.message" && typeof x.match?.from === "string")
+          .flatMap((x) => (x.match!.from as string).split("|"))
+          .map((p) => p.replace(/\\\./g, ".").replace(/^[\^(]+|[$)]+$/g, "").toLowerCase())
+          .filter((d) => /^(?:[a-z0-9._%+-]+@)?[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(d)),
+      ),
+    ].slice(0, 20);
     apps.push({
       id: site.id,
       member,
+      senders,
+      importable: Object.values(automations).some((x) => (x.on === "gmail.message" || x.on === "gmail.reply") && ((x.save && isTableSave(x.save)) || x.action)),
       owner: site.owner_email,
       hash: await approvalHash(env, site),
       title: site.title || site.mount_path,
@@ -746,7 +758,7 @@ export async function gmailOverview(env: Env, user: User) {
       lastError: c.last_error,
       grants: grants
         .filter((g) => g.connection_id === c.id)
-        .map((g) => ({ siteId: g.site_id, read: !!g.can_read, send: !!g.can_send, background: !!g.background, hash: g.approved_hash, accepted: g.accepted_at !== null })),
+        .map((g) => ({ siteId: g.site_id, read: !!g.can_read, send: !!g.can_send, background: !!g.background, hash: g.approved_hash, accepted: g.accepted_at !== null, since: Math.max(g.created_at, c.created_at) })),
     })),
     apps,
   };

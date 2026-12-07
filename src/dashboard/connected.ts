@@ -7,6 +7,7 @@ import type { Context } from "hono";
 import { ctxOf } from "../api";
 import { gmailOverview, listOutbox, listRuns } from "../automations";
 import { gmailConfigured, gmailEligible, MAILBOXES_PER_PERSON } from "../gmail";
+import { IMPORT, listImports } from "../gmailimport";
 import { appsUsing, connectorActivity, getConnector, listConnectors, planKeyMove, useCounts, type AppUse, type ConnectorView } from "../connectors";
 import type { AppEnv } from "../env";
 import { GEMINI_DAILY_DEFAULT, GEMINI_DAILY_MAX, GEMINI_MODEL_NAME, GEMINI_VIEWER_PER_DAY, geminiStatus } from "../gemini";
@@ -456,7 +457,7 @@ export async function gmailPage(c: Context<AppEnv>): Promise<Response> {
   const user = c.get("user");
   const ready = gmailConfigured(c.env);
   const eligible = gmailEligible(c.env, user.email);
-  const [o, { emails }, { runs }] = await Promise.all([gmailOverview(c.env, user), listOutbox(c.env, user), listRuns(c.env, user)]);
+  const [o, { emails }, { runs }, { imports }] = await Promise.all([gmailOverview(c.env, user), listOutbox(c.env, user), listRuns(c.env, user), listImports(c.env, user)]);
   const outcome = GMAIL_OUTCOME[c.req.query("gmail") ?? ""];
   const appName = (id: string) => o.apps.find((a) => a.id === id)?.title ?? "An app";
 
@@ -532,6 +533,80 @@ export async function gmailPage(c: Context<AppEnv>): Promise<Response> {
     )
     .join("");
 
+  const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+  const going = (m: string) => imports.some((x) => x.account === m && ["listing", "running", "paused", "undoing"].includes(x.status));
+  const importForms = o.mailboxes
+    .flatMap((m) =>
+      o.apps
+        .filter((a) => a.importable)
+        .map((a) => {
+          const g = m.grants.find((x) => x.siteId === a.id);
+          if (!g || !g.read || !g.background || !g.accepted || g.hash !== a.hash) return "";
+          const id = `imp-${m.id}-${a.id}`.replace(/[^a-zA-Z0-9_-]/g, "-");
+          // The first whole day an import may start from (the server refuses anything earlier).
+          const earliest = Math.ceil((g.since - IMPORT.maxDays * 86_400_000) / 86_400_000) * 86_400_000;
+          return `<li><form class="cx-form" data-action="gmail-import-check" data-path="/gmail/mailboxes/${e(encodeURIComponent(m.id))}/apps/${e(encodeURIComponent(a.id))}/imports" aria-labelledby="${id}-h">
+  <h3 id="${id}-h">${e(a.title)} from ${e(m.account)}</h3>
+  <p class="muted">Mail that arrived before ${e(day(g.since))}, when the app started getting new mail from this mailbox. Up to ${IMPORT.maxDays} days back.</p>
+  <label for="${id}-after">Start from</label>
+  <input id="${id}-after" name="after" type="date" required min="${day(earliest)}" max="${day(g.since)}" value="${day(Math.max(earliest, g.since - 30 * 86_400_000))}">
+  <label for="${id}-senders">From these senders</label>
+  <input id="${id}-senders" name="senders" type="text" required autocomplete="off" aria-describedby="${id}-sh" value="${e(a.senders.join(", "))}">
+  <p id="${id}-sh" class="muted">Domains like zillow.com or email addresses, separated by commas.</p>
+  <button type="submit" class="secondary"${going(m.account) ? " disabled" : ""}>Check first</button>
+  ${going(m.account) ? `<p class="muted">This mailbox has an import going. Wait for it to finish, or cancel it.</p>` : ""}
+</form></li>`;
+        }),
+    )
+    .join("");
+
+  const IMPORT_STATUS: Record<string, string> = { listing: "Finding emails", running: "Working", paused: "Paused", done: "Done", cancelled: "Cancelled", failed: "Failed", undone: "Undone", undoing: "Undoing" };
+  const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+  const importRows = imports
+    .map((x) => {
+      const dry = x.mode === "dry_run";
+      const r = x.report;
+      const path = `/gmail/imports/${encodeURIComponent(x.id)}`;
+      const per = Object.entries(r.automations)
+        .map(([name, v]) => `<li>${e(name)}: ${plural(v.matched, "email")} matched, ${v.added} ${dry ? "would be added" : "added"}, ${v.updated} ${dry ? "would be updated" : "updated"}${v.ran ? `, ${plural(v.ran, "action")} ${dry ? "would run" : "ran"}` : ""}${v.refused ? `, ${v.refused} refused` : ""}</li>`)
+        .join("");
+      const dropped = r.dropped.email + r.dropped.notify + r.dropped.schedule;
+      const notes = [
+        dropped ? `${plural(dropped, "email, notification or job", "emails, notifications and jobs")} left out: an import only saves, nothing goes out.` : "",
+        r.optouts ? `${plural(r.optouts, "person", "people")} who asked to stop ${dry ? "would get" : "got"} an opt-out.` : "",
+        r.alreadyHandled ? `${plural(r.alreadyHandled, "thread")} the app already handled ${dry ? "would be" : "were"} skipped.` : "",
+        r.capped ? `Stopped at ${IMPORT.maxThreads} threads. Start from a later date to get the rest.` : "",
+        x.status === "undone" && r.kept ? `${plural(r.kept, "record")} kept: someone changed ${r.kept === 1 ? "it" : "them"} after the import.` : "",
+        x.error ? e(x.error) : "",
+      ].filter(Boolean);
+      const samples = x.samples.length
+        ? `<details><summary>Examples (only you see these, deleted in 7 days)</summary><ul>${x.samples
+            .map((s) => `<li>${Object.entries(s as Record<string, unknown>).map(([k, v]) => `<strong>${e(k)}</strong>: ${e(String(v))}`).join(", ")}</li>`)
+            .join("")}</ul></details>`
+        : "";
+      const name = `${dry ? "Check" : "Import"} for ${x.app} from ${x.account}`;
+      const btns = [
+        x.canImport ? apiBtn(`Import ${plural(x.listed, "thread")}`, "POST", `${path}/start`, { cls: "cta", focus: "start", aria: `Import ${plural(x.listed, "thread")} into ${x.app}`, done: "Importing. It runs in the background.", confirm: [`Import into ${x.app}?`, "What the check found is saved to the app's tables. No emails, notifications or jobs go out. You can undo it afterwards.", "Import"] }) : "",
+        ["listing", "running"].includes(x.status) ? apiBtn("Pause", "PATCH", path, { focus: "pause", aria: `Pause: ${name}`, body: { paused: true }, done: "Paused." }) : "",
+        x.status === "paused" ? apiBtn("Resume", "PATCH", path, { focus: "pause", aria: `Resume: ${name}`, body: { paused: false }, done: "Resumed." }) : "",
+        ["listing", "running", "paused"].includes(x.status) ? apiBtn("Cancel", "DELETE", path, { focus: "cancel", aria: `Cancel: ${name}`, done: "Cancelled. What was already saved stays.", confirm: [dry ? "Cancel this check?" : "Cancel this import?", dry ? "Nothing was saved." : "What was already saved stays. You can undo it afterwards.", "Cancel it"] }) : "",
+        !dry && ["done", "cancelled", "failed"].includes(x.status) ? apiBtn("Undo import", "POST", `${path}/undo`, { cls: "danger", danger: true, focus: "undo", aria: `Undo: ${name}`, done: "Undoing. Records it added are removed in the background.", confirm: [`Undo the import into ${x.app}?`, "Records it added are deleted, unless someone changed them since. Opt-outs stay.", "Undo import"] }) : "",
+      ].join("");
+      return `<li><div class="cx-app-txt"><strong>${e(name)}</strong>
+  <span>${e(day(x.after))} to ${e(day(x.before))}, from ${e(x.senders.join(", "))}. <span class="chip">${e(IMPORT_STATUS[x.status] ?? x.status)}</span> ${x.listed ? `${x.done} of ${plural(x.listed, "thread")}` : ""}</span>
+  ${per ? `<ul>${per}</ul>` : ""}${notes.map((n) => `<p class="muted">${n}</p>`).join("")}${samples}</div>
+  ${btns ? `<p class="cx-actions">${btns}</p>` : ""}</li>`;
+    })
+    .join("");
+  const importPanel =
+    importForms || importRows
+      ? `<section class="cx-panel" aria-labelledby="gm-import"><h2 id="gm-import">Import past emails</h2>
+<p class="muted">Run an app's automations on mail from before it had this mailbox. A check comes first: it saves nothing and shows what an import would do. Imports only save: no emails, notifications or jobs go out.</p>
+${importForms ? `<ul class="cx-apps cx-import">${importForms}</ul>` : ""}
+${importRows ? `<h3>Checks and imports</h3><ul class="cx-apps">${importRows}</ul>` : ""}
+</section>`
+      : "";
+
   const emailRows = emails
     .map((m) => {
       const r = m as { id: string; title: string | null; mount_path: string; automation: string; to_email: string; subject: string; body: string | null; status: string; error: string | null; created_at: number };
@@ -569,6 +644,7 @@ ${outcome ? `<p class="cx-flash ${outcome[0] ? "ok" : "error"}" role="status">${
 ${o.liveSending ? "" : `<p class="note">Replies are dry runs: you see each email here, and nothing is sent.</p>`}
 ${mailboxes || `<div class="conn-empty"><strong>No mailbox connected.</strong><br>Google asks you to allow reading your email. Sending is asked for separately, only if you want replies.</div>`}
 ${automations ? `<section class="cx-panel" aria-labelledby="gm-auto"><h2 id="gm-auto">Automations</h2><ul class="cx-apps">${automations}</ul></section>` : ""}
+${importPanel}
 <section class="cx-panel" aria-labelledby="gm-emails"><h2 id="gm-emails">Emails</h2>${emailRows ? `<ul class="cx-apps">${emailRows}</ul>` : `<p class="muted">No replies yet.</p>`}</section>
 <section class="cx-panel" aria-labelledby="gm-runs"><h2 id="gm-runs">Recent runs</h2>${runRows ? `<ul class="cx-log">${runRows}</ul>` : `<p class="muted">Nothing has run yet.</p>`}</section>
 <p class="muted">Formelab keeps message ids, not your emails. Records your apps save from email are kept apart: AI tools connected to Formelab can't read them. Your Google sign-in is encrypted and never shown to apps or people.</p>`;

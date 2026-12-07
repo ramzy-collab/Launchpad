@@ -1355,6 +1355,17 @@ describe("Gmail import: past emails into an app (FL-04)", () => {
     await x.settle(id);
     // Someone works one lead: it's no longer the import's to take back.
     await env.APPDATA_0!.prepare(`UPDATE "t_${x.key}_leads" SET _version = _version + 1, updated_by = 'agent@example.com' WHERE thread = 't-z1'`).run();
+    // The Gmail page shows the import with its Undo button, and the check form.
+    const page = await (await call("/app/connected/gmail", { as: x.me })).text();
+    expect(page).toContain("Import past emails");
+    expect(page).toContain("Check first");
+    expect(page).toContain("Undo import");
+    expect(page).toContain('value="zillow.com"');
+    expect(page).not.toContain("\u2014");
+    // Someone no longer on the app can't reach into its tables, even to take back their own import.
+    await env.DB.prepare("UPDATE sites SET owner_email = 'someone-else@example.com' WHERE id = ?").bind(x.siteId).run();
+    expect((await call(`/_api/admin/gmail/imports/${id}/undo`, { as: x.me, method: "POST" })).status).toBe(403);
+    await env.DB.prepare("UPDATE sites SET owner_email = ? WHERE id = ?").bind(x.me, x.siteId).run();
     // Only the mailbox's owner can undo, and only a finished import.
     expect((await call(`/_api/admin/gmail/imports/${id}/undo`, { as: OWNER, method: "POST" })).status).toBe(404);
     expect((await call(`/_api/admin/gmail/imports/${checkId}/undo`, { as: x.me, method: "POST" })).status).toBe(409);

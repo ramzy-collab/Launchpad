@@ -15,7 +15,7 @@ import { tableName, q } from "./appdata/store";
 import type { Env, User } from "./env";
 import { now } from "./env";
 import { ApiError, err } from "./errors";
-import { approvalHash, getThread, GmailError, grantUsable, importQuery, ownConnection, siteAutomations, threadsList, type Mail, type Session } from "./gmail";
+import { approvalHash, getThread, GmailError, grantUsable, importQuery, mayOffer, ownConnection, siteAutomations, threadsList, type Mail, type Session } from "./gmail";
 import { bumpCounter } from "./secrets";
 import { getSiteById, type SiteRow } from "./sites";
 import { randomId } from "./util";
@@ -170,6 +170,7 @@ export async function startImport(env: Env, user: User, checkId: string) {
     // The examples go when the import starts (decision 7).
     env.DB.prepare("UPDATE gmail_imports SET samples = NULL WHERE id = ?").bind(check.id),
   ]);
+  await auditImport(env, { id, site_id: check.site_id, connection_id: check.connection_id, created_by: user.email }, "gmail_import_start", { check: check.id, threads: check.listed });
   return { id, status: "listing", mode: "import" };
 }
 
@@ -197,6 +198,9 @@ export async function cancelImport(env: Env, user: User, id: string) {
 export async function undoImport(env: Env, user: User, id: string) {
   const row = await ownImport(env, user, id);
   if (row.mode !== "import" || !["done", "cancelled", "failed"].includes(row.status)) throw err(409, "not_undoable", "Only a finished import can be undone.", "Pause or cancel it first.");
+  // Deleting from an app's tables needs a place on that app: someone taken off it can't reach in.
+  const site = await getSiteById(env, row.site_id);
+  if (!site || !mayOffer(site, user.email)) throw err(403, "not_on_app", "You aren't on that app any more.", "Ask its owner to remove the records, or to add you back first.");
   await env.DB.prepare("UPDATE gmail_imports SET status = 'undoing', updated_at = ? WHERE id = ?").bind(now(), id).run();
   return { ok: true, status: "undoing" };
 }
@@ -455,6 +459,12 @@ async function undoSome(env: Env, imp: ImportRow) {
     await auditImport(env, imp, "gmail_import_undo", { kept });
   };
   if (!site) return finish(0);
+  // Checked again on every tick: taken off the app mid-undo stops it.
+  const conn = await env.DB.prepare("SELECT owner_email FROM connections WHERE id = ?").bind(imp.connection_id).first<{ owner_email: string }>();
+  if (!conn || !mayOffer(site, conn.owner_email)) {
+    await env.DB.prepare("UPDATE gmail_imports SET status = 'failed', error = ?, updated_at = ? WHERE id = ? AND status = 'undoing'").bind("Undo stopped: the mailbox's owner isn't on the app any more.", now(), imp.id).run();
+    return;
+  }
   const a = await openDb(env, site);
   const actor = `formelab:import:${imp.id}`;
   const caller: Caller = { who: { manages: false, guest: false, email: null, role: null }, via: "import", actor };
