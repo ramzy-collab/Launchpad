@@ -42,7 +42,7 @@ describe("formelab.json", () => {
   it("accepts the guide's examples", () => {
     const section = GUIDE_MD.slice(GUIDE_MD.indexOf("## 4. Access rules"), GUIDE_MD.indexOf("## 5. Patterns"));
     const examples = [...section.matchAll(/```json\n([\s\S]*?)```/g)].map((m) => m[1]!);
-    expect(examples).toHaveLength(7); // the 4th is the flagged Tables example, the 5th the flagged Actions one, the 6th scheduled jobs, the 7th the flagged Gmail automations one
+    expect(examples).toHaveLength(8); // the 4th is the flagged Tables example, the 5th the flagged Actions one, the 6th scheduled jobs, the 7th the flagged Gmail automations one, the 8th each person's own mailbox
     for (const json of examples) expect(() => rules(json)).not.toThrow();
   });
 
@@ -70,6 +70,15 @@ describe("formelab.json", () => {
     expect(refusal({ ...CRM, manage_roles: ["guest"] })).toMatch(/can't include "guest"/);
     expect(refusal({ ...CRM, manage_roles: ["boss"] })).toMatch(/manage_roles "boss" isn't given access/);
     expect(() => parseRules(new Uint8Array(64 * 1024 + 1))).toThrow(/larger than 64 KB/);
+  });
+
+  it("checks which roles may bring their own mailbox", () => {
+    expect(rules({ ...CRM, mailboxes: { roles: ["salesperson"], send: true } })).toMatchObject({ mailboxes: { roles: ["salesperson"], send: true } });
+    expect(refusal({ ...CRM, mailboxes: { roles: [] } })).toContain("mailboxes.roles must list");
+    expect(refusal({ ...CRM, mailboxes: { roles: ["intern"] } })).toContain(`mailboxes.roles "intern" isn't given access`);
+    expect(refusal({ ...CRM, mailboxes: { roles: ["guest"] } })).toContain(`can't include "guest"`);
+    expect(refusal({ ...CRM, mailboxes: { roles: ["salesperson"], send: "yes" } })).toContain("mailboxes.send must be true or false");
+    expect(refusal({ ...CRM, mailboxes: { roles: ["salesperson"], everyone: true } })).toContain("mailboxes.everyone isn't a known setting");
   });
 
   it("checks the connected services it names", () => {

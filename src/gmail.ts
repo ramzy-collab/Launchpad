@@ -12,12 +12,17 @@ import { audit } from "./audit";
 import type { AppEnv, Env, User } from "./env";
 import { now } from "./env";
 import { err } from "./errors";
-import { appOrigin } from "./hosts";
+import { aiOrigin, appOrigin, siteOrigin } from "./hosts";
+import { getUser } from "./auth";
+import { appAccess } from "./members";
+import { flagOnForOwner } from "./flags";
+import { safeReturn } from "./login";
+import { notFoundPage, plainPage } from "./serve";
 import { decryptSecret, encryptSecret } from "./secrets";
 import { cookieHeader, readCookie } from "./session";
 import { automationsHash, type Automations } from "./automationspec";
-import { getSiteById, rulesOfSite, type SiteRow } from "./sites";
-import { b64decode, b64encode, b64url, base32, isEmail, normEmail, randomBytes, randomId, sha256Hex } from "./util";
+import { getNamespace, getSiteByHostLabel, getSiteById, rulesOfSite, type SiteRow } from "./sites";
+import { b64decode, b64encode, b64url, base32, escapeHtml, isEmail, normEmail, randomBytes, randomId, sha256Hex } from "./util";
 
 const AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN_URL = "https://oauth2.googleapis.com/token";
@@ -28,6 +33,8 @@ export const SEND_SCOPE = "https://www.googleapis.com/auth/gmail.send";
 const ID_SCOPES = "openid https://www.googleapis.com/auth/userinfo.email";
 const STATE_COOKIE = "__Host-fl_gmail";
 export const CALLBACK_PATH = "/connections/gmail/callback";
+/** On an app's own host: only a redirect to its people's Gmail page on Formelab's origin (gmailPagePath). */
+export const APP_PAGE = "/_platform/gmail";
 export const MAILBOXES_PER_PERSON = 3;
 const TIMEOUT_MS = 15_000;
 const BODY_MAX = 20_000;
@@ -92,26 +99,38 @@ export async function listMailboxes(env: Env, email: string): Promise<ConnRow[]>
 
 /** Ties the sign-in to the browser session that started it, so a code can't be finished in another. */
 const sessionTag = async (c: Context<AppEnv>) => (await sha256Hex(`gmail:${c.get("sessionId") ?? ""}:${c.get("user").email}`)).slice(0, 24);
-const back = (outcome: string) => {
-  const headers = new Headers({ location: `/connected/gmail?gmail=${outcome}`, "cache-control": "no-store" });
+/** Back to `path` with ?gmail=<outcome>, the sign-in cookie cleared. */
+function backTo(path: string, outcome: string) {
+  const u = new URL(path, "https://back.invalid");
+  u.searchParams.set("gmail", outcome);
+  const headers = new Headers({ location: u.pathname + u.search, "cache-control": "no-store" });
   headers.append("set-cookie", cookieHeader(STATE_COOKIE, "", 0));
   return new Response(null, { status: 302, headers });
-};
+}
+const back = (outcome: string) => backTo("/connected/gmail", outcome);
 
-/** Sends the person to Google: read access for a new mailbox, or sending for one they have (?send=<id>). */
-export async function gmailConnect(c: Context<AppEnv>): Promise<Response> {
+/** A sign-in's state: random, led by the app's host label when an app started it (the callback relay reads it). */
+const STATE_RE = /^(?:([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.)?[a-z2-7]{32}$/;
+/** What an app's sign-in carries through Google: where to go back to, and the automations the person approved. */
+interface Carry {
+  ret?: string;
+  approve?: string;
+}
+
+/** Sends the person to Google: read access for a new mailbox, or sending for one they have (`sendFor`). */
+async function startSignIn(c: Context<AppEnv>, o: { sendFor: string | null; backPath: string; label?: string; carry?: Carry }): Promise<Response> {
   const env = c.env;
   const user = c.get("user");
   if (!gmailConfigured(env)) throw err(503, "not_configured", "Gmail isn't set up on this Formelab yet.", "The Formelab admin needs to add the Gmail OAuth client.");
-  if (!gmailEligible(env, user.email)) return back("not_allowed");
-  const sendFor = c.req.query("send");
+  if (!gmailEligible(env, user.email)) return backTo(o.backPath, "not_allowed");
   let hint: string | null = null;
-  if (sendFor) {
-    hint = (await ownConnection(env, user, sendFor)).account_email;
+  if (o.sendFor) {
+    hint = (await ownConnection(env, user, o.sendFor)).account_email;
   } else if ((await listMailboxes(env, user.email)).length >= MAILBOXES_PER_PERSON && !c.req.query("reconnect")) {
-    return back("too_many");
+    return backTo(o.backPath, "too_many");
   }
-  const state = base32(randomBytes(20));
+  const random = base32(randomBytes(20));
+  const state = o.label ? `${o.label}.${random}` : random;
   const verifier = base32(randomBytes(32));
   const challenge = b64url(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))));
   const url = new URL(AUTH_URL);
@@ -119,7 +138,7 @@ export async function gmailConnect(c: Context<AppEnv>): Promise<Response> {
   url.searchParams.set("redirect_uri", redirectUri(env, c.req.url));
   url.searchParams.set("response_type", "code");
   // Incremental authorization: reading first; sending is added to the same grant only when asked.
-  url.searchParams.set("scope", sendFor ? `${ID_SCOPES} ${SEND_SCOPE}` : `${ID_SCOPES} ${READ_SCOPE}`);
+  url.searchParams.set("scope", o.sendFor ? `${ID_SCOPES} ${SEND_SCOPE}` : `${ID_SCOPES} ${READ_SCOPE}`);
   url.searchParams.set("include_granted_scopes", "true");
   url.searchParams.set("access_type", "offline");
   url.searchParams.set("prompt", "consent"); // always returns a refresh token
@@ -129,10 +148,14 @@ export async function gmailConnect(c: Context<AppEnv>): Promise<Response> {
   if (hint) url.searchParams.set("login_hint", hint);
   const domains = allowedDomains(env);
   if (domains.length === 1) url.searchParams.set("hd", domains[0]!);
+  const carry = o.carry ? b64url(new TextEncoder().encode(JSON.stringify(o.carry))) : "";
   const headers = new Headers({ location: url.toString(), "cache-control": "no-store" });
-  headers.append("set-cookie", cookieHeader(STATE_COOKIE, [state, verifier, await sessionTag(c), sendFor ?? ""].join("."), 600));
+  headers.append("set-cookie", cookieHeader(STATE_COOKIE, [state, verifier, await sessionTag(c), o.sendFor ?? "", carry].join("~"), 600));
   return new Response(null, { status: 302, headers });
 }
+
+/** GET /connections/gmail/connect[?send=<connection id>]: the owner's own page. */
+export const gmailConnect = (c: Context<AppEnv>) => startSignIn(c, { sendFor: c.req.query("send") ?? null, backPath: "/connected/gmail" });
 
 interface IdClaims {
   iss?: string;
@@ -156,15 +179,24 @@ function idClaims(env: Env, idToken: string | undefined): IdClaims | null {
 const revoke = (token: string) =>
   fetch(REVOKE_URL, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ token }), signal: AbortSignal.timeout(TIMEOUT_MS) }).catch(() => null);
 
-/** Google sends the person back with a code: check who they are, then store the mailbox. */
-export async function gmailCallback(c: Context<AppEnv>): Promise<Response> {
+function readCarry(raw: string | undefined): Carry {
+  try {
+    return raw ? (JSON.parse(new TextDecoder().decode(b64decode(raw.replace(/-/g, "+").replace(/_/g, "/")))) as Carry) : {};
+  } catch {
+    return {};
+  }
+}
+
+/** Google sent the person back with a code: check who they are, then store the mailbox. */
+async function finishSignIn(c: Context<AppEnv>): Promise<{ outcome: string; id?: string; carry: Carry }> {
   const env = c.env;
   const user = c.get("user");
-  const [state, verifier, tag, sendFor] = (readCookie(c.req.raw, STATE_COOKIE) ?? "").split(".");
-  if (c.req.query("error")) return back("denied");
+  const [state, verifier, tag, sendFor, carryRaw] = (readCookie(c.req.raw, STATE_COOKIE) ?? "").split("~");
+  const carry = readCarry(carryRaw);
+  if (c.req.query("error")) return { outcome: "denied", carry };
   const code = c.req.query("code");
-  if (!state || !verifier || state !== c.req.query("state") || tag !== (await sessionTag(c)) || !code || !gmailConfigured(env)) return back("expired");
-  if (!gmailEligible(env, user.email)) return back("not_allowed");
+  if (!state || !verifier || state !== c.req.query("state") || tag !== (await sessionTag(c)) || !code || !gmailConfigured(env)) return { outcome: "expired", carry };
+  if (!gmailEligible(env, user.email)) return { outcome: "not_allowed", carry };
 
   const res = await fetch(TOKEN_URL, {
     method: "POST",
@@ -181,7 +213,7 @@ export async function gmailCallback(c: Context<AppEnv>): Promise<Response> {
   }).catch(() => null);
   if (!res?.ok) {
     console.warn("gmail token exchange failed", res?.status ?? "network");
-    return back("failed");
+    return { outcome: "failed", carry };
   }
   const t = await res.json<{ access_token: string; expires_in: number; refresh_token?: string; scope?: string; id_token?: string }>();
   const claims = idClaims(env, t.id_token);
@@ -191,22 +223,22 @@ export async function gmailCallback(c: Context<AppEnv>): Promise<Response> {
   if (!claims || !account || claims.email_verified !== true || !domains.includes(domainOf(account)) || !domains.includes((claims.hd ?? "").toLowerCase())) {
     await revoke(t.refresh_token ?? t.access_token);
     await audit(env, user.email, "gmail_refused", null, { reason: "account_not_allowed", domain: domainOf(account) || null });
-    return back("not_allowed");
+    return { outcome: "not_allowed", carry };
   }
   const scopes = (t.scope ?? "").split(" ").filter(Boolean);
   if (!t.refresh_token || !scopes.includes(READ_SCOPE) || (sendFor && !scopes.includes(SEND_SCOPE))) {
     if (!sendFor) await revoke(t.refresh_token ?? t.access_token);
-    return back("scope");
+    return { outcome: "scope", carry };
   }
 
   const existing = await env.DB.prepare("SELECT * FROM connections WHERE owner_email = ? AND provider = 'gmail' AND account_email = ?").bind(user.email, account).first<ConnRow>();
   if (sendFor && existing?.id !== sendFor) {
     // Sending was allowed for another account than the mailbox it was asked for: keep nothing new.
-    return back("wrong_account");
+    return { outcome: "wrong_account", carry };
   }
   if (!existing && (await listMailboxes(env, user.email)).length >= MAILBOXES_PER_PERSON) {
     await revoke(t.refresh_token);
-    return back("too_many");
+    return { outcome: "too_many", carry };
   }
   const id = existing?.id ?? randomId("cn_");
   const enc = await encryptTokens(env, id, { refresh_token: t.refresh_token, access_token: t.access_token, expires_at: now() + t.expires_in * 1000 });
@@ -227,7 +259,21 @@ export async function gmailCallback(c: Context<AppEnv>): Promise<Response> {
       .run();
   }
   await audit(env, user.email, sendFor ? "gmail_send_allowed" : "service_connect", null, { service: "Gmail", account });
-  return back(sendFor ? "send_allowed" : existing ? "reconnected" : "connected");
+  return { outcome: sendFor ? "send_allowed" : existing ? "reconnected" : "connected", id, carry };
+}
+
+/** GET /connections/gmail/callback: the owner's own page. */
+export const gmailCallback = async (c: Context<AppEnv>) => back((await finishSignIn(c)).outcome);
+
+/**
+ * Before sign-in on app.DOMAIN: Google returns every sign-in to the one registered address. One started
+ * from an app's Gmail page (its state leads with the app's host label) goes on to that page's callback
+ * on Formelab's own origin, untouched, where the cookie it set is checked. Never to the app's host: no
+ * app code sees Google's code. Nothing is shown here, and no web app session is needed.
+ */
+export async function gmailRelay(c: Context<AppEnv>, next: () => Promise<void>) {
+  if (!STATE_RE.exec(c.req.query("state") ?? "")?.[1]) return next();
+  return c.redirect(`${aiOrigin(c.env, c.req.url)}/app-gmail/callback${new URL(c.req.url).search}`, 302);
 }
 
 /** Disconnect: revoke at Google, cancel what was waiting to go out, forget the mailbox. */
@@ -262,6 +308,25 @@ export async function siteAutomations(env: Env, site: SiteRow): Promise<Automati
   return (rules && "records" in rules && rules.automations) || {};
 }
 
+const NO_USE = { ok: false, send: false } as const;
+
+/**
+ * Whether `email` may use their own mailbox in this app, and send from it: the app's owner always;
+ * anyone else only while they can open the app and their role is in its formelab.json "mailboxes"
+ * (editors count). Checked again at every grant, poll, run and send, so losing access stops it.
+ */
+export async function mailboxUse(env: Env, site: SiteRow, email: string): Promise<{ ok: boolean; send: boolean }> {
+  if (site.owner_email === email) return { ok: true, send: true };
+  const rules = await rulesOfSite(env, site);
+  const m = rules && "records" in rules ? rules.mailboxes : undefined;
+  if (!m) return NO_USE;
+  const [ns, person] = await Promise.all([getNamespace(env, site.namespace), getUser(env, email)]);
+  if (!ns || !person) return NO_USE;
+  const a = await appAccess(env, site, ns, person);
+  if (!a.allowed || !(a.manages || (a.role !== null && m.roles.includes(a.role)))) return NO_USE;
+  return { ok: true, send: !!m.send };
+}
+
 /**
  * What the owner approves when giving an app a mailbox: its automations and, once it has them, its
  * actions that send email and the jobs that run those actions (scheduled jobs spec, section 5).
@@ -277,11 +342,15 @@ export async function approvalHash(env: Env, site: SiteRow): Promise<string> {
   return automationsHash({ automations, sending, jobs } as unknown as Automations);
 }
 
-/** What an app may do with a mailbox. Only the owner of both decides. */
+/** What an app may do with a mailbox. Only the mailbox's owner decides, for an app they own or may bring it to. */
 export async function setGrant(env: Env, user: User, id: string, siteId: string, body: Record<string, unknown>) {
   const c = await ownConnection(env, user, id);
   const site = await getSiteById(env, siteId);
-  if (!site || site.owner_email !== user.email) throw err(404, "not_found", "That app isn't yours.", "Only an app's owner can give it a mailbox.");
+  const use = site ? await mailboxUse(env, site, user.email) : NO_USE;
+  if (!site || !use.ok) {
+    if (site) await audit(env, user.email, "gmail_denied", `${site.namespace}/${site.mount_path}`, { siteId, account: c.account_email, operation: "grant" });
+    throw err(404, "not_found", "That app isn't yours.", "Only an app's owner, or people its access rules let bring a mailbox, can give it one.");
+  }
   const cur = await env.DB.prepare("SELECT can_read, can_send, background, approved_hash FROM connection_grants WHERE connection_id = ? AND site_id = ?")
     .bind(id, siteId)
     .first<{ can_read: number; can_send: number; background: number; approved_hash: string | null }>();
@@ -296,6 +365,7 @@ export async function setGrant(env: Env, user: User, id: string, siteId: string,
   const flag = (k: string, was: number | undefined) => (body[k] === undefined ? (was ?? 0) : body[k] === true ? 1 : body[k] === false ? 0 : NaN);
   const g = { read: flag("read", cur?.can_read), send: flag("send", cur?.can_send), background: flag("background", cur?.background) };
   if (Object.values(g).some(Number.isNaN)) throw err(400, "bad_request", "read, send and background must be true or false.", "Send JSON like {\"read\": true}.");
+  if (g.send && !use.send) throw err(403, "not_allowed", "This app doesn't let its people send from their own mailbox.", 'Its owner can allow it with "send": true under "mailboxes" in formelab.json.');
   if (g.send && !canSend(c)) throw err(409, "send_not_allowed", "This mailbox hasn't allowed sending yet.", "Choose Allow sending for the mailbox first. Google asks you to confirm.");
   if ((g.send || g.background) && !g.read) throw err(400, "bad_request", "An app needs read access to send or run in the background.", "Turn on read access too.");
   const at = now();
@@ -312,8 +382,224 @@ export async function setGrant(env: Env, user: User, id: string, siteId: string,
   }
   // A mailbox nobody polled starts again from its current point: nothing from the gap is handled.
   if (!wasPolled && g.read && g.background) await env.DB.prepare("UPDATE connections SET history_id = NULL WHERE id = ?").bind(id).run();
-  await audit(env, user.email, "gmail_grant", `${site.namespace}/${site.mount_path}`, { siteId, account: c.account_email, ...g });
+  await audit(env, user.email, "gmail_grant", `${site.namespace}/${site.mount_path}`, { siteId, account: c.account_email, ...g, ...(site.owner_email === user.email ? {} : { member: true }) });
   return { ok: true, read: !!g.read, send: !!g.send, background: !!g.background };
+}
+
+/** People removed from an app: their mailboxes stop serving it, and what was waiting to go out from them is cancelled. */
+export async function dropMemberMailboxes(env: Env, site: SiteRow, actor: string, emails: string[]) {
+  for (const email of new Set(emails)) {
+    if (email === site.owner_email) continue;
+    const { results } = await env.DB.prepare("SELECT c.id, c.account_email FROM connection_grants g JOIN connections c ON c.id = g.connection_id WHERE g.site_id = ? AND c.owner_email = ?")
+      .bind(site.id, email)
+      .all<{ id: string; account_email: string }>();
+    for (const c of results) {
+      const at = now();
+      await env.DB.batch([
+        env.DB.prepare("UPDATE outbox SET status = 'cancelled', error = 'Removed from the app', updated_at = ? WHERE site_id = ? AND connection_id = ? AND status IN ('pending', 'uncertain', 'needs_review')").bind(at, site.id, c.id),
+        env.DB.prepare("UPDATE automation_runs SET status = 'skipped', error = 'Removed from the app', updated_at = ? WHERE site_id = ? AND connection_id = ? AND status IN ('pending', 'running', 'failed')").bind(at, site.id, c.id),
+        env.DB.prepare("DELETE FROM connection_grants WHERE site_id = ? AND connection_id = ?").bind(site.id, c.id),
+      ]);
+      await audit(env, actor, "gmail_grant_removed", `${site.namespace}/${site.mount_path}`, { siteId: site.id, account: c.account_email, email });
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// An app's people manage their own mailbox for that app (spec section 4.5), on Formelab's own
+// origin (DOMAIN/app-gmail/<label>), where no app code runs: an app's scripts can't read these
+// pages, press their buttons, frame them, or see Google's code. The app's /_platform/gmail only
+// redirects here. App users (no Formelab account) are let in on these paths only (src/index.ts).
+// ---------------------------------------------------------------------------
+
+type Grant = { connection_id: string; can_read: number; can_send: number; background: number; approved_hash: string | null };
+
+/** Everything the page and formelab.gmail.status() need, for the signed-in person only. */
+async function appView(env: Env, site: SiteRow, user: User) {
+  const use = await mailboxUse(env, site, user.email);
+  const available = gmailConfigured(env) && gmailEligible(env, user.email) && use.ok;
+  const automations = await siteAutomations(env, site);
+  const hash = await approvalHash(env, site);
+  const mailboxes = available ? await listMailboxes(env, user.email) : [];
+  const { results: grants } = mailboxes.length
+    ? await env.DB.prepare(`SELECT g.* FROM connection_grants g JOIN connections c ON c.id = g.connection_id WHERE g.site_id = ? AND c.owner_email = ?`).bind(site.id, user.email).all<Grant>()
+    : { results: [] as Grant[] };
+  const liveSending = (await flagOnForOwner(env, "gmail_live_send", user.email)) && (await flagOnForOwner(env, "gmail_live_send", site.owner_email));
+  return { use, available, automations, hash, mailboxes, grants, liveSending };
+}
+
+/** Whether Gmail is on for this app (its owner's flag) and someone is signed in (a public link's guests have no mailbox here). */
+const appGmailOn = async (c: Context<AppEnv>) => !c.get("guest") && !!c.get("user") && (await flagOnForOwner(c.env, "gmail", c.get("site").owner_email));
+const appName = (site: SiteRow) => site.title || site.mount_path || site.namespace;
+/** A path in the app to go back to (never the redirect itself). */
+const returnOf = (raw: string | null | undefined) => {
+  const r = safeReturn(raw, "/");
+  return r.startsWith(APP_PAGE) ? "/" : r;
+};
+/** The page on Formelab's origin for the app with this host label. */
+export const gmailPagePath = (label: string) => `/app-gmail/${label}`;
+const pageWith = (label: string, ret: string, outcome?: string) => `${gmailPagePath(label)}?return=${encodeURIComponent(ret)}${outcome ? `&gmail=${outcome}` : ""}`;
+
+/** The app named by the address (or by the sign-in's state, for the callback), set on the context, if Gmail is on for it. */
+async function gmailApp(c: Context<AppEnv>, label: string): Promise<SiteRow | null> {
+  const site = await getSiteByHostLabel(c.env, label);
+  if (!site) return null;
+  c.set("site", site);
+  return (await appGmailOn(c)) ? site : null;
+}
+
+/** These pages may never be framed (an app can't overlay them to steer clicks). */
+function guarded(res: Response): Response {
+  res.headers.set("x-frame-options", "DENY");
+  res.headers.set("content-security-policy", "frame-ancestors 'none'");
+  res.headers.set("referrer-policy", "no-referrer");
+  return res;
+}
+
+/** GET /_platform/gmail on an app's host: to Formelab's page for this app, coming back to `return`. */
+export const appGmailRedirect = (c: Context<AppEnv>) =>
+  c.redirect(`${aiOrigin(c.env, c.req.url)}${pageWith(c.get("site").host_label, returnOf(c.req.query("return")))}`, 302);
+
+/** GET /_api/gmail (formelab.gmail.status()): the signed-in person's own mailbox for this app. Never anyone else's. */
+export async function appGmailStatus(c: Context<AppEnv>): Promise<Response> {
+  if (!(await appGmailOn(c))) return c.json({ status: "not_allowed", email: null, canSend: false, liveSending: false });
+  const v = await appView(c.env, c.get("site"), c.get("user"));
+  if (!v.available) return c.json({ status: "not_allowed", email: null, canSend: false, liveSending: false });
+  const inApp = v.mailboxes.find((m) => v.grants.some((g) => g.connection_id === m.id));
+  const m = inApp ?? v.mailboxes[0];
+  const g = m && v.grants.find((x) => x.connection_id === m.id);
+  const status = !m ? "not_connected" : m.status !== "active" ? "needs_reconnect" : !g ? "not_in_app" : g.approved_hash !== v.hash ? "needs_approval" : "active";
+  return c.json({ status, email: m?.account_email ?? null, canSend: !!g?.can_send && canSend(m!), liveSending: v.liveSending });
+}
+
+const OUTCOMES: Record<string, string> = {
+  connected: "Your Gmail is connected.",
+  reconnected: "Your Gmail is reconnected.",
+  send_allowed: "Sending is allowed.",
+  using: "Done. The app now uses your mailbox.",
+  sending: "Done. The app may now send from your mailbox.",
+  removed: "The app no longer uses your mailbox.",
+  disconnected: "Your Gmail is disconnected.",
+  denied: "Nothing changed: Google sign-in was cancelled.",
+  expired: "That sign-in expired. Try again.",
+  failed: "Google didn't answer. Try again in a minute.",
+  not_allowed: "That Google account can't be connected here. Use your work mailbox.",
+  scope: "Google didn't give the access needed. Try again and leave every box ticked.",
+  wrong_account: "That was a different Google account. Sign in with the mailbox you chose.",
+  too_many: `You already have ${MAILBOXES_PER_PERSON} mailboxes connected. Disconnect one first.`,
+  automations_changed: "The app's automations changed while this page was open. Check them again below.",
+  not_possible: "That isn't possible right now. Reload the page and try again.",
+};
+
+/** GET /app-gmail/:label: the person's own mailbox and this app. */
+export async function appGmailPage(c: Context<AppEnv>): Promise<Response> {
+  const site = await gmailApp(c, c.req.param("label") ?? "");
+  if (!site) return guarded(notFoundPage());
+  const user = c.get("user");
+  const name = escapeHtml(appName(site));
+  const ret = returnOf(c.req.query("return"));
+  const page = gmailPagePath(site.host_label);
+  const v = await appView(c.env, site, user);
+  const backLink = `<p><a href="${escapeHtml(siteOrigin(c.env, site.host_label, c.req.url) + ret)}">Back to ${name}</a></p>`;
+  if (!v.available) {
+    return guarded(plainPage(403, "Gmail isn't available", `${appName(site)} doesn't let you connect your Gmail here. Ask the app's owner if you need it.`, backLink));
+  }
+  const notice = OUTCOMES[c.req.query("gmail") ?? ""];
+  const form = (action: string, label: string, fields: Record<string, string> = {}) =>
+    `<form method="post" action="${page}"><input type="hidden" name="action" value="${action}"><input type="hidden" name="return" value="${escapeHtml(ret)}">${Object.entries(fields)
+      .map(([k, x]) => `<input type="hidden" name="${k}" value="${escapeHtml(x)}">`)
+      .join("")}<button>${escapeHtml(label)}</button></form>`;
+  // A GET form, not a link around a button (one control, read once by screen readers).
+  const connectLink = (label: string, q: Record<string, string> = {}) =>
+    `<form method="get" action="${page}/connect">${Object.entries({ return: ret, approve: v.hash, ...q })
+      .map(([k, x]) => `<input type="hidden" name="${k}" value="${escapeHtml(x)}">`)
+      .join("")}<button>${escapeHtml(label)}</button></form>`;
+  const what = Object.entries(v.automations).map(([n, a]) => {
+    const steps = [a.save ? "saves a record" : "", a.reply ? "replies by email" : "", a.notify ? "sends a notification" : ""].filter(Boolean).join(", ");
+    return `<li><b>${escapeHtml(n)}</b>: on ${a.on === "gmail.reply" ? "replies" : "new email"}${steps ? `, ${steps}` : ""}</li>`;
+  });
+  const parts: string[] = [];
+  if (notice) parts.push(`<p role="status"><b>${escapeHtml(notice)}</b></p>`);
+  if (what.length) parts.push(`<p>When you let ${name} use your mailbox, it handles new email like this:</p><ul>${what.join("")}</ul>`);
+  if (!v.liveSending) parts.push(`<p>Replies are drafts for now and aren't sent.</p>`);
+  for (const m of v.mailboxes) {
+    const g = v.grants.find((x) => x.connection_id === m.id);
+    parts.push(`<p><b>${escapeHtml(m.account_email)}</b>: ${m.status !== "active" ? "needs reconnecting" : !g ? `not used by ${name}` : g.approved_hash !== v.hash ? "the automations changed" : g.can_send ? "used, may send" : "used"}</p>`);
+    // Each button names the mailbox it acts on, for screen readers and people with several mailboxes.
+    const box = m.account_email;
+    if (m.status !== "active") parts.push(connectLink(`Reconnect ${box}`, { reconnect: "1" }));
+    else if (!g) parts.push(form("use", `Let ${appName(site)} use ${box}`, { id: m.id, approve: v.hash }));
+    else if (g.approved_hash !== v.hash) parts.push(form("use", `Approve the changes for ${box}`, { id: m.id, approve: v.hash }));
+    else if (v.use.send && !g.can_send) parts.push(canSend(m) ? form("send", `Allow sending from ${box}`, { id: m.id }) : connectLink(`Allow sending from ${box}`, { send: m.id }));
+    if (g) parts.push(form("remove", `Stop using ${box} in ${appName(site)}`, { id: m.id }));
+    parts.push(form("disconnect", `Disconnect ${box}`, { id: m.id }));
+  }
+  if (!v.mailboxes.length) parts.push(connectLink("Connect Gmail"));
+  else if (v.mailboxes.length < MAILBOXES_PER_PERSON) parts.push(`<p><a href="${page}/connect?${new URLSearchParams({ return: ret, approve: v.hash })}">Connect another Gmail account</a></p>`);
+  parts.push(backLink);
+  return guarded(plainPage(200, `Gmail for ${appName(site)}`, v.mailboxes.length ? "Your mailbox, for this app only." : `Connect your Gmail so ${appName(site)} can handle your leads.`, parts.join("")));
+}
+
+/** POST /app-gmail/:label: the page's buttons. Only from the page itself (Formelab's origin, never an app's). */
+export async function appGmailAction(c: Context<AppEnv>): Promise<Response> {
+  if (c.req.header("origin") !== new URL(c.req.url).origin) return guarded(plainPage(403, "Not allowed", "That request didn't come from Formelab's Gmail page."));
+  const site = await gmailApp(c, c.req.param("label") ?? "");
+  if (!site) return guarded(notFoundPage());
+  const label = site.host_label;
+  const user = c.get("user");
+  const f = await c.req.parseBody();
+  const field = (k: string) => (typeof f[k] === "string" ? (f[k] as string) : "");
+  const ret = returnOf(field("return"));
+  const id = field("id");
+  try {
+    switch (field("action")) {
+      case "use":
+        await setGrant(c.env, user, id, site.id, { read: true, background: true, approve: field("approve") });
+        return c.redirect(pageWith(label, ret, "using"), 303);
+      case "send":
+        await setGrant(c.env, user, id, site.id, { send: true });
+        return c.redirect(pageWith(label, ret, "sending"), 303);
+      case "remove":
+        await setGrant(c.env, user, id, site.id, { read: false, send: false, background: false });
+        return c.redirect(pageWith(label, ret, "removed"), 303);
+      case "disconnect":
+        await disconnectMailbox(c.env, user, id);
+        return c.redirect(pageWith(label, ret, "disconnected"), 303);
+    }
+  } catch (e) {
+    const code = e instanceof Error && "code" in e ? String((e as { code: unknown }).code) : "";
+    return c.redirect(pageWith(label, ret, code === "automations_changed" ? "automations_changed" : "not_possible"), 303);
+  }
+  return c.redirect(pageWith(label, ret, "not_possible"), 303);
+}
+
+/** GET /app-gmail/:label/connect: to Google. The relay on app.DOMAIN brings the person back to /app-gmail/callback. */
+export async function appGmailConnect(c: Context<AppEnv>): Promise<Response> {
+  const site = await gmailApp(c, c.req.param("label") ?? "");
+  if (!site) return guarded(notFoundPage());
+  const ret = returnOf(c.req.query("return"));
+  if (!(await mailboxUse(c.env, site, c.get("user").email)).ok) return c.redirect(pageWith(site.host_label, ret), 302);
+  return startSignIn(c, { sendFor: c.req.query("send") ?? null, backPath: pageWith(site.host_label, ret), label: site.host_label, carry: { ret, approve: c.req.query("approve") ?? "" } });
+}
+
+/** GET /app-gmail/callback: finishes the sign-in, then lets the app use the mailbox with the automations the person was shown. */
+export async function appGmailCallback(c: Context<AppEnv>): Promise<Response> {
+  // The app is the one named in the state this browser's own cookie holds (finishSignIn checks they match).
+  const label = STATE_RE.exec(c.req.query("state") ?? "")?.[1] ?? "";
+  const site = await gmailApp(c, label);
+  if (!site) return guarded(notFoundPage());
+  const r = await finishSignIn(c);
+  const ret = returnOf(r.carry.ret);
+  let outcome = r.outcome;
+  if (r.id && (outcome === "connected" || outcome === "reconnected" || outcome === "send_allowed")) {
+    try {
+      const body = outcome === "send_allowed" ? { send: true } : { read: true, background: true, ...(r.carry.approve ? { approve: r.carry.approve } : {}) };
+      await setGrant(c.env, c.get("user"), r.id, site.id, body);
+    } catch (e) {
+      outcome = e instanceof Error && "code" in e && (e as { code: unknown }).code === "automations_changed" ? "automations_changed" : outcome;
+    }
+  }
+  return backTo(pageWith(label, ret), outcome);
 }
 
 // ---------------------------------------------------------------------------
@@ -448,7 +734,9 @@ export interface Mail {
   subject: string;
   date: string;
   messageId: string;
+  inReplyTo: string;
   references: string;
+  cc: string;
   snippet: string;
   body: string;
 }
@@ -593,7 +881,9 @@ export function parseMessage(m: { id: string; threadId: string; internalDate?: s
     subject: h("subject"),
     date: h("date"),
     messageId: header(p, "message-id").trim(),
+    inReplyTo: header(p, "in-reply-to").trim(),
     references: header(p, "references").trim(),
+    cc: h("cc"),
     snippet: normalizeText(m.snippet ?? ""),
     body: normalizeText(body),
   };

@@ -10,7 +10,7 @@ import { SERVICES_SPRITE } from "./dashboard/services";
 import { appIcon } from "./icons";
 import { sheetsCallback, sheetsConnect } from "./sheets";
 import { connectedPage, connectorPage, gmailPage } from "./dashboard/connected";
-import { gmailCallback, gmailConnect } from "./gmail";
+import { appGmailAction, appGmailCallback, appGmailConnect, appGmailPage, appGmailRedirect, appGmailStatus, gmailCallback, gmailConnect, gmailRelay } from "./gmail";
 import { runScheduled } from "./automations";
 import { enabledFlags, withFlags } from "./flags";
 import { accountPage, appActivityPage, appResponsesCsv, appSettingsPage, dashboardPage, installPage, keysPage, newAppPage, spacesPage } from "./dashboard/page";
@@ -152,7 +152,8 @@ apex.use("*", async (c, next) => {
   const found = await identifyBrowser(c.req.raw, c.env);
   // App users (spec step 4) are signed in only to hand their sign-in on to apps, to connect an AI
   // tool to one (step 5's consent page), and to log out.
-  const who = found && (!found.user.appOnly || c.req.path === "/auth/app" || c.req.path === "/auth/logout" || c.req.path.startsWith("/app-authorize/")) ? found : null;
+  // Also, for an app's people, their own Gmail for that app (gmail.ts).
+  const who = found && (!found.user.appOnly || c.req.path === "/auth/app" || c.req.path === "/auth/logout" || c.req.path.startsWith("/app-authorize/") || c.req.path.startsWith("/app-gmail/")) ? found : null;
   if (!who) {
     if (c.req.path.startsWith("/_api/")) return jsonError(unauthorized());
     // A guest's app checking whether they're signed in: nobody is, so back to the app as a guest.
@@ -172,6 +173,11 @@ apex.get("/auth/app", appHandoff);
 // "Connect Claude to Acme CRM?" for an app's own address for AI tools (src/appmcp.ts): here, where no app code runs.
 apex.get("/app-authorize/:label", appAuthorizeGet);
 apex.post("/app-authorize/:label", appAuthorizePost);
+// An app's people manage their own Gmail for it here too, out of the app's code's reach (gmail.ts).
+apex.get("/app-gmail/callback", appGmailCallback);
+apex.get("/app-gmail/:label", appGmailPage);
+apex.post("/app-gmail/:label", appGmailAction);
+apex.get("/app-gmail/:label/connect", appGmailConnect);
 
 // OAuth consent for MCP clients such as Claude chat.
 apex.get(AUTHORIZE_PATH, authorizeGet);
@@ -250,6 +256,8 @@ function signedInHost(requireSignIn: MiddlewareHandler<AppEnv>, routes: (app: Ho
 // Its manifest, icons and service worker (pwa.ts) are public, since browsers fetch them without cookies.
 const webApp = signedInHost(requireSignIn, (app) => {
   app.get("/_auth/callback", appCallback);
+  // Google's return from a sign-in an app started goes on to that app before any sign-in here (gmail.ts).
+  app.use("/connections/gmail/callback", gmailRelay);
   for (const [path, handler] of pwaRoutes) app.get(path, handler);
   app.get("/_assets/share.png", formelabShareImage);
 });
@@ -399,6 +407,7 @@ siteApp.use("*", async (c, next) => {
   }
   const manages = access!.manages;
   c.set("user", who.user);
+  c.set("sessionId", who.sessionId);
   c.set("manages", manages);
   c.set("role", access!.role);
   // Someone opening one of the app's pages counts toward its visitors (admin panel → Metrics).
@@ -410,6 +419,9 @@ siteApp.get("/_platform/sdk.js", () => text(SDK_JS, "text/javascript; charset=ut
 siteApp.get("/_platform/notifications.js", () => text(SDK_NOTIFICATIONS_JS, "text/javascript; charset=utf-8", "public, max-age=300"));
 siteApp.get("/_platform/guide.md", guide);
 siteApp.get("/_platform/manifest.webmanifest", appManifest);
+// Each person's own Gmail for this app: the page is on Formelab's origin, out of the app's reach (gmail.ts).
+siteApp.get("/_platform/gmail", appGmailRedirect);
+siteApp.get("/_api/gmail", appGmailStatus);
 siteApp.all("/_platform/*", notFoundPage);
 siteApp.route("/_api", runtimeApi());
 siteApp.all("/_api", () => jsonError(forbidden("Not an API endpoint.")));

@@ -574,6 +574,215 @@ describe("Gmail: MIME", () => {
   });
 });
 
+describe("Gmail: each person's own mailbox in an app (mailboxes)", () => {
+  const RULES = {
+    records: { lead: { prefix: "gmail:lead:", owner_field: "agent", read: { admin: "all", agent: "own", viewer: "all" }, write: { admin: "all", agent: "own" } } },
+    mailboxes: { roles: ["agent", "admin"] },
+    automations: {
+      new_lead: {
+        on: "gmail.message",
+        match: { from: "zillow\\.com", mailbox: "joinax\\.com" },
+        save: { key: "gmail:lead:{{mailbox_user}}:{{message.from_email}}", value: { agent: "{{mailbox_user}}", mailbox: "{{mailbox}}", message_id: "{{message.message_id}}", thread: "{{message.thread_id}}" }, merge: true },
+        reply: { body: "Thanks!", once_per: "{{message.thread_id}}" },
+      },
+    },
+  };
+
+  /** An app owned by `owner` (Gmail on for them) with an agent added in the app. Neither is a Formelab user of the other. */
+  async function team(rules: object = RULES) {
+    await env.DB.prepare("UPDATE connections SET status = 'parked'").run();
+    Object.assign(g, { history: [], historyGone: false, sent: [], sentSearch: [], sendStatus: 200, calls: [], scope: `openid ${READ}`, hd: "joinax.com", refreshOk: true });
+    g.messages.clear();
+    const owner = `boss-${uniq()}@joinax.com`;
+    const agent = `agent-${uniq()}@joinax.com`;
+    await call("/_api/admin/whoami", { as: owner });
+    expect((await call(`/_api/admin/features/gmail/users`, { as: OWNER, method: "POST", json: { email: owner } })).status).toBe(200);
+    const ns = uniq();
+    const res = await publishZip(owner, ns, "crm", { "index.html": ICON_PAGE("crm"), "formelab.json": JSON.stringify(rules) }, {}, { newApp: true });
+    expect(res.status, await res.clone().text()).toBeLessThan(300);
+    const siteId = (await env.DB.prepare("SELECT id FROM sites WHERE namespace = ?").bind(ns).first<{ id: string }>())!.id;
+    const origin = await appAt(ns, "crm");
+    const setRole = (email: string, role: string) => call(`${origin}/_api/roles/${encodeURIComponent(email)}`, { as: owner, mount: "/", method: "PUT", json: { role } });
+    expect((await setRole(agent, "agent")).status).toBe(200);
+    return { owner, agent, ns, siteId, origin, setRole };
+  }
+  const APEX = "https://example.com";
+  const labelOf = (origin: string) => new URL(origin).hostname.split(".")[0]!;
+  /** The app's people's Gmail page: on Formelab's own origin, never the app's. */
+  const pageUrl = (origin: string) => `${APEX}/app-gmail/${labelOf(origin)}`;
+  const page = (origin: string, as: string) => call(`${pageUrl(origin)}?return=%2Fleads`, { as });
+  const status = async (origin: string, as: string) => (await call(`${origin}/_api/gmail`, { as, mount: "/" })).json<{ status: string; email: string | null; canSend: boolean; liveSending: boolean }>();
+  const post = (origin: string, as: string, fields: Record<string, string>, from = APEX) =>
+    call(pageUrl(origin), { as, method: "POST", headers: { origin: from, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ return: "/leads", ...fields }) });
+
+  /** The agent connects from the app: Formelab's page → Google → app.DOMAIN (relay, no sign-in) → Formelab's page. Google's code never reaches the app's host. */
+  async function connectInApp(origin: string, as: string, account = as) {
+    const html = await (await page(origin, as)).text();
+    const approve = /name="approve" value="([0-9a-f]{64})"/.exec(html)?.[1];
+    expect(approve).toBeTruthy();
+    const start = await call(`${pageUrl(origin)}/connect?return=%2Fleads&approve=${approve}`, { as });
+    const google = new URL(start.headers.get("location")!);
+    expect(google.origin).toBe("https://accounts.google.com");
+    expect(google.searchParams.get("redirect_uri")).toBe("https://app.example.com/connections/gmail/callback");
+    const state = google.searchParams.get("state")!;
+    expect(state.startsWith(labelOf(origin) + ".")).toBe(true);
+    // Google comes back to app.DOMAIN with no web app session: it goes on to Formelab's own origin, not the app.
+    const relay = await call(`https://app.example.com/connections/gmail/callback?code=good&state=${encodeURIComponent(state)}`);
+    expect(relay.status).toBe(302);
+    const onward = new URL(relay.headers.get("location")!);
+    expect(onward.origin).toBe(APEX);
+    expect(onward.pathname).toBe("/app-gmail/callback");
+    g.account = account;
+    const cb = await call(onward.toString(), { as, headers: { cookie: cookieFrom(start, "__Host-fl_gmail")! } });
+    return { cb, approve: approve! };
+  }
+  const conn = async (email: string) => (await env.DB.prepare("SELECT * FROM connections WHERE owner_email = ?").bind(email).first<{ id: string; account_email: string }>())!;
+
+  it("an agent connects their own mailbox from the app and the app uses it, with no Formelab pages on the way", async () => {
+    const { agent, siteId, origin } = await team();
+    expect(await status(origin, agent)).toMatchObject({ status: "not_connected", email: null });
+    expect(await (await page(origin, agent)).text()).toContain("Connect Gmail");
+    const { cb, approve } = await connectInApp(origin, agent);
+    expect(cb.headers.get("location")).toBe(`/app-gmail/${labelOf(origin)}?return=%2Fleads&gmail=connected`);
+    // The app's own /_platform/gmail only sends people to Formelab's page; app code can't read or frame it.
+    const redirect = await call(`${origin}/_platform/gmail?return=%2Fleads`, { as: agent });
+    expect(redirect.headers.get("location")).toBe(`${pageUrl(origin)}?return=%2Fleads`);
+    const shown = await page(origin, agent);
+    expect(shown.headers.get("x-frame-options")).toBe("DENY");
+    expect(shown.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
+    const c = await conn(agent);
+    expect(c.account_email).toBe(agent);
+    const grantRow = await env.DB.prepare("SELECT * FROM connection_grants WHERE connection_id = ? AND site_id = ?").bind(c.id, siteId).first<{ can_read: number; background: number; can_send: number; approved_hash: string }>();
+    expect(grantRow).toMatchObject({ can_read: 1, background: 1, can_send: 0, approved_hash: approve });
+    expect(await status(origin, agent)).toMatchObject({ status: "active", email: agent, canSend: false, liveSending: false });
+    expect(await env.DB.prepare("SELECT 1 FROM audit WHERE action = 'gmail_grant' AND actor = ? AND detail LIKE '%\"member\":true%'").bind(agent).first()).not.toBeNull();
+  });
+
+  it("handles mail in the agent's mailbox with the mailbox and its person on every record", async () => {
+    const { agent, siteId, origin } = await team();
+    await connectInApp(origin, agent);
+    await tick(); // cursor
+    arrive({ id: "a1", threadId: "ta1", from: "Zillow <leads@zillow.com>", subject: "Lead", body: "Hi", internalDate: Date.now() + 1000 });
+    await tick();
+    expect(await runs(siteId)).toEqual([{ trigger: "gmail.message", status: "done", automation: "new_lead", error: null }]);
+    const rec = await env.DB.prepare("SELECT value FROM kv WHERE site_id = ? AND key = ?").bind(siteId, `gmail:lead:${agent}:leads@zillow.com`).first<{ value: string }>();
+    expect(JSON.parse(rec!.value)).toEqual({ agent, mailbox: agent, message_id: "<a1@mail.example>", thread: "ta1" });
+  });
+
+  it("only the mailbox's person can give it to the app: not the app's owner, not another agent", async () => {
+    const { owner, agent, siteId, origin, setRole } = await team();
+    await connectInApp(origin, agent);
+    const { id } = await conn(agent);
+    expect((await grant(owner, id, siteId, { read: true })).status).toBe(404);
+    const other = `agent2-${uniq()}@joinax.com`;
+    expect((await setRole(other, "agent")).status).toBe(200);
+    expect((await post(origin, other, { action: "remove", id })).headers.get("location")).toContain("gmail=not_possible");
+    expect((await post(origin, other, { action: "disconnect", id })).headers.get("location")).toContain("gmail=not_possible");
+    expect(await env.DB.prepare("SELECT 1 FROM connection_grants WHERE connection_id = ?").bind(id).first()).not.toBeNull();
+    // The other agent sees only their own state.
+    expect(await status(origin, other)).toMatchObject({ status: "not_connected", email: null });
+  });
+
+  it("refuses roles the app doesn't list, sending it doesn't allow, and forms from elsewhere", async () => {
+    const { agent, origin, setRole, siteId } = await team();
+    const viewer = `viewer-${uniq()}@joinax.com`;
+    await setRole(viewer, "viewer");
+    expect((await page(origin, viewer)).status).toBe(403);
+    expect((await status(origin, viewer)).status).toBe("not_allowed");
+    expect((await call(`${pageUrl(origin)}/connect`, { as: viewer })).headers.get("location")).toBe(`/app-gmail/${labelOf(origin)}?return=%2F`);
+    await connectInApp(origin, agent);
+    const { id } = await conn(agent);
+    await env.DB.prepare("UPDATE connections SET scopes = ? WHERE id = ?").bind(`openid ${READ} ${SEND}`, id).run(); // Google would allow it
+    expect((await post(origin, agent, { action: "send", id })).headers.get("location")).toContain("gmail=not_possible"); // "send" isn't in mailboxes
+    expect(await env.DB.prepare("SELECT can_send FROM connection_grants WHERE connection_id = ? AND site_id = ?").bind(id, siteId).first("can_send")).toBe(0);
+    // A form posted by the app's own code (its origin) or any other site is refused: only Formelab's page can.
+    expect((await post(origin, agent, { action: "remove", id }, origin)).status).toBe(403);
+    expect((await post(origin, agent, { action: "remove", id }, "https://evil.example")).status).toBe(403);
+    expect(await env.DB.prepare("SELECT 1 FROM connection_grants WHERE connection_id = ?").bind(id).first()).not.toBeNull();
+  });
+
+  it("an agent removed from the app, or moved to a role without mailboxes, is no longer served", async () => {
+    const { owner, agent, siteId, origin, setRole } = await team();
+    await connectInApp(origin, agent);
+    await tick();
+    await setRole(agent, "viewer");
+    arrive({ id: "b1", threadId: "tb1", from: "Zillow <leads@zillow.com>", subject: "Lead", body: "Hi", internalDate: Date.now() + 1000 });
+    await tick();
+    expect(await runs(siteId)).toEqual([]);
+    expect((await status(origin, agent)).status).toBe("not_allowed");
+    await setRole(agent, "agent");
+    expect((await call(`${origin}/_api/roles/${encodeURIComponent(agent)}`, { as: owner, mount: "/", method: "DELETE" })).status).toBe(200);
+    const { id } = await conn(agent);
+    expect(await env.DB.prepare("SELECT 1 FROM connection_grants WHERE connection_id = ?").bind(id).first()).toBeNull();
+    expect(await env.DB.prepare("SELECT 1 FROM audit WHERE action = 'gmail_grant_removed' AND detail LIKE ?").bind(`%${agent}%`).first()).not.toBeNull();
+  });
+
+  it("the agent stops using, and disconnects, from the app's page", async () => {
+    const { agent, origin } = await team();
+    await connectInApp(origin, agent);
+    const { id } = await conn(agent);
+    expect((await post(origin, agent, { action: "remove", id })).headers.get("location")).toBe(`/app-gmail/${labelOf(origin)}?return=%2Fleads&gmail=removed`);
+    expect((await status(origin, agent)).status).toBe("not_in_app");
+    const before = g.revoked;
+    expect((await post(origin, agent, { action: "disconnect", id })).headers.get("location")).toContain("gmail=disconnected");
+    expect(g.revoked).toBe(before + 1);
+    expect(await env.DB.prepare("SELECT 1 FROM connections WHERE id = ?").bind(id).first()).toBeNull();
+  });
+
+  it("the app's owner can drop an uncertain email from an agent's mailbox, never send it", async () => {
+    const { owner, agent, siteId, origin } = await team();
+    await connectInApp(origin, agent);
+    const { id: cid } = await conn(agent);
+    await call(`/_api/admin/features/gmail_live_send/users`, { as: OWNER, method: "POST", json: { email: owner } });
+    const at = Date.now();
+    await env.DB.prepare(
+      "INSERT INTO outbox (id, site_id, connection_id, automation, run_id, once_key, to_email, subject, body, send_id, status, created_at, updated_at) VALUES (?, ?, ?, 'new_lead', 'r', 'k', 'lead@example.com', 's', 'b', 'fs_x', 'needs_review', ?, ?)",
+    )
+      .bind(`ob_${uniq()}`, siteId, cid, at, at)
+      .run();
+    const { id } = (await env.DB.prepare("SELECT id FROM outbox WHERE connection_id = ?").bind(cid).first<{ id: string }>())!;
+    expect((await call(`/_api/admin/gmail/emails/${id}`, { as: owner, method: "POST", json: { action: "send" } })).status).toBe(403);
+    expect((await call(`/_api/admin/gmail/emails/${id}`, { as: owner, method: "POST", json: { action: "cancel" } })).status).toBe(200);
+  });
+
+  it("live sending needs the switch on for both the agent and the app's owner", async () => {
+    const { owner, agent, origin } = await team({ ...RULES, mailboxes: { roles: ["agent"], send: true } });
+    await connectInApp(origin, agent);
+    await call(`/_api/admin/features/gmail_live_send/users`, { as: OWNER, method: "POST", json: { email: agent } });
+    expect((await status(origin, agent)).liveSending).toBe(false);
+    await call(`/_api/admin/features/gmail_live_send/users`, { as: OWNER, method: "POST", json: { email: owner } });
+    expect((await status(origin, agent)).liveSending).toBe(true);
+  });
+
+  it("hides the page when Gmail is off for the app's owner, and leaves the owner's own sign-in alone", async () => {
+    const outsider = `nogmail-${uniq()}@joinax.com`;
+    const ns = uniq();
+    await publishZip(outsider, ns, "crm", { "index.html": ICON_PAGE("crm"), "formelab.json": JSON.stringify(RULES) }, {}, { newApp: true });
+    expect((await page(await appAt(ns, "crm"), outsider)).status).toBe(404);
+    // A state without an app's label isn't relayed: it needs the Formelab sign-in as before.
+    expect((await call("https://app.example.com/connections/gmail/callback?code=good&state=" + "a".repeat(32))).headers.get("location")).not.toContain(".example.app");
+  });
+});
+
+describe("Gmail: an app's guests and its owner's limits", () => {
+  it("a public link's guest gets no Gmail page or status, and doesn't crash it", async () => {
+    const owner = `pl-${uniq()}@joinax.com`;
+    await call("/_api/admin/whoami", { as: owner });
+    await call(`/_api/admin/features/gmail/users`, { as: OWNER, method: "POST", json: { email: owner } });
+    const ns = uniq();
+    const rules = { records: { lead: { prefix: "gmail:lead:", read: { agent: "all" } } }, mailboxes: { roles: ["agent"] } };
+    const res = await publishZip(owner, ns, "crm", { "index.html": ICON_PAGE("crm"), "formelab.json": JSON.stringify(rules) }, {}, { newApp: true });
+    const { site } = await res.json<{ site: { id: string } }>();
+    const patched = await call(`/_api/admin/sites/${site.id}`, { as: owner, method: "PATCH", json: { public_link: true } });
+    const { publicUrl } = await patched.json<{ publicUrl: string }>();
+    const origin = await appAt(ns, "crm");
+    const cookie = cookieFrom(await call(publicUrl), "__Host-fl_link")!;
+    expect(cookie).toBeTruthy();
+    expect((await call(`${origin}/_platform/gmail`, { headers: { cookie } })).headers.get("location")).toMatch(/^https:\/\/example\.com\/app-gmail\//);
+    expect(await (await call(`${origin}/_api/gmail`, { headers: { cookie } })).json()).toMatchObject({ status: "not_allowed" });
+  });
+});
+
 describe("Gmail: status for AI tools and the app page (FL-02)", () => {
   async function ready() {
     const s = await setup();
