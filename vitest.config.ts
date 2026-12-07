@@ -14,6 +14,8 @@ export default defineConfig(async () => {
       cloudflareTest({
         wrangler: { configPath: "./wrangler.toml" },
         miniflare: {
+          // An App Data shard for tests (production and staging bind theirs in wrangler.toml).
+          d1Databases: { APPDATA_0: "appdata-0-test" },
           bindings: {
             TEST_MIGRATIONS: migrations,
             DOMAIN: "example.com",

@@ -140,14 +140,14 @@ describe("dashboard", () => {
   });
 
   // Every app loads the SDK. Larger features load on first use instead (notifications: about 1 KB
-  // here, the rest in /_platform/notifications.js).
-  it("serves the SDK under 7.5 KB, defining formelab and archie", async () => {
+  // here, the rest in /_platform/notifications.js). Tables (formelab.db) and Gmail (formelab.gmail) are thin calls, kept here.
+  it("serves the SDK under 9 KB, defining formelab and archie", async () => {
     const ns = uniq();
     await publishHtml(OWNER, ns, "s", PAGE("s"));
     const res = await call(`${await appAt(ns, "s")}/_platform/sdk.js`, { as: OWNER });
     const js = await res.text();
     expect(res.headers.get("content-type")).toContain("javascript");
-    expect(new TextEncoder().encode(js).length).toBeLessThan(7.5 * 1024);
+    expect(new TextEncoder().encode(js).length).toBeLessThan(9 * 1024);
     expect(js).toContain("window.formelab = formelab");
     expect(js).toContain("window.archie = formelab");
   });

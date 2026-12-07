@@ -1,7 +1,7 @@
 import { Hono, type Context } from "hono";
 import type { AppEnv } from "./env";
 import { badRequest, err, forbidden, jsonError, notFound, onError } from "./errors";
-import { kvDelete, kvGet, kvList, kvListKept, kvSet, type KvScope } from "./kv";
+import { isGmailKey, kvDelete, kvGet, kvList, kvListKept, kvSet, type KvScope } from "./kv";
 import { listRoles, removeRole, setRole, type RolesCaller } from "./members";
 import { PROXY_VIEWER_PER_MINUTE, proxy, rateLimit, secretDelete, secretList, secretSet } from "./secrets";
 import { connectorFetch } from "./connectors";
@@ -12,6 +12,13 @@ import { deleteResponse, listResponses, submitResponse } from "./responses";
 import { parseJsonArray } from "./util";
 import { checkSource, checkWrite, mayRead, rulesMissing, type Rules, type Who } from "./rules";
 import { rulesOfSite } from "./sites";
+import { listGrants, runAction, runQuery, type Run } from "./appdata/actions";
+import { count as dbCount, DB_PER_MINUTE, get as dbGet, history as dbHistory, openDb, select as dbSelect, write as dbWrite, type AppDb, type Caller } from "./appdata/db";
+
+/** Table reads, which people who opened the app through its public link may make (as role "guest"). */
+const DB_READS = ["/_api/db/select", "/_api/db/get", "/_api/db/count"];
+/** Named queries (formelab.queries.run) are reads too; actions always need a sign-in. */
+const QUERY_PATH = "/_api/queries/";
 import { getPreferences, listDevices, pushPublicKey, removeDevice, sendNotification, setPreferences, subscribeDevice, unsubscribeDevice } from "./push";
 
 /**
@@ -48,7 +55,9 @@ export function runtimeApi() {
   api.use("*", async (c, next) => {
     if (!c.get("guest")) return next();
     const path = new URL(c.req.url).pathname;
-    const reads = c.req.method === "GET" && (path === "/_api/me" || path === "/_api/kv" || path.startsWith("/_api/kv/"));
+    const reads =
+      (c.req.method === "GET" && (path === "/_api/me" || path === "/_api/kv" || path.startsWith("/_api/kv/"))) ||
+      (c.req.method === "POST" && (DB_READS.includes(path) || path.startsWith(QUERY_PATH)));
     if (c.req.method === "POST" && path === "/_api/responses") {
       if (c.get("site").guest_responses) return next();
       throw err(
@@ -164,13 +173,77 @@ export function runtimeApi() {
     const raw = await readValue(c);
     const rules = await rulesOf(c);
     if (!rules) requireDataWrite(c);
-    return c.json(await kvSet(c.env, shared(c), key, raw, rules ? checkWrite(rules, who(c), key, parsed(raw)) : undefined));
+    // Records under "gmail:" are made only by automations (src/automations.ts): the app may update them, not create them.
+    return c.json(await kvSet(c.env, shared(c), key, raw, rules ? checkWrite(rules, who(c), key, parsed(raw)) : undefined, isGmailKey(key)));
   });
   api.delete("/kv/*", async (c) => {
     const key = sharedKey(c);
     const rules = await rulesOf(c);
     if (!rules) requireDataWrite(c);
     return c.json(await kvDelete(c.env, shared(c), key, rules ? checkWrite(rules, who(c), key, undefined) : undefined));
+  });
+
+  // Tables (App Data, src/appdata): what each person may read and change is decided here, from the
+  // app's formelab.json, never by the page. POST for reads too, so queries stay out of URLs and logs.
+  const dbOpen = async (c: Ctx): Promise<[AppDb, Caller]> => {
+    const site = c.get("site");
+    const guest = !!c.get("guest");
+    const person = guest ? `guest:${c.req.header("cf-connecting-ip") ?? "unknown"}` : c.get("user").email;
+    await rateLimit(c.env, `db:${site.id}:${person}`, DB_PER_MINUTE, `This app asked for its tables more than ${DB_PER_MINUTE} times in a minute for you.`, null, "Wait a minute, and keep results you already have instead of asking again.");
+    return [await openDb(c.env, site, await rulesOf(c)), { who: who(c), via: "app", actor: guest ? "guest" : c.get("user").email }];
+  };
+  const dbBody = (c: Ctx) =>
+    objectBody(c, '{ "table": "leads" }', "Call it through the SDK: formelab.db.select(\"leads\", {...}).", [
+      "The request is too large.",
+      "Send fewer writes at once.",
+    ]);
+  api.post("/db/select", async (c) => {
+    const b = await dbBody(c);
+    const [a, who] = await dbOpen(c);
+    return c.json(await dbSelect(a, who, b.table, b.query ?? {}));
+  });
+  api.post("/db/get", async (c) => {
+    const b = await dbBody(c);
+    const [a, who] = await dbOpen(c);
+    return c.json({ row: await dbGet(a, who, b.table, b.id, b.query ?? {}) });
+  });
+  api.post("/db/count", async (c) => {
+    const b = await dbBody(c);
+    const [a, who] = await dbOpen(c);
+    return c.json({ count: await dbCount(a, who, b.table, b.query ?? {}) });
+  });
+  api.post("/db/history", async (c) => {
+    const b = await dbBody(c);
+    const [a, who] = await dbOpen(c);
+    return c.json({ changes: await dbHistory(a, who, b.table, b.id) });
+  });
+  api.post("/db/write", async (c) => {
+    const b = await dbBody(c);
+    const [a, who] = await dbOpen(c);
+    if (!Array.isArray(b.writes)) throw badRequest('The body must be { "writes": [...] }.', "Call it through the SDK: formelab.db.insert, update, delete or batch.");
+    const results = await dbWrite(a, who, b.writes, b.writes.length === 1 && b.single === true);
+    return c.json({ results });
+  });
+
+  // Actions and named queries (docs/specs/2026-12-06-app-actions.md): the app's own screens run the
+  // same server-side operations its AI tools do.
+  const runOf = async (c: Ctx): Promise<Run> => {
+    const [a, caller] = await dbOpen(c);
+    const rules = await rulesOf(c);
+    if (!rules || "everyone" in rules) throw err(404, "not_found", "This app has no actions or queries.", "Declare them in formelab.json and publish the app again.");
+    return { env: c.env, site: c.get("site"), logic: rules, a, caller, waitUntil: (p) => c.executionCtx.waitUntil(p.catch(() => {})) };
+  };
+  api.post("/actions/:name", async (c) => {
+    const b = await dbBody(c);
+    return c.json(await runAction(await runOf(c), c.req.param("name"), b.input ?? {}, { idempotency_key: b.idempotency_key, confirm: b.confirm === true }));
+  });
+  api.post("/queries/:name", async (c) => {
+    const b = await dbBody(c);
+    return c.json(await runQuery(await runOf(c), c.req.param("name"), b.params ?? {}, { after: b.after, limit: b.limit }));
+  });
+  api.post("/grants/:table", async (c) => {
+    const b = await dbBody(c);
+    return c.json({ grants: await listGrants(await runOf(c), c.req.param("table"), b.id) });
   });
 
   // Members and roles (spec step 4): the owner, editors and manage_roles change who has which role.

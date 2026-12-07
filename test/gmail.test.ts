@@ -782,3 +782,484 @@ describe("Gmail: an app's guests and its owner's limits", () => {
     expect(await (await call(`${origin}/_api/gmail`, { headers: { cookie } })).json()).toMatchObject({ status: "not_allowed" });
   });
 });
+
+describe("Gmail: status for AI tools and the app page (FL-02)", () => {
+  async function ready() {
+    const s = await setup();
+    await connect(s.me);
+    const c = await mailbox(s.me);
+    expect((await grant(s.me, c.id, s.siteId, { read: true, background: true, approve: await shownHash(s.me, s.siteId) })).status).toBe(200);
+    return { ...s, cid: c.id };
+  }
+  const whoami = async (as: string) => {
+    const t = (await (await call("/_api/admin/tokens", { as, method: "POST", json: { name: "mcp", ttlHours: 1 } })).json<{ token: string }>()).token;
+    const res = await call("/mcp", { method: "POST", token: t, headers: { accept: "application/json, text/event-stream", "mcp-protocol-version": "2025-06-18" }, json: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "whoami", arguments: {} } } });
+    const text = (await res.json<{ result: { content: { text: string }[] } }>()).result.content[0]!.text;
+    return { text, body: JSON.parse(text) };
+  };
+
+  it("whoami shows each mailbox and whether each app's automations get new email, with no secrets", async () => {
+    const { me, ns, cid } = await ready();
+    let { body, text } = await whoami(me);
+    expect(body.gmail.mailboxes).toEqual([
+      {
+        account: me,
+        status: "active",
+        canSend: false,
+        lastPollAt: null,
+        healthy: false,
+        problem: "not_checked_yet",
+        apps: [{ app: `${ns}/crm`, title: "crm", read: true, send: false, background: true, automationsApproved: true, working: false, problem: "not_checked_yet" }],
+      },
+    ]);
+    for (const secret of ["ciphertext", "scopes", "history_id", "rt-1", "at-1", "siteId"]) expect(text).not.toContain(secret);
+    await tick();
+    ({ body } = await whoami(me));
+    expect(body.gmail.mailboxes[0]).toMatchObject({ healthy: true, problem: null, apps: [{ working: true, problem: null }] });
+    // An editor's new automations stop it until the owner approves them.
+    const res = await publishZip(me, ns, "crm", { "index.html": ICON_PAGE("crm"), "formelab.json": JSON.stringify({ records: { lead: { prefix: "lead:", read: { owner: "all" } } }, automations: { new_lead: AUTOMATIONS.new_lead } }) });
+    expect(res.status).toBeLessThan(300);
+    ({ body } = await whoami(me));
+    expect(body.gmail.mailboxes[0].apps[0]).toMatchObject({ automationsApproved: false, working: false, problem: "automations_changed" });
+    // A revoked sign-in shows as needs_reconnect, for the mailbox and the app.
+    await env.DB.prepare("UPDATE connections SET status = 'needs_reconnect' WHERE id = ?").bind(cid).run();
+    ({ body } = await whoami(me));
+    expect(body.gmail.mailboxes[0]).toMatchObject({ status: "needs_reconnect", healthy: false, problem: "needs_reconnect", apps: [{ problem: "needs_reconnect" }] });
+  });
+
+  it("whoami leaves Gmail out without the gmail feature", async () => {
+    const other = `bo-${uniq()}@example.com`;
+    await call("/_api/admin/whoami", { as: other });
+    const { body } = await whoami(other);
+    expect(body.gmail).toBeUndefined();
+    expect(body.connectedApps?.gmail).toBeUndefined();
+  });
+
+  it("the app's Connected apps tab shows the Gmail row: no mailbox, then working", async () => {
+    const { me, siteId } = await setup();
+    await env.DB.prepare("INSERT OR REPLACE INTO feature_flag_users (name, email, added_at) VALUES ('connected_apps', ?, 0)").bind(me).run();
+    const page = async () => (await call(`/app/apps/${siteId}`, { as: me })).text();
+    let html = await page();
+    expect(html).toContain('data-conn="gmail"');
+    expect(html).toContain('<span class="chip off">No mailbox</span>');
+    expect(html).toContain("no mailbox is connected to it, so they don't run.");
+    await connect(me);
+    const c = await mailbox(me);
+    expect((await grant(me, c.id, siteId, { read: true, background: true, approve: await shownHash(me, siteId) })).status).toBe(200);
+    await tick();
+    html = await page();
+    expect(html).toContain('<span class="chip ok">Working</span>');
+    expect(html).toContain(`<strong>${me}</strong>: New email reaches this app's automations.`);
+    expect(html).not.toMatch(/—/);
+  });
+});
+
+describe("Gmail: records under gmail: are made only by automations (FL-03)", () => {
+  it("the app can change or delete a gmail: record but not create one", async () => {
+    const { me, ns, siteId } = await setup();
+    const origin = await appAt(ns, "crm");
+    const put = (key: string, value: unknown) => call(`${origin}/_api/kv/${encodeURIComponent(key)}`, { as: me, mount: "/", method: "PUT", body: JSON.stringify(value) });
+    const created = await put("gmail:lead:forged", { name: "x" });
+    expect(created.status).toBe(403);
+    expect((await created.json<{ error: { code: string } }>()).error.code).toBe("gmail_key_reserved");
+    expect(await env.DB.prepare("SELECT 1 FROM kv WHERE site_id = ? AND key = 'gmail:lead:forged'").bind(siteId).first()).toBeNull();
+    await env.DB.prepare("INSERT INTO kv (site_id, key, value, updated_at) VALUES (?, 'gmail:lead:t1', '{\"name\":\"a\"}', 0)").bind(siteId).run();
+    expect((await put("gmail:lead:t1", { name: "a", stage: "contacted" })).status).toBe(200);
+    expect((await call(`${origin}/_api/kv/${encodeURIComponent("gmail:lead:t1")}`, { as: me, mount: "/", method: "DELETE" })).status).toBe(200);
+    // Ordinary keys are unchanged.
+    expect((await put("lead:t1", { gmailThread: "t1", stage: "new" })).status).toBe(200);
+  });
+});
+
+describe("Gmail: the owner hears when an automation stops (B-4)", () => {
+  async function ready() {
+    const s = await setup();
+    await connect(s.me);
+    const c = await mailbox(s.me);
+    expect((await grant(s.me, c.id, s.siteId, { read: true, background: true, approve: await shownHash(s.me, s.siteId) })).status).toBe(200);
+    await tick(); // cursor
+    return s;
+  }
+  const lead = (id: string) => ({ id, threadId: `t-${id}`, from: "Zillow <leads@zillow.com>", subject: "New lead", body: "Name: Ada\nPhone: 617-555-0100", internalDate: Date.now() + 1000 });
+  const activity = (siteId: string, action: string) => env.DB.prepare("SELECT detail FROM audit WHERE site_id = ? AND action = ?").bind(siteId, action).all<{ detail: string }>().then((r) => r.results);
+
+  it("a record the app has no room for fails the run at once, and is logged for the owner", async () => {
+    const { siteId } = await ready();
+    const fill = env.DB.prepare("INSERT INTO kv (site_id, key, value, updated_at) VALUES (?, ?, '1', 0)");
+    const keys = Array.from({ length: 1000 }, (_, i) => fill.bind(siteId, `fill:${i}`));
+    for (let i = 0; i < keys.length; i += 100) await env.DB.batch(keys.slice(i, i + 100));
+    arrive(lead("full-1"));
+    await tick();
+    const [run] = await runs(siteId);
+    expect(run).toMatchObject({ status: "dead" });
+    expect(run!.error).toContain("1000 keys");
+    const logged = await activity(siteId, "automation_save_failed");
+    expect(logged).toHaveLength(1);
+    expect(JSON.parse(logged[0]!.detail)).toMatchObject({ name: "new_lead" });
+  });
+
+  it("pausing itself after 10 dead runs is logged once", async () => {
+    const { siteId } = await ready();
+    await env.DB.prepare("INSERT INTO automation_settings (site_id, name, failures, updated_at) VALUES (?, 'new_lead', 9, 0)").bind(siteId).run();
+    const fill = env.DB.prepare("INSERT INTO kv (site_id, key, value, updated_at) VALUES (?, ?, '1', 0)");
+    const keys = Array.from({ length: 1000 }, (_, i) => fill.bind(siteId, `fill:${i}`));
+    for (let i = 0; i < keys.length; i += 100) await env.DB.batch(keys.slice(i, i + 100));
+    arrive(lead("p-1"));
+    await tick();
+    const st = await env.DB.prepare("SELECT paused, updated_by FROM automation_settings WHERE site_id = ? AND name = 'new_lead'").bind(siteId).first();
+    expect(st).toEqual({ paused: 1, updated_by: "formelab" });
+    expect(await activity(siteId, "automation_auto_paused")).toHaveLength(1);
+  });
+});
+
+describe("Gmail: automations saving into tables (App Data)", () => {
+  const TABLE_RULES = (save: Record<string, unknown> = {}) => ({
+    tables: {
+      leads: {
+        owner_column: "assigned_to",
+        columns: {
+          assigned_to: { type: "email" },
+          thread: { type: "text", max: 64, unique: true },
+          name: { type: "text", max: 120 },
+          score: { type: "integer" },
+          phone: { type: "text", max: 40, source: "gmail" },
+          last_email: { type: "text", max: 64000, source: "gmail" },
+        },
+        access: { read: { agent: "own" } },
+      },
+    },
+    automations: {
+      new_lead: {
+        on: "gmail.message",
+        match: { from: "zillow\\.com" },
+        extract: { name: "Name:\\s*(.+)", phone: { in: "body", pattern: "Phone:\\s*([0-9-]+)" } },
+        save: { table: "leads", upsert_on: "thread", values: { thread: "{{message.thread_id}}", name: "{{name}}", phone: "{{phone}}", last_email: "{{message.body}}", ...save } },
+      },
+      lead_reply: { on: "gmail.reply", save: { table: "leads", upsert_on: "thread", values: { thread: "{{message.thread_id}}", last_email: "{{message.snippet}}" } } },
+    },
+  });
+  const lead = (id: string, threadId = `t-${id}`) => ({ id, threadId, from: "Zillow <leads@zillow.com>", subject: "New lead", body: "Name: Grace Hopper\nPhone: 617-555-0100", internalDate: Date.now() + 1000 });
+
+  async function ready(rules: unknown) {
+    const s = await setup();
+    expect((await call(`/_api/admin/features/app_tables/users`, { as: OWNER, method: "POST", json: { email: s.me } })).status).toBe(200);
+    const res = await publishZip(s.me, s.ns, "crm", { "index.html": ICON_PAGE("crm"), "formelab.json": JSON.stringify(rules) });
+    expect(res.status, await res.clone().text()).toBe(200);
+    await connect(s.me);
+    const c = await mailbox(s.me);
+    expect((await grant(s.me, c.id, s.siteId, { read: true, background: true, approve: await shownHash(s.me, s.siteId) })).status).toBe(200);
+    await tick(); // cursor
+    const { openDb, select } = await import("../src/appdata/db");
+    const rows = async () => (await select(await openDb(env, { id: s.siteId, owner_email: s.me }), { who: { manages: true, guest: false, email: s.me, role: null }, via: "app", actor: s.me }, "leads")).rows;
+    return { ...s, rows };
+  }
+
+  it("adds a row per new lead, updates the same row on replies, and stamps the automation", async () => {
+    const { siteId, rows } = await ready(TABLE_RULES());
+    arrive(lead("m1"));
+    await tick();
+    expect(await runs(siteId)).toEqual([{ trigger: "gmail.message", status: "done", automation: "new_lead", error: null }]);
+    let [row] = await rows();
+    expect(row).toMatchObject({ thread: "t-m1", name: "Grace Hopper", phone: "617-555-0100", created_by: "formelab:automation:new_lead", _version: 1 });
+    expect(row!.last_email).toContain("Phone: 617-555-0100");
+    arrive({ ...lead("m2", "t-m1"), body: "Saturday works" });
+    await tick();
+    const all = await rows();
+    expect(all).toHaveLength(1);
+    [row] = all;
+    expect(row).toMatchObject({ name: "Grace Hopper", updated_by: "formelab:automation:lead_reply", _version: 2 });
+    expect(row!.last_email).toBe("Saturday works");
+  });
+
+  it("refuses at publish email text going into a column AI tools can see, and unknown tables or columns", async () => {
+    const s = await setup();
+    await call(`/_api/admin/features/app_tables/users`, { as: OWNER, method: "POST", json: { email: s.me } });
+    const publish = async (rules: unknown) => {
+      const res = await publishZip(s.me, s.ns, "crm", { "index.html": ICON_PAGE("crm"), "formelab.json": JSON.stringify(rules) });
+      return res.status === 400 ? (await res.json<{ error: { message: string } }>()).error.message : String(res.status);
+    };
+    expect(await publish(TABLE_RULES({ name: "{{message.body}}" }))).toMatch(/new_lead\.save\.values\.name holds the email's own text/);
+    expect(await publish(TABLE_RULES({ nope: "x" }))).toMatch(/has no column called "nope"/);
+    const wrongTable = TABLE_RULES() as { automations: { new_lead: { save: Record<string, unknown> } } };
+    wrongTable.automations.new_lead.save.table = "people";
+    expect(await publish(wrongTable)).toMatch(/table "people" isn't one of this app's tables/);
+    const notUnique = TABLE_RULES() as { automations: { new_lead: { save: Record<string, unknown> } } };
+    notUnique.automations.new_lead.save.upsert_on = "name";
+    expect(await publish(notUnique)).toMatch(/upsert_on must name a unique column/);
+    expect(await publish(TABLE_RULES({ score: "lots" }))).toMatch(/values\.score: it must be a number/);
+    // The row to update is found by the thread id only: a value from the email could be forged.
+    expect(await publish(TABLE_RULES({ thread: "{{name}}" }))).toMatch(/must be exactly "\{\{message\.thread_id\}\}"/);
+  });
+
+  it("runs an action as the system role, where a precondition not met is a normal outcome", async () => {
+    const base = TABLE_RULES() as Record<string, unknown> & { automations: Record<string, Record<string, unknown>> };
+    const rules = {
+      ...base,
+      actions: {
+        create_lead: {
+          description: "Make a lead from an email.",
+          input: { thread: { type: "text", required: true, max: 64 }, name: { type: "text", max: 120 }, phone: { type: "text", max: 40, source: "gmail" } },
+          roles: { system: "all" },
+          // One lead per person: a second inquiry from the same name is left alone.
+          require: [{ not_exists: { table: "leads", where: { name: "{{input.name}}" } } }],
+          do: [{ insert: "leads", values: { thread: "{{input.thread}}", name: "{{input.name}}", phone: "{{input.phone}}" } }],
+        },
+      },
+      automations: {
+        new_lead: { ...base.automations.new_lead, save: undefined, action: { name: "create_lead", input: { thread: "{{message.thread_id}}", name: "{{name}}", phone: "{{phone}}" } } },
+      },
+    };
+    const { siteId, rows } = await ready(JSON.parse(JSON.stringify(rules)));
+    arrive(lead("a1"));
+    await tick();
+    arrive({ ...lead("a2"), internalDate: Date.now() + 2000 });
+    await tick();
+    expect((await runs(siteId)).map((r) => r.status)).toEqual(["done", "done"]);
+    const all = await rows();
+    expect(all).toHaveLength(1);
+    expect(all[0]).toMatchObject({ thread: "t-a1", name: "Grace Hopper", phone: "617-555-0100", created_by: "formelab:automation:new_lead" });
+  });
+
+  it("refuses at publish an action step that isn't the system's, or takes the email's text into a plain input", async () => {
+    const s = await setup();
+    await call(`/_api/admin/features/app_tables/users`, { as: OWNER, method: "POST", json: { email: s.me } });
+    const publish = async (rules: unknown) => {
+      const res = await publishZip(s.me, s.ns, "crm", { "index.html": ICON_PAGE("crm"), "formelab.json": JSON.stringify(rules) });
+      return res.status === 400 ? (await res.json<{ error: { message: string } }>()).error.message : String(res.status);
+    };
+    const base = TABLE_RULES() as { tables: unknown };
+    const act = (roles: unknown, input: unknown) => ({
+      tables: base.tables,
+      actions: { make: { description: "x", input: { thread: { type: "text", required: true } }, roles, do: [{ insert: "leads", values: { thread: "{{input.thread}}" } }] } },
+      automations: { a: { on: "gmail.message", action: { name: "make", input } } },
+    });
+    expect(await publish(act({ agent: "all" }, { thread: "{{message.thread_id}}" }))).toMatch(/must give "system": "all"/);
+    expect(await publish(act({ system: "all" }, { thread: "{{message.body}}" }))).toMatch(/holds the email's own text/);
+    expect(await publish(act({ system: "all" }, {}))).toMatch(/must give thread/);
+  });
+
+  it("a value the table refuses fails the run at once and tells the owner", async () => {
+    const { siteId, rows } = await ready(TABLE_RULES({ score: "{{name}}" }));
+    arrive(lead("bad-1"));
+    await tick();
+    const [run] = await runs(siteId);
+    expect(run).toMatchObject({ status: "dead" });
+    expect(run!.error).toContain("leads.score: it must be a number");
+    expect(await rows()).toEqual([]);
+    const logged = await env.DB.prepare("SELECT detail FROM audit WHERE site_id = ? AND action = 'automation_save_failed'").bind(siteId).all();
+    expect(logged.results).toHaveLength(1);
+  });
+});
+
+describe("Gmail: actions and jobs that email (scheduled jobs spec, FL-05)", () => {
+  const RULES = (body = "Hi {{subject.name}}, are you still looking?", inThread = true) => ({
+    tables: {
+      leads: {
+        owner_column: "assigned_to",
+        columns: {
+          assigned_to: { type: "email" },
+          thread: { type: "text", max: 64, unique: true, source: "gmail" },
+          email: { type: "email", source: "gmail" },
+          name: { type: "text", max: 120 },
+          stage: { type: "text", enum: ["new", "replied"], default: "new" },
+        },
+        access: { read: { agent: "own" } },
+      },
+    },
+    actions: {
+      create_lead: {
+        description: "Make a lead from an email and follow up in a day.",
+        input: { thread: { type: "text", required: true, max: 64, source: "gmail" }, email: { type: "email", source: "gmail" }, name: { type: "text", max: 120 }, owner: { type: "email" } },
+        roles: { system: "all" },
+        require: [{ not_exists: { table: "leads", where: { thread: "{{input.thread}}" } } }],
+        do: [
+          { insert: "leads", values: { thread: "{{input.thread}}", email: "{{input.email}}", name: "{{input.name}}", assigned_to: "{{input.owner}}" }, as: "lead" },
+          { schedule: "follow_up", subject: "{{inserted.lead.id}}", in: "P1D" },
+        ],
+      },
+      record_reply: {
+        description: "Note that the lead replied.",
+        input: { thread: { type: "text", required: true, max: 64, source: "gmail" } },
+        roles: { system: "all" },
+        do: [{ upsert: "leads", on: "thread", values: { thread: "{{input.thread}}", stage: "replied" } }],
+      },
+      send_follow_up: {
+        description: "Email the lead once if they haven't replied.",
+        input: { lead_id: { type: "ref", table: "leads", required: true } },
+        roles: { system: "all" },
+        subject: "lead_id",
+        require: [
+          { where: { stage: "new" }, message: "The lead replied." },
+          { not_optedout: "{{subject.email}}", message: "The lead opted out." },
+        ],
+        do: [{ email: { from: "{{subject.assigned_to}}", to: "{{subject.email}}", subject: "Following up", body, ...(inThread ? { thread: "{{subject.thread}}" } : {}) } }],
+      },
+    },
+    jobs: { follow_up: { description: "Follow up a day after a lead arrives.", action: "send_follow_up", subject: "leads" } },
+    automations: {
+      new_lead: { on: "gmail.message", match: { from: "zillow\\.com" }, extract: { name: "Name:\\s*(.+)" }, action: { name: "create_lead", input: { thread: "{{message.thread_id}}", email: "{{message.from_email}}", name: "{{name}}", owner: "{{mailbox}}" } } },
+      lead_reply: { on: "gmail.reply", action: { name: "record_reply", input: { thread: "{{message.thread_id}}" } } },
+    },
+  });
+  const lead = (id: string, from = "Zillow <leads@zillow.com>") => ({ id, threadId: `t-${id}`, from, subject: "New lead", body: "Name: Grace Hopper", internalDate: Date.now() + 1000 });
+
+  async function ready(opts: { send?: boolean; live?: boolean; newThread?: boolean } = {}) {
+    const s = await setup();
+    expect((await call(`/_api/admin/features/app_tables/users`, { as: OWNER, method: "POST", json: { email: s.me } })).status).toBe(200);
+    const publish = (rules: unknown) => publishZip(s.me, s.ns, "crm", { "index.html": ICON_PAGE("crm"), "formelab.json": JSON.stringify(rules) });
+    const res = await publish(RULES(undefined, !opts.newThread));
+    expect(res.status, await res.clone().text()).toBe(200);
+    g.scope = `openid ${READ} ${SEND}`;
+    await connect(s.me);
+    const c = await mailbox(s.me);
+    expect((await grant(s.me, c.id, s.siteId, { read: true, background: true, send: opts.send ?? true, approve: await shownHash(s.me, s.siteId) })).status).toBe(200);
+    if (opts.live) {
+      await call(`/_api/admin/features/gmail_live_send/users`, { as: OWNER, method: "POST", json: { email: s.me } });
+      expect((await call(`/_api/admin/gmail/apps/${s.siteId}/automations/action:send_follow_up`, { as: s.me, method: "PATCH", json: { mode: "live" } })).status).toBe(200);
+    }
+    await tick(); // cursor
+    const { runJobs } = await import("../src/appdata/jobs");
+    const key = (await env.DB.prepare("SELECT site_key FROM app_data WHERE site_id = ?").bind(s.siteId).first<{ site_key: string }>())!.site_key;
+    const jobs = async () => (await env.APPDATA_0!.prepare("SELECT job, status, reason FROM _jobs WHERE site_key = ? AND job = 'follow_up' ORDER BY created_at").bind(key).all<{ status: string; reason: string | null }>()).results;
+    const runDue = async () => {
+      await env.APPDATA_0!.prepare("UPDATE _jobs SET due_at = ? WHERE site_key = ? AND status = 'pending'").bind(Date.now() - 1000, key).run();
+      await runJobs(env);
+    };
+    const skips = async () => (await env.APPDATA_0!.prepare(`SELECT vals FROM "a_${key}" WHERE outcome = 'email_skipped'`).all<{ vals: string }>()).results.map((r) => JSON.parse(r.vals).reason as string);
+    return { ...s, publish, jobs, runDue, skips, key };
+  }
+
+  it("a new lead's follow-up runs a day later as a dry run, threaded, and shows on the Gmail page", async () => {
+    const x = await ready();
+    arrive(lead("a1"));
+    await tick();
+    expect((await x.jobs()).map((j) => j.status)).toEqual(["pending"]);
+    await x.runDue();
+    expect((await x.jobs()).map((j) => j.status)).toEqual(["done"]);
+    const [o] = await env.DB.prepare("SELECT * FROM outbox WHERE site_id = ?").bind(x.siteId).all<Record<string, string>>().then((r) => r.results);
+    expect(o).toMatchObject({ status: "dry_run", to_email: "leads@zillow.com", subject: "Following up", body: "Hi Grace Hopper, are you still looking?", thread_id: "t-a1", automation: "action:send_follow_up" });
+    await tick();
+    expect(g.sent).toHaveLength(0);
+    const page = await (await call("/app/connected/gmail", { as: x.me })).text();
+    expect(page).toContain("send_follow_up");
+    expect(page).toContain("emails as a dry run");
+  });
+
+  it("sends for real once turned live, in the lead's thread", async () => {
+    const x = await ready({ live: true });
+    arrive(lead("b1"));
+    await tick();
+    await x.runDue();
+    await tick();
+    expect(g.sent).toHaveLength(1);
+    expect(g.sent[0]!.threadId).toBe("t-b1");
+    const raw = atob(g.sent[0]!.raw.replace(/-/g, "+").replace(/_/g, "/"));
+    expect(raw).toContain("To: leads@zillow.com");
+    expect(raw).toContain("Subject: Following up");
+    // A second run of the job's action (a retry) doesn't send again.
+    await x.runDue();
+    await tick();
+    expect(g.sent).toHaveLength(1);
+  });
+
+  it("a reply stops the follow-up, and a reply asking to stop opts the sender out", async () => {
+    const x = await ready({ live: true });
+    arrive(lead("c1"));
+    await tick();
+    // The lead replies before the follow-up: it's skipped with the action's message.
+    arrive({ id: "c1-r", threadId: "t-c1", from: "Zillow <leads@zillow.com>", subject: "Re: New lead", body: "Please unsubscribe me.", internalDate: Date.now() + 2000 });
+    await tick();
+    await x.runDue();
+    expect(await x.jobs()).toEqual([expect.objectContaining({ status: "skipped", reason: "The lead replied." })]);
+    expect(g.sent).toHaveLength(0);
+    const out = await env.DB.prepare("SELECT email, by FROM optouts WHERE site_id = ?").bind(x.siteId).all().then((r) => r.results);
+    expect(out).toEqual([{ email: "leads@zillow.com", by: "formelab:reply" }]);
+    // Another lead from the same address: the opt-out stops it.
+    arrive(lead("c2"));
+    await tick();
+    await x.runDue();
+    expect((await x.jobs())[1]).toMatchObject({ status: "skipped", reason: "The lead opted out." });
+    // The owner sees the list and can take the address off it; nobody else can.
+    expect((await call(`/_api/admin/sites/${x.siteId}/optouts`, { as: OWNER })).status).toBe(404);
+    const list = await (await call(`/_api/admin/sites/${x.siteId}/optouts`, { as: x.me })).json<{ optouts: { email: string }[] }>();
+    expect(list.optouts.map((o) => o.email)).toEqual(["leads@zillow.com"]);
+    expect((await call(`/_api/admin/sites/${x.siteId}/optouts/${encodeURIComponent("leads@zillow.com")}`, { as: x.me, method: "DELETE" })).status).toBe(200);
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM optouts WHERE site_id = ?").bind(x.siteId).first<{ n: number }>())!.n).toBe(0);
+  });
+
+  it("an email that starts a new thread: a reply there asking to stop is noticed too", async () => {
+    const x = await ready({ live: true, newThread: true });
+    arrive(lead("n1"));
+    await tick();
+    await x.runDue();
+    await tick();
+    expect(g.sent).toHaveLength(1);
+    expect(g.sent[0]!.threadId).toBeUndefined();
+    arrive({ id: "n1-r", threadId: "t-new", from: "Zillow <leads@zillow.com>", subject: "Re: Following up", body: "Stop emailing me please.", internalDate: Date.now() + 3000 });
+    await tick();
+    expect(await env.DB.prepare("SELECT email, by FROM optouts WHERE site_id = ?").bind(x.siteId).all().then((r) => r.results)).toEqual([{ email: "leads@zillow.com", by: "formelab:reply" }]);
+  });
+
+  it("an email only goes into a thread the app already handled in that mailbox", async () => {
+    const x = await ready({ live: true });
+    arrive(lead("p1"));
+    await tick();
+    // Someone points the lead at another conversation in the owner's mailbox.
+    const { key } = x;
+    await env.APPDATA_0!.prepare(`UPDATE "t_${key}_leads" SET thread = 'private-thread'`).run();
+    await x.runDue();
+    await tick();
+    expect(g.sent).toHaveLength(0);
+    expect(await x.skips()).toEqual(["Not sent: that thread isn't one this app handled in that mailbox"]);
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM gmail_threads WHERE thread_id = 'private-thread'").first()).toEqual({ n: 0 });
+  });
+
+  it("the outbox never sends to an opted-out address, from an action or a Gmail reply step", async () => {
+    const x = await ready({ live: true });
+    arrive(lead("d1"));
+    await tick();
+    await x.runDue();
+    expect((await env.DB.prepare("SELECT status FROM outbox WHERE site_id = ?").bind(x.siteId).first<{ status: string }>())!.status).toBe("pending");
+    const { addOptOut } = await import("../src/appdata/sending");
+    await addOptOut(env, x.siteId, "LEADS@zillow.com", "Asked by phone", x.me);
+    await tick();
+    expect(g.sent).toHaveLength(0);
+    expect(await env.DB.prepare("SELECT status, error FROM outbox WHERE site_id = ?").bind(x.siteId).first()).toEqual({ status: "cancelled", error: "Opted out" });
+  });
+
+  it("an email whose mailbox can't send is skipped, the action still runs, and the owner is told", async () => {
+    const x = await ready({ send: false });
+    arrive(lead("e1"));
+    await tick();
+    await x.runDue();
+    expect((await x.jobs())[0]).toMatchObject({ status: "done" });
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM outbox WHERE site_id = ?").bind(x.siteId).first()).toEqual({ n: 0 });
+    expect(await x.skips()).toEqual(["Not sent: the app isn't allowed to send from it"]);
+  });
+
+  it("changing an action that emails needs the mailbox owner's approval again", async () => {
+    const x = await ready();
+    expect((await x.publish(RULES("Hello {{subject.name}}, a new text"))).status).toBe(200);
+    expect(await (await call("/app/connected/gmail", { as: x.me })).text()).toContain("Approve changes");
+    arrive(lead("f1"));
+    await tick();
+    // Nothing runs until the owner approves: no lead, no follow-up.
+    expect(await runs(x.siteId)).toEqual([]);
+    expect(await x.jobs()).toEqual([]);
+    const c = await mailbox(x.me);
+    // Approval of a stale page is refused; the page's current hash is accepted.
+    expect((await grant(x.me, c.id, x.siteId, { approve: "0".repeat(64) })).status).toBe(409);
+    expect((await grant(x.me, c.id, x.siteId, { approve: await shownHash(x.me, x.siteId) })).status).toBe(200);
+    arrive(lead("f2"));
+    await tick();
+    expect((await x.jobs()).map((j) => j.status)).toEqual(["pending"]);
+  });
+
+  it("an app without emailing actions keeps its earlier approval (no re-approval on deploy)", async () => {
+    const { automationsHash } = await import("../src/automationspec");
+    const { approvalHash, siteAutomations } = await import("../src/gmail");
+    const s = await setup();
+    const site = (await env.DB.prepare("SELECT * FROM sites WHERE id = ?").bind(s.siteId).first())!;
+    expect(await approvalHash(env, site as never)).toBe(await automationsHash(await siteAutomations(env, site as never)));
+  });
+});

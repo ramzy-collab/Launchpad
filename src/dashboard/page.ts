@@ -5,7 +5,7 @@ import { describeActivity, HIGH_VOLUME_ACTIONS, siteActivity, type AuditRow } fr
 import { GUEST } from "../usage";
 import { canPublishTo, listTokens } from "../auth";
 import type { AppEnv, User } from "../env";
-import { accessOfSite, getManageableSite, listNamespaces, listOwnSites, listSharedSites, type SiteView } from "../sites";
+import { accessOfSite, getManageableSite, listNamespaces, listOwnSites, listSharedSites, rulesOfSite, type SiteRow, type SiteView } from "../sites";
 import { rulesRequired } from "../rules";
 import { ago, escapeHtml as e } from "../util";
 import { ApiError } from "../errors";
@@ -24,7 +24,10 @@ import { csvDownload, responsesCsv } from "../responses";
 import { flagOnForOwner } from "../flags";
 import { appPreviewText } from "../share";
 import { peopleWithAccounts, pendingInvites, starredIds } from "../sharing";
+import type { GmailMailboxStatus, GmailProblem } from "../automations";
 import { appConnections, type AppConnections } from "../connections";
+import { listJobs } from "../appdata/jobs";
+import { listOptOuts } from "../appdata/sending";
 
 export const fmtTime = (ms: number | null) => (ms ? new Date(ms).toISOString().replace("T", " ").slice(0, 16) + " UTC" : "never");
 
@@ -167,6 +170,8 @@ export async function appActivityPage(c: Context<AppEnv>, id: string): Promise<R
 }
 
 /** Google Sheets' logo, from the services sprite's data. */
+export const GMAIL_LOGO = `<svg viewBox="0 0 24 24" width="28" height="28" aria-hidden="true"><path fill="#4285F4" d="M2 6.5 12 13l10-6.5V18a2 2 0 0 1-2 2h-2V9.8l-6 3.9-6-3.9V20H4a2 2 0 0 1-2-2z"/><path fill="#EA4335" d="M2 6.5V6a2 2 0 0 1 3.1-1.7L12 9l6.9-4.7A2 2 0 0 1 22 6v.5L12 13z"/></svg>`;
+
 export const SHEETS_LOGO = () => {
   const icon = SERVICE_ICONS.find(([name]) => name === "Google Sheets")!;
   return `<svg viewBox="0 0 48 48" aria-hidden="true"><rect width="48" height="48" rx="12" fill="${icon[1]}"/><path transform="translate(12 12)" fill="${icon[2]}" d="${icon[3]}"/></svg>`;
@@ -187,6 +192,44 @@ export function sheetItem(id: string, canEdit: boolean, title?: string): string 
   return `<li class="sheet-item" data-sheet="${e(id)}">${SHEETS_LOGO()}<a href="https://docs.google.com/spreadsheets/d/${encodeURIComponent(id)}/edit" target="_blank" rel="noopener">${e(title ?? id)}</a>${
     canEdit ? `<button type="button" class="secondary small" data-sheet-remove="${e(id)}" aria-label="Remove ${e(title ?? id)}">Remove</button>` : ""
   }</li>`;
+}
+
+/** What a Gmail status code means, in plain words (src/automations.ts gmailStatus). */
+const GMAIL_PROBLEM: Record<GmailProblem, string> = {
+  needs_reconnect: "Google stopped accepting Formelab's access to this mailbox. Reconnect it.",
+  backing_off: "Formelab couldn't reach this mailbox just now and tries again shortly.",
+  not_checked_yet: "Not checked in the last few minutes.",
+  automations_changed: "The app's automations changed. Approve them again before they run.",
+  not_in_background: "The app can't use this mailbox in the background, so its automations don't run.",
+};
+
+/** The Gmail row on an app's Connected apps tab: each mailbox the app may use, and whether new email reaches it. */
+function gmailRow(site: SiteView, mailboxes: GmailMailboxStatus[], isSiteOwner: boolean): string {
+  const working = mailboxes.length > 0 && mailboxes.every((m) => m.apps.every((a) => a.working));
+  const chip = working ? `<span class="chip ok">Working</span>` : `<span class="chip off">${mailboxes.length ? "Needs attention" : "No mailbox"}</span>`;
+  const fix = isSiteOwner ? `Fix it on <a href="/connected/gmail">Gmail</a>.` : `Ask ${e(site.ownerEmail)} to fix it.`;
+  const body = mailboxes.length
+    ? `<ul class="gmail-boxes">${mailboxes
+        .map((m) => {
+          const a = m.apps[0]!;
+          const state = a.working
+            ? `New email reaches this app's automations.${m.lastPollAt ? ` Last checked ${e(ago(m.lastPollAt))}.` : ""} ${a.send ? "It may send replies." : "It can't send replies."}`
+            : `${e(GMAIL_PROBLEM[a.problem!])} ${fix}`;
+          return `<li><strong>${e(m.account)}</strong>: ${state}</li>`;
+        })
+        .join("")}</ul>`
+    : `<span class="conn-note">This app has automations for new email, but no mailbox is connected to it, so they don't run. ${
+        isSiteOwner ? `Give it one on <a href="/connected/gmail">Gmail</a>.` : `Ask ${e(site.ownerEmail)} to give it one.`
+      }</span>`;
+  return `<div class="conn" data-conn="gmail">
+  <span class="conn-ic">${GMAIL_LOGO}</span>
+  <div class="conn-txt">
+    <strong>Gmail ${chip}</strong>
+    <span>Runs the app's automations on new email in ${isSiteOwner ? "your" : `${e(site.ownerEmail)}'s`} mailboxes, with nobody in the app.</span>
+    ${body}
+  </div>
+  ${isSiteOwner ? `<div class="conn-actions"><a class="ghost small" href="/connected/gmail" aria-label="Open Gmail">Open</a></div>` : ""}
+</div>`;
 }
 
 /** The app page's Connected apps tab: what this app is connected to (connected_apps flag). */
@@ -241,6 +284,7 @@ function connectionsPanel(site: SiteView, conns: AppConnections, opts: { isSiteO
   </div>
 </div>`);
   }
+  if (conns.gmail) rows.push(gmailRow(site, conns.gmail.mailboxes, opts.isSiteOwner));
   for (const k of conns.keys) {
     const where = k.hosts.length ? `Only ever sent to ${k.hosts.join(", ")}, never shown in the app or to people you share it with.` : "Saved before keys listed where they may be sent, so the app can't use it until it's saved again with its hosts.";
     rows.push(`<div class="conn" data-key="${e(k.name)}">
@@ -332,6 +376,15 @@ const ACCESS_DIALOGS = `<dialog id="dlg-rules" class="howto-dialog" aria-labelle
     <p id="dlg-public-text">Treat it as public: anyone they invite can open it.</p>
     <div class="dialog-actions"><button type="button" class="secondary" data-close>Cancel</button><button type="button" data-public-go>Publish anyway</button></div>
   </div>
+</dialog>
+<dialog id="dlg-schema" class="howto-dialog confirm" aria-labelledby="dlg-schema-title" aria-describedby="dlg-schema-text">
+  <div class="howto">
+    <h2 id="dlg-schema-title">This publish removes data</h2>
+    <p id="dlg-schema-text">The new formelab.json no longer has:</p>
+    <ul data-schema-lost></ul>
+    <p>Removed data is kept for 30 days. Publishing the old formelab.json again within that time brings it back.</p>
+    <div class="dialog-actions"><button type="button" class="secondary" data-close>Cancel</button><button type="button" data-schema-go>Remove and publish</button></div>
+  </div>
 </dialog>`;
 
 export function activitySentence(row: AuditRow, me: string): string {
@@ -390,6 +443,60 @@ function memberList(members: { email: string; role: string }[], canShare: boolea
     </dialog>`;
 }
 
+const JOB_STATUS: Record<string, string> = { done: "Done", skipped: "Skipped", failed: "Failed", cancelled: "Cancelled" };
+
+/** A button that calls the management API, then reloads (dashboard.js "api-call"). */
+const callBtn = (label: string, method: string, path: string, o: { body?: unknown; done: string; aria: string; id: string; confirm?: [string, string, string]; danger?: boolean }) =>
+  `<button type="button" class="secondary" id="${e(o.id)}" aria-label="${e(o.aria)}" data-action="api-call" data-method="${method}" data-path="${e(path)}"${o.body !== undefined ? ` data-body="${e(JSON.stringify(o.body))}"` : ""} data-done="${e(o.done)}"${
+    o.confirm ? ` data-confirm-title="${e(o.confirm[0])}" data-confirm-text="${e(o.confirm[1])}" data-confirm-yes="${e(o.confirm[2])}"${o.danger ? ' data-danger="true"' : ""}` : ""
+  }>${e(label)}</button>`;
+
+/**
+ * The Jobs tab (docs/specs/2026-12-06-scheduled-jobs.md, section 10): each job with its next run,
+ * pause and resume, the latest runs, and for the owner the app's opt-out list. Null for apps that
+ * have neither jobs nor actions that email.
+ */
+async function jobsPanel(c: Context<AppEnv>, row: SiteRow, isOwner: boolean): Promise<string | null> {
+  const rules = await rulesOfSite(c.env, row).catch(() => null);
+  const logic = rules && "records" in rules ? rules : null;
+  const emails = Object.values(logic?.actions ?? {}).some((a) => a.do.some((x) => x.email));
+  if (!logic || (!Object.keys(logic.jobs ?? {}).length && !emails)) return null;
+  const { jobs, recent } = await listJobs(ctxOf(c), row.id);
+  const base = `/sites/${encodeURIComponent(row.id)}`;
+  const jobRows = jobs
+    .map((j) => {
+      const facts = [j.schedule, j.waiting ? `${j.waiting} waiting` : "Nothing waiting", j.next ? `next ${fmtTime(j.next)}` : "", j.paused ? "Paused" : "", j.failures ? `${j.failures} failed in a row` : ""].filter(Boolean).join(". ");
+      return `<li><span class="cx-app-txt"><strong>${e(j.name)}</strong><span>${e(j.description)}</span><span class="muted">${e(facts)}.</span></span>
+        ${callBtn(j.paused ? "Resume" : "Pause", "PATCH", `${base}/jobs/${encodeURIComponent(j.name)}`, { id: `job-${j.name}`, aria: `${j.paused ? "Resume" : "Pause"} the job ${j.name}`, body: { paused: !j.paused }, done: j.paused ? "Resumed. Runs that are too late are skipped." : "Paused. Its runs wait until you resume it." })}</li>`;
+    })
+    .join("");
+  const runRows = recent
+    .slice(0, 20)
+    .map((x) => {
+      const r = x as { job: string; row_id: string; status: string; reason: string | null; updated_at: number };
+      return `<li><span>${e(r.job)} <span class="chip">${e(JOB_STATUS[r.status] ?? r.status)}</span>${r.reason ? ` <span class="muted">${e(r.reason)}</span>` : ""}</span><time>${e(fmtTime(r.updated_at))}</time></li>`;
+    })
+    .join("");
+  let optouts = "";
+  if (isOwner) {
+    const list = (await listOptOuts(c.env, c.get("user"), row.id)).optouts as { email: string; reason: string | null; by: string; at: number }[];
+    const items = list
+      .map(
+        (o, i) => `<li><span class="cx-app-txt"><strong>${e(o.email)}</strong><span class="muted">${e(o.by === "formelab:reply" ? "Replied asking to stop" : (o.reason ?? "Added by an action"))}, ${e(fmtTime(o.at))}</span></span>
+        ${callBtn("Remove", "DELETE", `${base}/optouts/${encodeURIComponent(o.email)}`, { id: `optout-${i}`, aria: `Take ${o.email} off the opt-out list`, done: "Removed. The app may email them again.", confirm: [`Email ${o.email} again?`, "Only do this if they asked to hear from you again.", "Remove"], danger: true })}</li>`,
+      )
+      .join("");
+    optouts = `<h2>Opt-outs</h2>
+  <p class="muted">The app never emails these addresses. Only you see this list.</p>
+  ${items ? `<ul class="cx-apps">${items}</ul>` : `<p class="muted">Nobody has opted out.</p>`}`;
+  }
+  return `<h2>Jobs</h2>
+  ${jobRows ? `<ul class="cx-apps">${jobRows}</ul>` : `<p class="muted">This app has no jobs. Its actions can still send email.</p>`}
+  <h2>Recent runs</h2>
+  ${runRows ? `<ul class="cx-log">${runRows}</ul>` : `<p class="muted">Nothing has run yet.</p>`}
+  ${optouts}`;
+}
+
 /** An app's own page: its name and share pill, then Sharing, Update and Activity tabs. */
 export async function appSettingsPage(c: Context<AppEnv>, id: string): Promise<Response> {
   const found = await manageable(c, id);
@@ -411,6 +518,7 @@ export async function appSettingsPage(c: Context<AppEnv>, id: string): Promise<R
   // The Connected apps tab is behind the connected_apps flag (admin panel → Features). They're the
   // owner's connections, so editors see the tab whenever the owner has the feature (read-only).
   const conns = c.get("features")?.has("connected_apps") || (await flagOnForOwner(c.env, "connected_apps", site.ownerEmail)) ? await appConnections(c.env, site) : null;
+  const jobs = await jobsPanel(c, row, mine).catch(() => null);
   const provider = UPDATE_ORDER.find((b) => keys[b]);
   const access = accessOf(site);
   const isPublic = !!site.publicUrl;
@@ -527,7 +635,7 @@ export async function appSettingsPage(c: Context<AppEnv>, id: string): Promise<R
 ${rulesWarn ? `<div class="pub-warn rules-warn" role="note">${ICON.alert()}<span>${rulesWarn}</span></div>` : ""}
 
 <div class="tabbar" role="tablist" aria-label="App settings">
-  ${tab("sharing", "Sharing", true)}${conns ? tab("connected", `Connected apps <span class="tab-badge" data-conn-count>${conns.count}</span>`) : ""}${tab("update", "Update")}${tab("activity", "Activity")}
+  ${tab("sharing", "Sharing", true)}${conns ? tab("connected", `Connected apps <span class="tab-badge" data-conn-count>${conns.count}</span>`) : ""}${jobs ? tab("jobs", "Jobs") : ""}${tab("update", "Update")}${tab("activity", "Activity")}
 </div>
 
 <section class="panel" id="panel-sharing" role="tabpanel" aria-labelledby="tab-sharing">
@@ -612,7 +720,10 @@ ${
 
 `
     : ""
-}<section class="panel" id="panel-update" role="tabpanel" aria-labelledby="tab-update" hidden>
+}${jobs ? `<section class="panel" id="panel-jobs" role="tabpanel" aria-labelledby="tab-jobs" hidden>
+  ${jobs}
+</section>
+` : ""}<section class="panel" id="panel-update" role="tabpanel" aria-labelledby="tab-update" hidden>
   ${updatePanel}
 </section>
 

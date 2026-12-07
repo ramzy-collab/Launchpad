@@ -1,3 +1,5 @@
+import { appDataHousekeeping, shards } from "./appdata/store";
+import { runJobs } from "./appdata/jobs";
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { ctxOf, managementApi } from "./api";
 import { identifyBearer, identifyBrowser } from "./auth";
@@ -266,7 +268,7 @@ webApp.get("/new", newAppPage);
 webApp.get("/spaces", spacesPage);
 webApp.get("/connect", connectPage);
 webApp.get("/connected", connectedPage);
-// Gmail connections and automations (behind the gmail flag; staging only for now).
+// Gmail connections and automations (behind the gmail flag, on staging and production; GMAIL_ALLOWED_DOMAINS only).
 const gmailFlag = async (c: Context<AppEnv>, next: () => Promise<void>) => {
   if (!c.get("features").has("gmail")) return notFoundPage();
   await next();
@@ -459,6 +461,12 @@ export default {
   /** Cron (staging: every minute): background automations. */
   async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     ctx.waitUntil(runScheduled(env));
+    // Scheduled jobs (docs/specs/2026-12-06-scheduled-jobs.md): due runs of every app with tables.
+    if (shards(env).length) ctx.waitUntil(runJobs(env, (p) => ctx.waitUntil(p)).catch((e) => console.error("jobs failed", e instanceof Error ? e.message : "")));
+    // Hourly: App Data's kept columns and tables, audit retention and row counts (src/appdata/store.ts).
+    if (Date.now() % 3_600_000 < 60_000 && shards(env).length) {
+      ctx.waitUntil(appDataHousekeeping(env).catch((e) => console.error("app data housekeeping failed", e instanceof Error ? e.message : "")));
+    }
   },
   async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(req.url);

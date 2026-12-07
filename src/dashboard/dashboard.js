@@ -66,6 +66,22 @@
           }, { once: true });
           pub.showModal();
         });
+      } else if (e.code === "confirm_schema" && d.confirm_schema && document.getElementById("dlg-schema")) {
+        // App Data: the new formelab.json removes tables or columns that hold data (owners only).
+        var sch = document.getElementById("dlg-schema");
+        var list = sch.querySelector("[data-schema-lost]");
+        list.textContent = "";
+        (d.lost || []).forEach(function (item) { var li = document.createElement("li"); li.textContent = item; list.appendChild(li); });
+        return new Promise(function (resolve, reject) {
+          var picked = false;
+          sch.querySelector("[data-schema-go]").onclick = function () { picked = true; sch.close(); };
+          sch.addEventListener("close", function () {
+            if (!picked) { e.quiet = true; reject(e); return; }
+            fd.set("confirm_schema", d.confirm_schema);
+            resolve(publishChecked(fd));
+          }, { once: true });
+          sch.showModal();
+        });
       }
       throw e;
     });

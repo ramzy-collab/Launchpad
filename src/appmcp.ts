@@ -8,6 +8,10 @@ import { CfWorkerJsonSchemaValidator } from "@modelcontextprotocol/sdk/validatio
 import { AuthorizationError, CimdFetchError, getOAuthApi, OAuthProvider, type ConsentDescription, type OAuthProviderOptions } from "@cloudflare/workers-oauth-provider";
 import type { Context } from "hono";
 import { z } from "zod";
+import { count as dbCount, get as dbGet, insert as dbInsert, openDb, remove as dbRemove, select as dbSelect, update as dbUpdate, visibleColumns, type Caller } from "./appdata/db";
+import { DEFAULT_TEXT_MAX, roleEntry, SYSTEM_COLUMNS, tableLevel, type Column, type Table } from "./appdata/schema";
+import { sortable } from "./appdata/store";
+import { actionLevel, grantInput, grantName, mayGrant, revokeInput, revokeName, runAction, runQuery, type Run } from "./appdata/actions";
 import { audit } from "./audit";
 import { getUser } from "./auth";
 import type { AppEnv, Env, User } from "./env";
@@ -122,6 +126,7 @@ const appMcpHandler = {
       who: { manages: access.manages, guest: false, email: user.email, role: access.role },
       client: initializing ?? props.client ?? userAgentClient(req),
       readOnly: props.access === "read",
+      tables: !("everyone" in rules) && !!rules.tables && (await flagOnForOwner(env, "app_tables", site.owner_email)),
       waitUntil: (p) => ctx.waitUntil(p),
     };
     if (initializing) ctx.waitUntil(recordMcpCall(env, { email: user.email, client: call.client, tool: "initialize", ok: true, ms: 0, siteId: site.id }).catch(() => {}));
@@ -144,6 +149,8 @@ interface AppCall {
   who: Who;
   client: string | null;
   readOnly: boolean;
+  /** The app declares tables and Tables (app_tables) is on for its owner. */
+  tables: boolean;
   waitUntil(p: Promise<unknown>): void;
 }
 
@@ -272,6 +279,236 @@ function recordTools(server: McpServer, a: AppCall, type: string, rule: RecordRu
   }
 }
 
+/** A column's input schema for AI tools, from its type and checks, so they see real validation. */
+function columnSchema(c: Column): z.ZodType {
+  let s: z.ZodType;
+  switch (c.type) {
+    case "text":
+      s = c.enum ? z.enum(c.enum as [string, ...string[]]) : z.string().max(c.max ?? DEFAULT_TEXT_MAX);
+      break;
+    case "email":
+      s = z.string().describe("An email address");
+      break;
+    case "integer":
+    case "real": {
+      let n = c.type === "integer" ? z.number().int() : z.number();
+      if (c.min !== undefined) n = n.min(c.min);
+      if (c.max !== undefined) n = n.max(c.max);
+      s = n;
+      break;
+    }
+    case "boolean":
+      s = z.boolean();
+      break;
+    case "timestamp":
+      s = z.union([z.number(), z.string()]).describe("Milliseconds since 1970, or a date and time like 2026-12-06T09:30:00Z");
+      break;
+    case "date":
+      s = z.string().describe("A date like 2026-12-06");
+      break;
+    case "ref":
+      s = z.string().describe(`The id of a ${c.table} row`);
+      break;
+    default:
+      s = z.any();
+  }
+  return s.nullable();
+}
+
+/**
+ * The tools for one table (docs/specs/2026-12-06-app-data-tables.md, section 10), as the caller's
+ * role allows when they connect; every call is checked again on the server. Columns from Gmail
+ * (source "gmail") never reach AI tools: not in results, filters or inputs.
+ */
+function tableTools(server: McpServer, a: AppCall, name: string, t: Table, generic: boolean) {
+  const caller: Caller = { who: a.who, via: "ai", client: a.client, actor: a.user.email };
+  const level = (op: "read" | "create" | "update" | "delete") => tableLevel(t, op, a.who);
+  const role = a.who.manages || !a.who.role ? null : a.who.role;
+  const visible = visibleColumns(t, caller).filter((c) => !(SYSTEM_COLUMNS as readonly string[]).includes(c));
+  const writable = visible.filter((c) => (t.columns[c]!.source ?? "user") === "user" && !roleEntry(t.readonly, role)?.includes(c));
+  const filterable = visible.filter((c) => t.columns[c]!.type !== "json");
+  const sortableCols = ["created_at", "updated_at", ...filterable.filter((c) => sortable(t, c))];
+  const groupable = filterable.filter((c) => t.columns[c]!.enum || t.columns[c]!.type === "boolean");
+  const ownNote = (op: "read" | "create" | "update" | "delete", verb: string) =>
+    level(op) === "own" ? ` Every call follows your role in the app at that moment; when you connected, your role${role ? ` (${role})` : ""} let you ${verb} only ${name} rows that are yours.` : "";
+  const open = () => openDb(a.env, a.site, a.rules);
+  const where = z
+    .record(z.string(), z.any())
+    .optional()
+    .describe(`Filters by column (all must match): a value, or an operator object like {"in": [...]}, {"gte": 5}, {"null": true}, {"prefix": "Ab"}. Columns: ${filterable.join(", ")}.`);
+
+  // A named query with the same name (search_leads) replaces the generated tool.
+  const replaced = (tool: string) => !("everyone" in a.rules) && !!a.rules.queries && Object.hasOwn(a.rules.queries, tool);
+  if (level("read") !== "none") {
+    if (!replaced(`search_${name}`)) server.registerTool(
+      `search_${name}`,
+      {
+        title: `Search ${name}`,
+        description: `Find ${name} rows in ${appSignInName(a.site)} you can see, newest first unless you sort. Results come in pages: pass next as after.${ownNote("read", "see")}`,
+        inputSchema: {
+          where,
+          order: z.array(z.string()).max(2).optional().describe(`Up to 2 columns to sort by, "-" first for descending. Sortable: ${sortableCols.join(", ")}.`),
+          limit: z.number().int().min(1).max(100).optional().describe("Rows per page (default 50)"),
+          after: z.string().optional().describe("The previous page's next"),
+        },
+        annotations: { readOnlyHint: true },
+      },
+      (args) =>
+        run(a, `search_${name}`, async () => {
+          const res = await dbSelect(await open(), caller, name, Object.fromEntries(Object.entries(args).filter(([, v]) => v !== undefined)));
+          return { note: UNTRUSTED, ...res };
+        }),
+    );
+    if (!replaced(`get_${name}`)) server.registerTool(
+      `get_${name}`,
+      { title: `Get a ${name} row`, description: `Read one ${name} row by its id.${ownNote("read", "see")}`, inputSchema: { id: z.string().describe("The row's id") }, annotations: { readOnlyHint: true } },
+      ({ id }) =>
+        run(a, `get_${name}`, async () => {
+          const row = await dbGet(await open(), caller, name, id);
+          if (!row) throw new ApiError(404, "not_found", `There's no ${name} row ${id} that you can see.`, `Find rows with search_${name}.`);
+          return { note: UNTRUSTED, row };
+        }),
+    );
+    if (!replaced(`count_${name}`)) server.registerTool(
+      `count_${name}`,
+      {
+        title: `Count ${name}`,
+        description: `Count the ${name} rows you can see that match, optionally grouped by a column (for a summary like rows per stage).${ownNote("read", "see")}`,
+        inputSchema: { where, ...(groupable.length ? { group: z.enum(groupable as [string, ...string[]]).optional().describe("Count per value of this column") } : {}) },
+        annotations: { readOnlyHint: true },
+      },
+      (args) => run(a, `count_${name}`, async () => ({ count: await dbCount(await open(), caller, name, Object.fromEntries(Object.entries(args).filter(([, v]) => v !== undefined))) })),
+    );
+  }
+  // Apps with actions give AI tools those instead of generic writes, unless "mcp": {"generic": true} (decision 2).
+  if (a.readOnly || !generic) return;
+  const values = (required: boolean) =>
+    z
+      .object(Object.fromEntries(writable.map((c) => {
+        const col = t.columns[c]!;
+        const schema = columnSchema(col);
+        return [c, required && col.required && col.default === undefined ? schema : schema.optional()];
+      })))
+      .strict();
+  if (level("create") !== "none") {
+    server.registerTool(
+      `create_${name}`,
+      {
+        title: `Add a ${name} row`,
+        description: `Add one ${name} row. The app and everyone using it see it right away. Only add rows when the user asked.${ownNote("create", "add")}`,
+        inputSchema: { values: values(true) },
+      },
+      ({ values: v }) => run(a, `create_${name}`, async () => dbInsert(await open(), caller, name, v)),
+    );
+  }
+  if (level("update") !== "none") {
+    server.registerTool(
+      `update_${name}`,
+      {
+        title: `Change a ${name} row`,
+        description: `Change some columns of one ${name} row; others stay as they are. Pass the row's _version as if_version to refuse the change if someone changed the row since you read it. Only change rows when the user asked.${ownNote("update", "change")}`,
+        inputSchema: { id: z.string().describe("The row's id"), values: values(false), if_version: z.number().int().optional().describe("The _version you read") },
+        annotations: { idempotentHint: true },
+      },
+      ({ id, values: v, if_version }) => run(a, `update_${name}`, async () => dbUpdate(await open(), caller, name, id, v, if_version)),
+    );
+  }
+  if (level("delete") !== "none") {
+    server.registerTool(
+      `delete_${name}`,
+      {
+        title: `Delete a ${name} row`,
+        description: `Delete one ${name} row. It can't be undone from here, and the app and everyone using it lose it right away. Only call this when the user asked to delete this exact row.${ownNote("delete", "delete")}`,
+        inputSchema: { id: z.string().describe("The row's id") },
+        annotations: { destructiveHint: true },
+      },
+      ({ id }) => run(a, `delete_${name}`, async () => dbRemove(await open(), caller, name, id)),
+    );
+  }
+}
+
+/** An input object's schema for AI tools, from action inputs or query params. */
+function inputSchema(fields: Record<string, Column & { description?: string }>) {
+  return Object.fromEntries(
+    Object.entries(fields).map(([k, f]) => {
+      let s = columnSchema(f);
+      if (f.description) s = s.describe(f.description);
+      return [k, f.required && f.default === undefined ? s : s.optional()];
+    }),
+  );
+}
+
+/**
+ * Actions, named queries and access grants as tools (docs/specs/2026-12-06-app-actions.md, 6.3),
+ * as the caller's role allows when they connect; every call is checked again on the server.
+ * Read-only connections get queries only.
+ */
+function logicTools(server: McpServer, a: AppCall) {
+  if ("everyone" in a.rules) return;
+  const logic = a.rules;
+  const caller: Caller = { who: a.who, via: "ai", client: a.client, actor: a.user.email };
+  const runOf = async (): Promise<Run> => ({ env: a.env, site: a.site, logic, a: await openDb(a.env, a.site, logic), caller, waitUntil: a.waitUntil });
+  const strip = (args: Record<string, unknown>, ...keys: string[]) => Object.fromEntries(Object.entries(args).filter(([k, v]) => v !== undefined && !keys.includes(k)));
+
+  for (const [name, q] of Object.entries(logic.queries ?? {})) {
+    const t = logic.tables?.[q.table];
+    if (!t || tableLevel(t, "read", a.who) === "none") continue;
+    server.registerTool(
+      name,
+      {
+        title: name.replace(/_/g, " "),
+        description: `${q.description} Only rows you can see in ${appSignInName(a.site)}.${q.count ? "" : " Results come in pages: pass next as after."}`,
+        inputSchema: { ...inputSchema(q.params ?? {}), ...(q.count ? {} : { after: z.string().optional().describe("The previous page's next") }) },
+        annotations: { readOnlyHint: true },
+      },
+      (args) =>
+        run(a, name, async () => {
+          const res = await runQuery(await runOf(), name, strip(args, "after"), { after: args.after });
+          return { note: UNTRUSTED, ...res };
+        }),
+    );
+  }
+  if (a.readOnly) return;
+  for (const [name, def] of Object.entries(logic.actions ?? {})) {
+    const level = actionLevel(def, caller);
+    if (level === "none") continue;
+    const own = level === "own" && def.subject ? ` You can run it only on ${def.input![def.subject]!.table} rows that are yours (every call follows your role at that moment).` : "";
+    server.registerTool(
+      name,
+      {
+        title: name.replace(/_/g, " "),
+        description: `${def.description}${own} Only run it when the user asked.${def.destructive ? " It can't be undone." : ""}`,
+        inputSchema: { ...inputSchema(def.input ?? {}), ...(def.idempotent ? { idempotency_key: z.string().max(200).optional().describe("Any text: a retry with the same key returns the first result instead of running again") } : {}) },
+        annotations: { readOnlyHint: false, destructiveHint: !!def.destructive, idempotentHint: !!def.idempotent },
+      },
+      (args) => run(a, name, async () => runAction(await runOf(), name, strip(args, "idempotency_key"), { idempotency_key: args.idempotency_key, confirm: true })),
+    );
+  }
+  for (const [tn, g] of Object.entries(logic.grants ?? {})) {
+    if (!mayGrant(g, caller)) continue;
+    server.registerTool(
+      grantName(tn),
+      {
+        title: `Share a ${tn} row`,
+        description: `Let one person in ${appSignInName(a.site)} see${g.level.includes("write") ? " (or change)" : ""} one ${tn} row as if it were theirs, for up to ${g.max_days} days. Only when the user asked.`,
+        inputSchema: inputSchema(grantInput(tn, g)),
+        annotations: { readOnlyHint: false, idempotentHint: true },
+      },
+      (args) => run(a, grantName(tn), async () => runAction(await runOf(), grantName(tn), strip(args))),
+    );
+    server.registerTool(
+      revokeName(tn),
+      {
+        title: `Stop sharing a ${tn} row`,
+        description: `Take back a ${tn} row shared with one person.`,
+        inputSchema: inputSchema(revokeInput(tn)),
+        annotations: { readOnlyHint: false, idempotentHint: true },
+      },
+      (args) => run(a, revokeName(tn), async () => runAction(await runOf(), revokeName(tn), strip(args))),
+    );
+  }
+}
+
 /** Apps whose rules let everyone do everything ({"everyone": "all"}) have no record types: general tools over all of their data. */
 function openTools(server: McpServer, a: AppCall) {
   const scope = { siteId: a.site.id };
@@ -349,6 +586,12 @@ function buildAppServer(a: AppCall): McpServer {
   );
   if ("everyone" in a.rules) openTools(server, a);
   else for (const [type, rule] of Object.entries(a.rules.records)) recordTools(server, a, type, rule);
+  if (a.tables && !("everyone" in a.rules)) {
+    const rules = a.rules;
+    const generic = rules.mcp?.generic ?? !Object.keys(rules.actions ?? {}).length;
+    for (const [name, t] of Object.entries(rules.tables ?? {})) tableTools(server, a, name, t, generic);
+    logicTools(server, a);
+  }
   return server;
 }
 

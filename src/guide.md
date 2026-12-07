@@ -688,6 +688,257 @@ app with rules, the rules decide who can change its data and `data_writes` no lo
 `formelab.kv.mine` isn't affected. An app made since access rules arrived that has no rules can't
 use shared data, Sheets or connectors at all: those calls fail with `rules_required`.
 
+<!-- flag:app_tables -->
+### Tables (`formelab.db`)
+
+For data with real structure (leads, listings, showings, notes) declare **tables** in
+`formelab.json` instead of kv records. Each table has typed columns, links to other tables, and
+access per role; the server checks every read and write, so a person only ever gets the rows and
+columns their role allows. An app can have both `records` and `tables` (they can't share a name).
+
+```json
+{
+"default_role": "agent",
+"manage_roles": ["admin"],
+"tables": {
+  "leads": {
+    "owner_column": "assigned_to",
+    "columns": {
+      "assigned_to":  { "type": "email" },
+      "stage":        { "type": "text", "enum": ["new", "contacted", "won", "lost"], "default": "new" },
+      "name":         { "type": "text", "required": true, "max": 120 },
+      "listing_id":   { "type": "ref", "table": "listings", "on_delete": "set_null" },
+      "last_contact": { "type": "timestamp" }
+    },
+    "indexes": [["stage"], ["assigned_to", "stage"]],
+    "access": { "read": { "admin": "all", "agent": "own" }, "create": { "admin": "all", "agent": "own" },
+                "update": { "admin": "all", "agent": "own" }, "delete": { "admin": "all" } },
+    "readonly": { "agent": ["assigned_to"] }
+  },
+  "listings": {
+    "columns": { "address": { "type": "text", "required": true }, "rent": { "type": "integer", "min": 0 } },
+    "access": { "read": { "admin": "all", "agent": "all", "guest": "all" }, "create": { "admin": "all" }, "update": { "admin": "all" } }
+  }
+}
+}
+```
+
+- **Names**: tables and columns use lowercase letters, digits and `_`, start with a letter, at most 40 characters. At most 30 tables, 60 columns each.
+- **Types**: `text` (`max`, default 2,000, at most 64 KB; `enum`; `pattern`), `email` (stored lower-case), `integer`, `real` (`min`, `max`), `boolean`, `timestamp` (milliseconds; ISO strings are converted), `date` (`2026-12-06`), `json` (at most 16 KB; can't be filtered or sorted), `ref` (the id of a row in `table`; `on_delete`: `restrict` (default), `cascade` or `set_null`). Options: `required`, `default`, `unique`.
+- **Every row has** `id`, `created_at`, `updated_at`, `created_by`, `updated_by` and `_version`. Formelab sets them; they can't be written.
+- **Access**: `read`, `create`, `update` and `delete`, each `all`, `own` or `none` per role; missing roles get `none`. The owner and editors get `all`. `own` needs `owner_column` (an `email` column: the row is that person's) or `owner_via` (a `ref` column: the row is yours when the row it links to is yours). `guest` (public link) can only read. `readonly` lists columns a role can't set; `hidden` lists columns a role never receives.
+- **Sorting** works on `created_at`, `updated_at`, `id`, and columns that start an index (links and `owner_column` get one automatically). Add `indexes` for what the app sorts or filters by most.
+
+```js
+const { rows, next } = await formelab.db.select("leads", {
+  where: { stage: { in: ["new", "contacted"] }, last_contact: { lt: Date.now() - 3 * 864e5 } },
+  order: ["-updated_at"],      // up to 2 columns; "-" for newest or largest first
+  limit: 50,                   // at most 200
+  after: cursor,               // the previous page's next (null on the last page)
+  include: { listing: "listing_id" },   // the linked row, or { from: "notes", by: "lead_id", limit: 5 } for rows that link here
+});
+const lead = await formelab.db.get("leads", id);                  // null if it doesn't exist or isn't theirs
+const total = await formelab.db.count("leads", { where: { stage: "new" } });
+const perStage = await formelab.db.count("leads", { group: "stage" });   // [{ stage: "new", count: 4 }, ...]
+const { row } = await formelab.db.insert("leads", { name: "Ada" });      // an agent's own row gets their email in assigned_to
+await formelab.db.update("leads", row.id, { stage: "contacted" }, { ifVersion: row._version });
+await formelab.db.delete("leads", row.id);
+await formelab.db.batch([{ insert: "notes", values: { lead_id: row.id, text: "Called" } }, { update: "leads", id: row.id, values: { stage: "won" } }]);  // all or nothing, at most 50
+const changes = await formelab.db.history("leads", row.id);       // owner and editors: who changed which columns when
+```
+
+- **Filters**: a value (equals), or operators `eq`, `ne`, `in` (at most 50), `lt`, `lte`, `gt`, `gte`, `null` (true or false), `prefix`; `or` takes up to 5 groups. At most 10 conditions.
+- **Errors** (`e.code`): `not_allowed` (the role can't), `bad_request` (names the column and the rule), `not_found`, `conflict` (`ifVersion` didn't match: read the row again), `duplicate` (a `unique` column), `in_use` (other rows link to it), `too_many_rows` (the app has 100,000 rows), `rate_limited` (120 calls a minute per person).
+- **Changing tables**: publish a new `formelab.json`. New tables, columns and indexes are added before the new version goes live. A new `required` column needs a `default` if the table has rows. Tighter rules (`max` down, an `enum` value removed, `required` added, `unique` added) are refused while existing rows don't fit. Changing a column's type or a link's target isn't supported yet: add a new column instead.
+- **Removing** a table or column that has data asks the app's owner first: publish answers `confirm_schema` with what would be lost; publish again with `confirm_schema` set to the code it gave only if they say yes. Removed data is kept 30 days, and publishing the old `formelab.json` again within that time brings it back.
+- **AI tools**: the app's address for AI tools gets `search_`, `get_`, `count_`, `create_`, `update_` and `delete_<table>` tools for what each person's role allows. Once the app declares actions (below), AI tools get those instead of `create_`, `update_` and `delete_`, unless `formelab.json` says `"mcp": {"generic": true}`.
+
+### Actions, queries and grants
+
+`own` access lets a role change whole rows. Most apps need narrower rules: an agent may move **their
+own** lead to an **allowed next stage**, and every change is logged. Declare these as **actions**:
+named operations the server runs for the app's screens (`formelab.actions.run`), its AI tools (one
+tool per action) and its automations, all with the same checks. An action writes as itself: a role
+with no `update` on a table can still run an action that changes it.
+
+```json
+{
+"default_role": "agent",
+"manage_roles": ["admin"],
+"timezone": "America/New_York",
+"tables": {
+  "leads": {
+    "owner_column": "assigned_to",
+    "columns": {
+      "assigned_to":  { "type": "email" },
+      "name":         { "type": "text", "max": 120 },
+      "stage":        { "type": "text", "enum": ["new", "contacted", "showing", "won", "lost"], "default": "new" },
+      "opted_out":    { "type": "boolean", "default": false },
+      "last_contact": { "type": "timestamp" }
+    },
+    "indexes": [["stage"]],
+    "access": { "read": { "admin": "all", "agent": "own" }, "create": { "admin": "all" }, "update": { "admin": "all" } }
+  },
+  "notes": {
+    "owner_via": "lead_id",
+    "columns": { "lead_id": { "type": "ref", "table": "leads", "on_delete": "cascade", "required": true }, "text": { "type": "text", "required": true } },
+    "access": { "read": { "admin": "all", "agent": "own" } }
+  }
+},
+"actions": {
+  "update_lead_stage": {
+    "description": "Move a lead to another pipeline stage.",
+    "input": {
+      "lead_id": { "type": "ref", "table": "leads", "required": true },
+      "stage":   { "type": "text", "enum": ["contacted", "showing", "won", "lost"], "required": true },
+      "reason":  { "type": "text", "max": 500 }
+    },
+    "roles": { "admin": "all", "agent": "own" },
+    "subject": "lead_id",
+    "require": [
+      { "transition": { "column": "stage", "to": "{{input.stage}}", "allowed": { "new": ["contacted", "lost"], "contacted": ["showing", "lost"], "showing": ["won", "lost"] } },
+        "message": "A lead can't move from {{subject.stage}} to {{input.stage}}." },
+      { "where": { "opted_out": false }, "message": "This lead opted out." },
+      { "input": { "stage": "lost" }, "then_required": ["reason"], "message": "Say why the lead was lost." }
+    ],
+    "do": [
+      { "update": "subject", "set": { "stage": "{{input.stage}}", "last_contact": "{{now}}" } },
+      { "insert": "notes", "values": { "lead_id": "{{input.lead_id}}", "text": "{{subject.stage}} to {{input.stage}}: {{input.reason}}" }, "if": { "input.reason": { "null": false } } }
+    ],
+    "audit": ["stage"],
+    "returns": { "lead": "subject" },
+    "idempotent": true
+  }
+},
+"queries": {
+  "search_leads": {
+    "description": "Find leads by stage or name.",
+    "table": "leads",
+    "params": { "stage": { "type": "text", "enum": ["new", "contacted", "showing", "won", "lost"] }, "name": { "type": "text", "max": 60 } },
+    "where": { "stage": "{{params.stage}}", "name": { "prefix": "{{params.name}}" } },
+    "order": ["-updated_at"]
+  },
+  "pipeline": { "description": "Leads per stage.", "table": "leads", "count": { "group": "stage" } }
+},
+"grants": { "leads": { "by": ["admin"], "level": ["read", "write"], "max_days": 30 } }
+}
+```
+
+- **`roles`**: `all`, `own` (only when the subject row is the person's, or shared with them by a grant) or `none`. The owner and editors get `all`. `"system": "all"` lets automations run it; an action whose only role is `system` is for automations alone (even the owner can't run it), and only such actions can write columns marked `"source": "gmail"` or `"system"`.
+- **`subject`**: the `ref` input naming the row the action is about. It's read with the person's access (someone else's row looks missing), and its values are `{{subject.<column>}}`, as they were before the action.
+- **`require`**, all must hold, at most 10: `transition` (allowed moves of an `enum` column), `where` (conditions on the subject, as in `formelab.db` filters), `exists` and `not_exists` (`{"table": "showings", "where": {...}}`, checked in the same all-or-nothing step as the writes, so two people can't both get through), `input` (with `then_required`: fields that become required). The table `members` (`email`, `role`) is the app's people, for checks like "the new assignee is an agent". Add `"for": ["agent"]` to apply one only to some roles. `message` is what the person or AI tool sees.
+- **`do`**, in order, at most 10, all or nothing: `update` (`"subject"`, or a table with `id`), `insert` (`as` names the row for `{{inserted.<as>.id}}` and `returns`), `upsert` (`on`: a `unique` column), `delete` (`"subject"` or a table with `id`; the action must say `"destructive": true`), `notify` (`to`: an email, a list, or `{"role": "admin"}`; `title`, `body`, `url`; sent after the change, never fails it). Any step can have `if` over `input.<field>` and `subject.<column>`. An insert into a table with `owner_column` gets the person's email there unless the step sets it.
+- **Values**: `{{input.<field>}}`, `{{subject.<column>}}`, `{{user.email}}`, `{{user.role}}`, `{{now}}` (milliseconds), `{{today}}` (a date in the app's `timezone`, UTC by default), `{{inserted.<as>.id}}`. A value that is one placeholder keeps its type; mixed text becomes text. Publish checks every name and that each value fits its column.
+- **`audit`** lists subject columns whose old and new values are kept in the row's history. Every run, and every refused one (`not_allowed`, `precondition_failed`, `conflict`), is logged under `action:<name>`.
+- **`returns`**: `"subject"` (the row as the person may see it now), `"inserted.<as>"`, a placeholder or a fixed value; or an object of those.
+- **`idempotent`**: callers may pass a key; a repeat with the same key within a day returns the first result instead of running again.
+- Limits: 40 actions, 20 queries, 15 inputs per action. Names can't be the same as a tool Formelab makes (`create_leads`, `list_lead`, ...), except that a query named `search_<table>`, `get_<table>` or `count_<table>` replaces that tool for AI tools. The `schedule`, `cancel`, `email` and `optout` steps are under Scheduled jobs below.
+
+```js
+const { result } = await formelab.actions.run("update_lead_stage", { lead_id: id, stage: "contacted" });
+await formelab.actions.run("delete_lead", { lead_id: id }, { confirm: true });  // destructive actions need confirm, after asking the person
+await formelab.actions.run("update_lead_stage", input, { idempotencyKey: "retry-1" });
+const { rows, next } = await formelab.queries.run("search_leads", { stage: "new" }, { after: cursor });  // a left-out param drops its condition
+const { count } = await formelab.queries.run("pipeline");  // [{ stage: "new", count: 4 }, ...]
+await formelab.actions.run("grant_leads_access", { id, email: "cover@example.com", level: "write", days: 7, reason: "Holiday" });
+await formelab.actions.run("revoke_leads_access", { id, email: "cover@example.com" });
+const shared = await formelab.db.grants("leads", id);  // who the row is shared with now (the roles in "by", owner and editors)
+```
+
+- **Errors** (`e.code`): `not_allowed`, `not_found` (the subject isn't there or isn't theirs), `invalid_input` (names the field in `e.details.field`), `precondition_failed` (the `message`), `conflict` (the row changed while the action ran: run it again), `confirm_required`, plus the table errors above.
+- **Queries** run with the person's read access (an agent's `search_leads` only sees their leads). `where` values may use `{{params.<name>}}`, `{{user.email}}`, `{{now}}` and `{{today}}`. They can't filter or sort on Gmail columns.
+- **Grants** let the roles in `by` (and the owner and editors) share one row of a table that has an `owner_column` with one person who can open the app, for up to `max_days`: `read` lets them see it, `write` also lets them run `own` actions on it. A person with `own` read can share only rows that are their own.
+
+### Scheduled jobs and email
+
+A **job** is one of the app's actions, run later by Formelab with nobody in the app: once for a row
+(a follow-up a day after a new lead, a reminder before a showing) or on a schedule (a weekday sweep,
+a morning digest). Actions schedule and cancel jobs, and can email people through the owner's
+connected Gmail.
+
+```json
+{
+"default_role": "agent",
+"manage_roles": ["admin"],
+"timezone": "America/New_York",
+"tables": {
+  "leads": {
+    "owner_column": "assigned_to",
+    "columns": {
+      "assigned_to": { "type": "email" },
+      "name":        { "type": "text", "max": 120 },
+      "email":       { "type": "email", "source": "gmail" },
+      "thread":      { "type": "text", "max": 64, "source": "gmail" },
+      "stage":       { "type": "text", "enum": ["new", "contacted", "won", "lost"], "default": "new" },
+      "stale":       { "type": "boolean", "default": false }
+    },
+    "indexes": [["stage"]],
+    "access": { "read": { "admin": "all", "agent": "own" } }
+  }
+},
+"actions": {
+  "add_lead": {
+    "description": "Add a lead and follow up in a day.",
+    "input": { "name": { "type": "text", "required": true, "max": 120 } },
+    "roles": { "admin": "all", "agent": "all" },
+    "do": [
+      { "insert": "leads", "values": { "name": "{{input.name}}" }, "as": "lead" },
+      { "schedule": "lead_follow_up", "subject": "{{inserted.lead.id}}", "in": "P1D" }
+    ],
+    "returns": { "lead": "inserted.lead" }
+  },
+  "send_follow_up": {
+    "description": "Email the lead once, if they're still new.",
+    "input": { "lead_id": { "type": "ref", "table": "leads", "required": true } },
+    "roles": { "system": "all" },
+    "subject": "lead_id",
+    "require": [
+      { "where": { "stage": "new" }, "message": "The lead moved on." },
+      { "not_optedout": "{{subject.email}}", "message": "The lead opted out." }
+    ],
+    "do": [
+      { "email": { "from": "{{subject.assigned_to}}", "to": "{{subject.email}}", "subject": "Still looking?", "body": "Hi {{subject.name}}, are you still interested?", "thread": "{{subject.thread}}" } },
+      { "update": "subject", "set": { "stage": "contacted" } }
+    ]
+  },
+  "mark_won": {
+    "description": "Mark a lead won. Stops its follow-up.",
+    "input": { "lead_id": { "type": "ref", "table": "leads", "required": true } },
+    "roles": { "admin": "all", "agent": "own" },
+    "subject": "lead_id",
+    "do": [
+      { "update": "subject", "set": { "stage": "won" } },
+      { "cancel": "*", "subject": "{{subject.id}}" }
+    ]
+  },
+  "flag_stale": {
+    "description": "Flag a lead that is still new.",
+    "input": { "lead_id": { "type": "ref", "table": "leads", "required": true } },
+    "roles": { "system": "all" },
+    "subject": "lead_id",
+    "do": [{ "update": "subject", "set": { "stale": true } }]
+  }
+},
+"queries": {
+  "waiting_leads": { "description": "New leads not flagged yet.", "table": "leads", "where": { "stage": "new", "stale": false } }
+},
+"jobs": {
+  "lead_follow_up": { "description": "Email a new lead a day later.", "action": "send_follow_up", "subject": "leads", "late": "PT6H" },
+  "stale_sweep": { "description": "Flag leads still new, weekday mornings.", "action": "flag_stale", "every": "weekday", "at": "08:00", "for_each": { "query": "waiting_leads", "max": 500 } }
+}
+}
+```
+
+- **Jobs**: `action` (it must give `"system": "all"`), `description` (the owner sees it). A job without `every` is **one-off**: `subject` is the table of its action's subject, and it runs when an action schedules it for a row. A **repeating** job has `every` (`day`, `weekday`, `monday` … `sunday`, or `hour`) and `at` (`"08:00"` in the app's `timezone`, or `":15"` with `hour`); with `for_each` (a query listing the action's subject table, `max` rows, at most 1,000) it runs the action once per row. `input` gives fixed values for the action's other inputs. `late` (default `PT6H`, at most `P7D`): a run that couldn't start until later than that is skipped. At most 20 jobs.
+- **`schedule`** step: `{"schedule": "<job>", "subject": "{{…}}", "in": "P1D"}`, or `"at": "{{subject.starts_at}}"` with an optional `"before": "PT2H"`; `input` gives the job's action other inputs, filled in now. One waiting run per job and row: scheduling again moves it. Delays are 1 minute to 365 days.
+- **`cancel`** step: `{"cancel": "<job>", "subject": "{{…}}"}`, or `"cancel": "*"` for all of the row's jobs. Deleting a row cancels its jobs. `schedule` and `cancel` are part of the action's all-or-nothing step; at most 5 per action. An `own` person can only schedule or cancel jobs for their own rows.
+- **When a job runs**, its action's `require` checks are made against the data as it is then. If one doesn't hold, or the row is gone, the run is skipped with that reason. So a reply, a stage change or an opt-out stops a follow-up without anything else to declare. Failed runs are tried 3 times; 10 failures in a row pause the job and email the owner.
+- **`email`** step: `from` (a Gmail mailbox the app's owner connected and allowed this app to send from), `to`, `subject`, `body`, and `thread` to reply in a thread the app already handled in that mailbox (any other thread is skipped). The email is never sent by the action: it goes to the Gmail page's outbox as a dry run until the owner turns that action to Send for real, and the owner approves the app's actions that email (again after each change). If the mailbox isn't connected or allowed, the email is skipped and the action still succeeds. Columns from Gmail can be `to` and `thread`; in `subject` and `body` only in actions for automations and jobs alone.
+- **Opt-outs**: the app never emails an address on its opt-out list. `{"optout": "{{subject.email}}"}` adds one; `{"not_optedout": "{{subject.email}}"}` is a `require` check. A reply in one of the app's threads that asks to stop ("unsubscribe", "remove me", ...) adds the sender automatically. The owner sees the list in the app's Jobs tab and can take an address off it.
+- **Owners and editors** see each job's next run and recent runs in the app's **Jobs** tab, and can pause and resume a job there. Publishing a version without a job cancels its waiting runs; Activity says how many.
+- Jobs run within about a minute of their time, at most 20,000 a day per app.
+<!-- /flag:app_tables -->
+
 <!-- flag:gmail -->
 ### Automations (Gmail)
 
@@ -715,7 +966,11 @@ Formelab's Connected apps → Gmail page and lets the app use the mailbox. Decla
 - `on`: `gmail.message` (a new email) or `gmail.reply` (a later email in a thread this app handled).
 - `match`: patterns (case-insensitive regular expressions) on `from`, `to`, `subject`, `body`; all must match. The first matching automation runs.
 - `extract`: a name and a pattern with one group; the group's text becomes `{{name}}`.
-- `save.key` must start with `gmail:`. Records made from email are kept apart: AI tools can't read them. `merge` keeps the record's other fields; `append` adds to a list (the last 100).
+- `save.key` must start with `gmail:`. Records made from email are kept apart: AI tools can't read, change or delete them. Only automations create them: the app (`formelab.kv.set`) may change or delete one, as its access rules allow, but creating a new `gmail:` key fails with `gmail_key_reserved`. `merge` keeps the record's other fields; `append` adds to a list (the last 100).
+- Keep what people and AI tools work on (stage, notes, who it's assigned to) in the app's own records, like `lead:<thread id>`, holding the email record's thread id rather than copies of what the email said. AI tools can then work with those records; don't copy email content into them.
+- Automations handle email that arrives after the owner gives the app the mailbox. Email already in the mailbox isn't handled, and there's no import of older email yet.
+- If an automation can't save a record (the app has 1,000 records already, or the record is over 64 KB), the run fails at once and the owner gets an email. An automation whose runs fail 10 times in a row pauses itself, and the owner gets an email too.
+- To check from an AI tool that Gmail is working, use `whoami` on the Formelab connector: `gmail.mailboxes` lists each connected mailbox and, for each app, `working` (new email reaches its automations) or a `problem`: `needs_reconnect`, `backing_off`, `not_checked_yet`, `automations_changed` or `not_in_background`.
 - `reply` answers in the thread, once per `once_per`. Replies are dry runs (shown on the Gmail page, not sent) until the owner turns sending on for the automation.
 - When the automations change, the owner approves them again on the Gmail page before they run.
 - Patterns can't repeat a group that already repeats, like `(a+)+`.
@@ -723,6 +978,10 @@ Formelab's Connected apps → Gmail page and lets the app use the mailbox. Decla
 - Placeholders: your extracted names, `{{message.subject}}`, `{{message.from}}`, `{{message.from_email}}`, `{{message.from_name}}`, `{{message.to}}`, `{{message.cc}}`, `{{message.date}}`, `{{message.internal_date}}` (ms), `{{message.snippet}}`, `{{message.body}}`, `{{message.thread_id}}`, `{{message.id}}`, `{{message.message_id}}`, `{{message.in_reply_to}}`, `{{message.references}}`, `{{mailbox}}` (the receiving address) and `{{mailbox_user}}` (the person whose mailbox it is). Gmail's thread and message ids belong to one mailbox only.
 - `match.mailbox` matches the receiving address, to route by mailbox.
 - Read the saved records in the app with `formelab.kv.list("gmail:lead:")`, and give them an access rule like any record.
+<!-- flag:app_tables -->
+- **Running an action** instead: `"action": {"name": "create_lead_from_email", "input": {"thread": "{{message.thread_id}}", "name": "{{name}}"}}`. The action must give `"system": "all"`. Inputs are converted to their type like table values; the email's own text only goes into inputs marked `"source": "gmail"` (in an action for automations alone). If one of its `require` checks doesn't hold, the run ends normally without changes; anything else it refuses fails the run and the owner gets an email.
+- **Saving into a table** instead: `"save": {"table": "leads", "upsert_on": "thread", "values": {"thread": "{{message.thread_id}}", "name": "{{name}}", "last_email": "{{message.body}}"}}`. With `upsert_on` (a `unique` column, set to exactly `{{message.thread_id}}`, which senders can't choose), a later email in the same thread updates that row (only the columns given); without it, every email adds a row. Values are converted to the column's type (`"1,200"` becomes 1200, `"yes"` true, `""` empty). The email's own text (`{{message.body}}`, `{{message.snippet}}`) may only go into columns marked `"source": "gmail"`, which AI tools never see and the app can't change. Rows show `formelab:automation:<name>` in `created_by`. A value the table refuses fails the run at once, and the owner gets an email.
+<!-- /flag:app_tables -->
 
 #### Each person's own mailbox
 

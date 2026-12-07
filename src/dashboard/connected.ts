@@ -15,7 +15,7 @@ import { siteName } from "../sites";
 import { sheetsConfigured, sheetsStatus } from "../sheets";
 import { ago, escapeHtml as e, parseJsonArray } from "../util";
 import { AI_LOGOS } from "./logos";
-import { connectorLogo, fmtTime, SHEETS_LOGO, shell } from "./page";
+import { connectorLogo, fmtTime, GMAIL_LOGO, SHEETS_LOGO, shell } from "./page";
 import { SERVICE_ICONS, SPRITE_URL } from "./services";
 
 const on = (c: Context<AppEnv>) => !!c.get("features")?.has("connected_apps");
@@ -419,7 +419,6 @@ ${
 // Gmail (behind the gmail flag): mailboxes, what each app may do with them, emails and runs.
 // ---------------------------------------------------------------------------
 
-const GMAIL_LOGO = `<svg viewBox="0 0 24 24" width="28" height="28" aria-hidden="true"><path fill="#4285F4" d="M2 6.5 12 13l10-6.5V18a2 2 0 0 1-2 2h-2V9.8l-6 3.9-6-3.9V20H4a2 2 0 0 1-2-2z"/><path fill="#EA4335" d="M2 6.5V6a2 2 0 0 1 3.1-1.7L12 9l6.9-4.7A2 2 0 0 1 22 6v.5L12 13z"/></svg>`;
 const GMAIL_OUTCOME: Record<string, [boolean, string]> = {
   connected: [true, "Gmail is connected. Choose which apps may use it below."],
   reconnected: [true, "Gmail is reconnected."],
@@ -472,7 +471,7 @@ export async function gmailPage(c: Context<AppEnv>): Promise<Response> {
           const use = g.read && g.background;
           const changed = use && g.hash !== a.hash;
           const state = changed
-            ? "Its automations changed since you allowed them. Nothing runs until you approve."
+            ? "Its automations or emails changed since you allowed them. Nothing runs or sends until you approve."
             : !use
               ? "Not using this mailbox"
               : g.send && m.canSend
@@ -481,7 +480,7 @@ export async function gmailPage(c: Context<AppEnv>): Promise<Response> {
                   ? "Reads new mail. It can't send: Google sending is off for this mailbox, choose Allow sending."
                   : "Reads new mail in the background. It can't send replies.";
           return `<li><span class="cx-app" aria-hidden="true">${e((a.title[0] ?? "?").toUpperCase())}</span><span class="cx-app-txt"><strong>${e(a.title)}</strong><span>${state}</span></span>
-          ${changed ? apiBtn("Approve changes", "PUT", path, { focus: "use", aria: `Approve changes for ${a.title}`, cls: "cta", body: { approve: a.hash }, done: "Approved. New mail is handled again.", confirm: [`Approve ${a.title}'s new automations?`, "Check them in its formelab.json first: they decide what is saved and who replies go to.", "Approve"] }) : ""}
+          ${changed ? apiBtn("Approve changes", "PUT", path, { focus: "use", aria: `Approve changes for ${a.title}`, cls: "cta", body: { approve: a.hash }, done: "Approved. New mail is handled again.", confirm: [`Approve ${a.title}'s changes?`, "Check its automations and actions that email in its formelab.json first: they decide what is saved and who emails go to.", "Approve"] }) : ""}
           ${
             use
               ? apiBtn("Stop", "PUT", path, { focus: "use", aria: `Stop ${a.title} using this mailbox`, body: { read: false, send: false, background: false }, done: "The app no longer uses this mailbox." })
@@ -514,11 +513,14 @@ export async function gmailPage(c: Context<AppEnv>): Promise<Response> {
       a.automations
         .map((x) => {
           const path = `/gmail/apps/${encodeURIComponent(a.id)}/automations/${encodeURIComponent(x.name)}`;
+          const isAction = x.on === "action";
+          const label = isAction ? x.name.slice(7) : x.name;
+          const what = isAction ? "emails" : "replies";
           const canReply = o.mailboxes.some((m) => m.canSend && m.grants.some((g) => g.siteId === a.id && g.send));
-          const replies = x.mode !== "live" ? "replies as a dry run" : !o.liveSending ? "set to send for real, but sending is turned off, so replies stay dry runs" : canReply ? "replies for real" : "set to send for real, but the app can't send yet (see Apps above), so replies stay dry runs";
-          return `<li><span class="cx-app-txt"><strong>${e(a.title)}: ${e(x.name)}</strong><span>${x.on === "gmail.reply" ? "On replies" : "On new emails"}${x.replies ? `, ${replies}` : ""}${x.paused ? ", paused" : ""}${x.failures ? `, ${x.failures} failed in a row` : ""}</span></span>
-          ${x.replies && o.liveSending ? apiBtn(x.mode === "live" ? "Back to dry run" : "Send for real", "PATCH", path, { focus: "mode", aria: `${x.mode === "live" ? "Back to dry run" : "Send for real"}: ${x.name} in ${a.title}`, body: { mode: x.mode === "live" ? "dry_run" : "live" }, done: "Saved.", ...(x.mode === "live" ? {} : { confirm: [`Send real emails from ${x.name}?`, "Its replies go out from your mailbox from now on.", "Send for real"] as [string, string, string] }) }) : ""}
-          ${apiBtn(x.paused ? "Resume" : "Pause", "PATCH", path, { focus: "pause", aria: `${x.paused ? "Resume" : "Pause"} ${x.name} in ${a.title}`, body: { paused: !x.paused }, done: x.paused ? "Resumed." : "Paused." })}</li>`;
+          const replies = x.mode !== "live" ? `${what} as a dry run` : !o.liveSending ? `set to send for real, but sending is turned off, so ${what} stay dry runs` : canReply ? `${what} for real` : `set to send for real, but the app can't send yet (see Apps above), so ${what} stay dry runs`;
+          return `<li><span class="cx-app-txt"><strong>${e(a.title)}: ${e(label)}</strong><span>${x.on === "gmail.reply" ? "On replies" : isAction ? "Action, when someone or a job runs it" : "On new emails"}${x.replies ? `, ${replies}` : ""}${x.paused ? ", paused" : ""}${x.failures ? `, ${x.failures} failed in a row` : ""}</span></span>
+          ${x.replies && o.liveSending ? apiBtn(x.mode === "live" ? "Back to dry run" : "Send for real", "PATCH", path, { focus: "mode", aria: `${x.mode === "live" ? "Back to dry run" : "Send for real"}: ${label} in ${a.title}`, body: { mode: x.mode === "live" ? "dry_run" : "live" }, done: "Saved.", ...(x.mode === "live" ? {} : { confirm: [`Send real emails from ${label}?`, `Its ${what} go out from your mailbox from now on.`, "Send for real"] as [string, string, string] }) }) : ""}
+          ${isAction ? "" : apiBtn(x.paused ? "Resume" : "Pause", "PATCH", path, { focus: "pause", aria: `${x.paused ? "Resume" : "Pause"} ${x.name} in ${a.title}`, body: { paused: !x.paused }, done: x.paused ? "Resumed." : "Paused." })}</li>`;
         })
         .join(""),
     )

@@ -129,18 +129,41 @@
     })(),
     // Who uses the app and their role (formelab.json): for the owner, editors and manage_roles.
     // Adding someone lets them open the app; nobody gets an email, so share the app's address yourself.
+    // Tables (formelab.json "tables"): the server checks every read and write against the access rules.
+    db: (function () {
+      function q(op, b, k) { return call("POST", "db/" + op, b).then(function (r) { return k ? r[k] : r; }); }
+      function w(x, o) { if (o && o.ifVersion !== undefined) x.ifVersion = o.ifVersion; return q("write", { writes: [x], single: true }, "results").then(function (r) { return r[0]; }); }
+      return {
+        select: function (t, o) { return q("select", { table: t, query: o || {} }); },
+        get: function (t, id, o) { return q("get", { table: t, id: id, query: o || {} }, "row"); },
+        count: function (t, o) { return q("count", { table: t, query: o || {} }, "count"); },
+        history: function (t, id) { return q("history", { table: t, id: id }, "changes"); },
+        insert: function (t, v) { return w({ insert: t, values: v }); },
+        update: function (t, id, v, o) { return w({ update: t, id: id, values: v }, o); },
+        "delete": function (t, id, o) { return w({ "delete": t, id: id }, o); },
+        batch: function (ws) { return q("write", { writes: ws }, "results"); },
+        grants: function (t, id) { return call("POST", "grants/" + enc(t), { id: id }).then(function (r) { return r.grants; }); }
+      };
+    })(),
+    // Actions and named queries (formelab.json): the server checks who may run them and does all of it or nothing.
+    actions: {
+      run: function (n, input, o) {
+        o = o || {};
+        return call("POST", "actions/" + enc(n), { input: input || {}, idempotency_key: o.idempotencyKey, confirm: o.confirm === true });
+      }
+    },
+    queries: {
+      run: function (n, p, o) { o = o || {}; return call("POST", "queries/" + enc(n), { params: p || {}, after: o.after, limit: o.limit }); }
+    },
     roles: {
       list: function () { return call("GET", "roles"); },
       set: function (email, role) { return call("PUT", "roles/" + enc(email), { role: role }); },
       remove: function (email) { return call("DELETE", "roles/" + enc(email)); }
     },
-    // The signed-in person's own Gmail for this app ("mailboxes" in formelab.json). Never anyone else's.
+    // The signed-in person's own Gmail ("mailboxes"); open() goes to Formelab's page for it.
     gmail: {
       status: function () { return call("GET", "gmail"); },
-      // Formelab's page on this app's address: connect, allow sending, approve, disconnect. Comes back to returnTo.
-      open: function (returnTo) {
-        location.assign("/_platform/gmail?return=" + enc(returnTo || location.pathname + location.search));
-      }
+      open: function (r) { location.assign("/_platform/gmail?return=" + enc(r || location.pathname + location.search)); }
     },
     // Form answers: anyone who can open the app sends them; only its owner and editors list them.
     responses: {

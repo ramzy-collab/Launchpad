@@ -1,5 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { geminiStatus } from "./gemini";
+import { gmailStatus } from "./automations";
 import { sheetsStatus } from "./sheets";
 import { authSentence, listConnectors } from "./connectors";
 import { enabledFlags, flagOn, withFlags } from "./flags";
@@ -93,9 +94,17 @@ export function buildServer(ctx: Ctx, beforeTools?: (server: McpServer) => void,
 
   server.registerTool(
     "whoami",
-    { description: "Show the account this token acts as, which connected apps (like Google Gemini) its apps can use, and its custom connectors.", annotations: { readOnlyHint: true } },
+    {
+      description:
+        "Show the account this token acts as, which connected apps (like Google Gemini) its apps can use, and its custom connectors. " +
+        "With Gmail on, also each connected mailbox and, per app, whether new email reaches the app's automations now (working) or why not (problem). Never tokens or email content.",
+      annotations: { readOnlyHint: true },
+    },
     () =>
-      run(async () => ({
+      run(async () => {
+        const gmailOn = await flagOn(ctx.env, "gmail", ctx.user);
+        const mailboxes = gmailOn ? await gmailStatus(ctx.env, ctx.user.email) : [];
+        return {
         email: ctx.user.email,
         name: ctx.user.name,
         isAdmin: ctx.user.isAdmin,
@@ -104,11 +113,15 @@ export function buildServer(ctx: Ctx, beforeTools?: (server: McpServer) => void,
               connectedApps: {
                 gemini: (await geminiStatus(ctx.env, ctx.user.email)).connected,
                 googleSheets: (await sheetsStatus(ctx.env, ctx.user.email)).connected,
+                ...(gmailOn ? { gmail: mailboxes.some((m) => m.status === "active") } : {}),
               },
               // Their custom connectors, by the name apps use. Keys are never shown.
               connectors: (await listConnectors(ctx.env, ctx.user.email)).map((k) => ({ name: k.name, label: k.label, description: k.description, hosts: k.hosts, sends: authSentence(k) })),
             } : {}),
-      })),
+        // Gmail connections and their health (gmail flag): the person's own mailboxes, no content.
+        ...(gmailOn ? { gmail: { mailboxes: mailboxes.map(({ apps, ...m }) => ({ ...m, apps: apps.map(({ siteId: _, ...a }) => a) })) } } : {}),
+        };
+      }),
   );
 
   server.registerTool(
@@ -143,7 +156,8 @@ export function buildServer(ctx: Ctx, beforeTools?: (server: McpServer) => void,
         "that shows what the app is, named by <meta property=\"og:image\" content=\"share.svg\"> (or an inline data:image/svg+xml URI); see the guide's \"Link previews\". " +
         "If the app saves data or uses Google Sheets or connectors, include a formelab.json with its access rules (the guide's \"Access rules\"), asking the person who should see and change each kind of record first; " +
         "a new app without one fails with rules_required, and a broken one with rules_invalid. If publish answers confirm_public, tell the person what it says and ask; " +
-        "publish again with confirm_public: true only if they say yes.",
+        "publish again with confirm_public: true only if they say yes. Likewise, if publish answers confirm_schema (the new formelab.json removes tables or columns that hold data), " +
+        "tell the person what would be removed and ask; publish again with confirm_schema set to the code it gave only if they say yes.",
       inputSchema: {
         html: z.string().optional().describe("Complete HTML document for a single-file app"),
         zip_base64: z.string().optional().describe("Base64-encoded .zip with index.html at its root"),
@@ -172,6 +186,10 @@ export function buildServer(ctx: Ctx, beforeTools?: (server: McpServer) => void,
           .boolean()
           .optional()
           .describe("Only after the person said yes to publishing anyway, when publish answered confirm_public. Never set it on your own."),
+        confirm_schema: z
+          .string()
+          .optional()
+          .describe("Only after the app's owner said yes to removing the data a publish named, when publish answered confirm_schema: the code it gave. Never set it on your own."),
       },
     },
     (args) =>
@@ -189,6 +207,7 @@ export function buildServer(ctx: Ctx, beforeTools?: (server: McpServer) => void,
           dataWrites: args.data_writes,
           requireIcon: true,
           confirmPublic: args.confirm_public,
+          confirmSchema: args.confirm_schema,
         });
         return { url: r.url, replaced: r.replaced, ...(changed ? { changed } : {}), site: r.site, ...(r.note ? { note: r.note } : {}) };
       }),

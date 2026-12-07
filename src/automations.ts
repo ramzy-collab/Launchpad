@@ -4,7 +4,7 @@
 // machine. All state is in D1: runs retry with backoff and end "dead" after 3 attempts (the dead
 // letters), so no queue is needed at this scale. Email content is never logged or stored by the
 // platform, except a reply's own body in the outbox (purged 30 days after it settles).
-import { type Automation, type Automations, automationsHash, render, renderValue } from "./automationspec";
+import { type ActionStep, type Automation, type Automations, automationsHash, isTableSave, render, renderValue, type TableSave } from "./automationspec";
 import { audit } from "./audit";
 import type { Env, User } from "./env";
 import { now } from "./env";
@@ -28,13 +28,19 @@ import {
   recover,
   sendRaw,
   type Session,
+  threadHeaders,
+  approvalHash,
   siteAutomations,
 } from "./gmail";
 import { aiOrigin, appOrigin, siteOrigin } from "./hosts";
 import { kvGet, kvSet } from "./kv";
+import { insert as dbInsert, openDb, select as dbSelect, update as dbUpdate, type AppDb, type Caller } from "./appdata/db";
+import { fromText } from "./appdata/schema";
+import { runAction } from "./appdata/actions";
+import { addOptOut, asksToStop, optedOut } from "./appdata/sending";
 import { sendNotification } from "./push";
 import { bumpCounter, bumpToday } from "./secrets";
-import { getSiteById, type SiteRow } from "./sites";
+import { getSiteById, rulesOfSite, type SiteRow } from "./sites";
 import { escapeHtml, isEmail, normEmail, randomId } from "./util";
 
 const MIN = 60_000;
@@ -170,8 +176,8 @@ interface Grant {
 }
 
 const automationsOf = siteAutomations;
-/** Whether the app's automations are still the ones the owner approved for this mailbox. */
-const approved = async (automations: Automations, g: Pick<Grant, "approved_hash">) => g.approved_hash === (await automationsHash(automations));
+/** Whether the app's automations (and sending actions) are still the ones the owner approved for this mailbox. */
+const approved = async (env: Env, site: SiteRow, g: Pick<Grant, "approved_hash">) => g.approved_hash === (await approvalHash(env, site));
 
 const newer = (a: string, b: string | null) => b === null || BigInt(a) > BigInt(b);
 
@@ -202,7 +208,7 @@ async function poll(s: Session) {
     if (!site || !(await mailboxUse(env, site, conn.owner_email)).ok || !(await flagOnForOwner(env, "gmail", site.owner_email))) continue;
     const automations = await automationsOf(env, site);
     // Changed since the owner approved them (an editor published): nothing runs until approved again.
-    if (await approved(automations, g)) sites.push({ site, automations });
+    if (await approved(env, site, g)) sites.push({ site, automations });
   }
 
   for (const m of found.added) {
@@ -214,7 +220,8 @@ async function poll(s: Session) {
     for (const { site, automations } of sites) {
       const reply = await env.DB.prepare("SELECT 1 FROM gmail_threads WHERE site_id = ? AND connection_id = ? AND thread_id = ?").bind(site.id, conn.id, m.threadId).first();
       const trigger = reply ? "gmail.reply" : "gmail.message";
-      if (!Object.values(automations).some((a) => a.on === trigger)) continue;
+      // Replies in the app's own threads always get a run: they may ask to stop (opt-out, below).
+      if (trigger !== "gmail.reply" && !Object.values(automations).some((a) => a.on === trigger)) continue;
       if ((await bumpCounter(env, `gmail-runs:${conn.owner_email}:${month()}`, monthEnd())) > CAPS.runsPerMonth) continue;
       if ((await bumpToday(env, "gmail-runs:platform")) > CAPS.platformRunsPerDay) continue;
       await env.DB.prepare(
@@ -321,15 +328,127 @@ async function processRuns(s: Session) {
         await env.DB.prepare("UPDATE automation_runs SET status = 'pending', attempts = attempts - 1, lease_until = NULL WHERE id = ?").bind(run.id).run();
         throw e;
       }
-      const dead = run.attempts >= ATTEMPTS;
+      // The app's data can't take the record (full, or the value too large): retrying can't help.
+      const permanent = e instanceof ApiError && PERMANENT_SAVE_ERRORS.includes(e.code);
+      const dead = permanent || run.attempts >= ATTEMPTS;
       await env.DB.prepare("UPDATE automation_runs SET status = ?, error = ?, next_at = ?, lease_until = NULL, updated_at = ? WHERE id = ?")
         .bind(dead ? "dead" : "failed", errorText(e), now() + 2 ** run.attempts * MIN, now(), run.id)
         .run();
       await usage(env, conn.owner_email, run.site_id, { failed: 1 });
-      const name = JSON.parse(run.progress).automation as string | undefined;
+      // The automation is recorded in progress as the run starts; `run` holds the row as it was before.
+      const fresh = await env.DB.prepare("SELECT progress FROM automation_runs WHERE id = ?").bind(run.id).first<{ progress: string }>();
+      const name = JSON.parse(fresh?.progress ?? run.progress).automation as string | undefined;
+      if (permanent) await tellOwner(env, run.site_id, "save_failed", name ?? null, errorText(e));
       if (dead && name) await countFailure(env, run.site_id, name);
     }
   }
+}
+
+/** Errors from saving a record that mean the app's data can't take it (src/kv.ts), so a retry would fail the same way. */
+const PERMANENT_SAVE_ERRORS = ["too_many_keys", "value_too_large", "table_save_refused", "action_refused"];
+
+/**
+ * An automation's action step: the action runs as the "system" role, inputs filled from the email
+ * (as text, then turned into each input's type). An action whose precondition isn't met (the lead
+ * already exists, say) is a normal outcome, not a failure. Anything else it refuses fails the run.
+ */
+async function runActionStep(env: Env, site: SiteRow, automation: string, step: ActionStep, vars: Record<string, unknown>) {
+  const refused = (message: string) => err(400, "action_refused", message, "Fix the automation or the action in formelab.json.");
+  const rules = await rulesOfSite(env, site);
+  if (!rules || "everyone" in rules) throw refused("The app's access rules have no actions.");
+  const def = rules.actions?.[step.name];
+  if (!def || !Object.hasOwn(rules.actions!, step.name)) throw refused(`The app has no action called ${step.name}.`);
+  const input: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(step.input ?? {})) {
+    const f = def.input?.[k];
+    if (!f) throw refused(`${step.name} has no input called ${k}.`);
+    try {
+      input[k] = fromText(f, typeof v === "string" ? render(v, vars) : v);
+    } catch (e) {
+      throw refused(`${step.name}, input ${k}: ${e instanceof Error ? e.message : "not a valid value"}.`);
+    }
+  }
+  try {
+    const a = await openDb(env, site, rules);
+    const caller: Caller = { who: { manages: false, guest: false, email: null, role: null }, via: "automation", actor: `formelab:automation:${automation}` };
+    await runAction({ env, site, logic: rules, a, caller }, step.name, input);
+  } catch (e) {
+    if (e instanceof ApiError && e.code === "precondition_failed") return;
+    if (e instanceof ApiError && e.status < 500) throw refused(e.message);
+    throw e;
+  }
+}
+
+/**
+ * An automation's save into an App Data table, as the platform: it may fill columns marked
+ * "source": "gmail", and created_by names the automation. With upsert_on, the row holding the same
+ * value is updated (only the columns given), else a row is added. A save the table refuses (a value
+ * that doesn't fit, a full app, no tables) fails the run at once and tells the owner.
+ */
+async function saveToTable(env: Env, site: SiteRow, automation: string, save: TableSave, vars: Record<string, unknown>) {
+  const refused = (message: string) => err(400, "table_save_refused", message, "Fix the automation or the table in formelab.json.");
+  let db: AppDb;
+  try {
+    db = await openDb(env, site);
+  } catch (e) {
+    throw e instanceof ApiError ? refused(e.message) : e;
+  }
+  const t = db.tables[save.table];
+  if (!t) throw refused(`The app has no table called ${save.table}.`);
+  const values: Record<string, unknown> = {};
+  for (const [col, v] of Object.entries(save.values)) {
+    const c = t.columns[col];
+    if (!c) throw refused(`${save.table} has no column called ${col}.`);
+    try {
+      values[col] = fromText(c, typeof v === "string" ? render(v, vars) : v);
+    } catch (e) {
+      throw refused(`${save.table}.${col}: ${e instanceof Error ? e.message : "not a valid value"}.`);
+    }
+  }
+  const caller: Caller = { who: { manages: false, guest: false, email: null, role: null }, via: "automation", actor: `formelab:automation:${automation}` };
+  const attempt = async () => {
+    if (save.upsert_on && values[save.upsert_on] !== null && values[save.upsert_on] !== undefined) {
+      const found = await dbSelect(db, caller, save.table, { where: { [save.upsert_on]: values[save.upsert_on] }, limit: 1, select: [] });
+      const row = found.rows[0];
+      if (row) {
+        const rest = Object.fromEntries(Object.entries(values).filter(([k]) => k !== save.upsert_on));
+        if (Object.keys(rest).length) await dbUpdate(db, caller, save.table, row.id, rest);
+        return;
+      }
+    }
+    await dbInsert(db, caller, save.table, values);
+  };
+  try {
+    await attempt();
+  } catch (e) {
+    // Two emails in the same thread at once: the other made the row first, so update it.
+    if (e instanceof ApiError && e.code === "duplicate" && save.upsert_on) return attempt().catch((e2) => Promise.reject(e2 instanceof ApiError && e2.status < 500 ? refused(e2.message) : e2));
+    if (e instanceof ApiError && e.status < 500) throw refused(e.message);
+    throw e;
+  }
+}
+
+/**
+ * Emails the app's owner that an automation stopped working: a record couldn't be saved, or it paused
+ * itself. At most once a day per app and reason, so a busy mailbox can't flood them. Never email content.
+ */
+async function tellOwner(env: Env, siteId: string, reason: "save_failed" | "auto_paused", automation: string | null, error: string) {
+  const site = await getSiteById(env, siteId);
+  if (!site) return;
+  await audit(env, "formelab", reason === "auto_paused" ? "automation_auto_paused" : "automation_save_failed", `${site.namespace}/${site.mount_path}`, { siteId, name: automation, error });
+  if ((await bumpToday(env, `gmail-tell:${siteId}:${reason}`)) > 1) return;
+  const app = site.title || site.mount_path || site.namespace;
+  const url = `${appOrigin(env)}/connected/gmail`;
+  const what =
+    reason === "auto_paused"
+      ? `The automation ${automation ?? ""} in ${app} failed 10 times in a row, so Formelab paused it. New email isn't handled until you resume it.`
+      : `The automation ${automation ?? ""} in ${app} couldn't save a record from a new email: ${error}. Emails like it aren't saved until this is fixed.`;
+  await sendEmail(env, {
+    to: site.owner_email,
+    subject: reason === "auto_paused" ? `An automation in ${app} was paused` : `An automation in ${app} couldn't save an email`,
+    text: `${what}\n\nSee its runs and resume it here: ${url}`,
+    html: `<p>${escapeHtml(what)}</p><p><a href="${url}">See its runs on the Gmail page</a></p>`,
+  });
 }
 
 /** After 10 dead runs in a row an automation pauses itself, so a broken one can't spin. */
@@ -341,7 +460,8 @@ async function countFailure(env: Env, siteId: string, name: string) {
     .bind(siteId, name, now())
     .first<{ failures: number }>();
   if ((row?.failures ?? 0) >= PAUSE_AFTER_FAILURES) {
-    await env.DB.prepare("UPDATE automation_settings SET paused = 1, updated_by = 'formelab' WHERE site_id = ? AND name = ?").bind(siteId, name).run();
+    const paused = await env.DB.prepare("UPDATE automation_settings SET paused = 1, updated_by = 'formelab' WHERE site_id = ? AND name = ? AND paused = 0").bind(siteId, name).run();
+    if (paused.meta.changes) await tellOwner(env, siteId, "auto_paused", name, "");
   }
 }
 
@@ -362,9 +482,13 @@ async function execute(s: Session, run: RunRow): Promise<Outcome> {
   if (mail.internalDate < Math.max(grant.created_at, conn.created_at)) return { status: "skipped", note: "Arrived before the app had this mailbox" };
   if (mail.fromEmail === conn.account_email || mail.labelIds.includes("SENT")) return { status: "skipped", note: "Sent from this mailbox" };
 
+  // A reply asking to stop puts the sender on the app's opt-out list (scheduled jobs spec, decision 6).
+  if (run.trigger === "gmail.reply" && isEmail(mail.fromEmail) && asksToStop(`${mail.subject}\n${mail.body}`)) {
+    await addOptOut(env, site.id, mail.fromEmail, "Replied asking to stop", "formelab:reply");
+  }
   const progress = JSON.parse(run.progress) as { automation?: string; done?: string[] };
   const automations = await automationsOf(env, site);
-  if (!(await approved(automations, grant))) return { status: "skipped", note: "The app's automations changed. Approve them again on the Gmail page" };
+  if (!(await approved(env, site, grant))) return { status: "skipped", note: "The app's automations changed. Approve them again on the Gmail page" };
   const { results: settings } = await env.DB.prepare("SELECT name, mode, paused FROM automation_settings WHERE site_id = ?").bind(site.id).all<{ name: string; mode: string; paused: number }>();
   const setting = (n: string) => settings.find((x) => x.name === n);
   const name =
@@ -386,7 +510,14 @@ async function execute(s: Session, run: RunRow): Promise<Outcome> {
   await env.DB.prepare("UPDATE automation_runs SET progress = ? WHERE id = ?").bind(JSON.stringify({ automation: name, done: [...done] }), run.id).run();
   const vars = varsOf(a, mail, conn.account_email, conn.owner_email);
 
-  if (a.save) {
+  if (a.action) {
+    const act = a.action;
+    await step("action", () => runActionStep(env, site, name, act, vars));
+  }
+  if (a.save && isTableSave(a.save)) {
+    const save = a.save;
+    await step("save", () => saveToTable(env, site, name, save, vars));
+  } else if (a.save) {
     const save = a.save;
     await step("save", async () => {
       const key = render(save.key, vars).slice(0, 256);
@@ -520,6 +651,7 @@ async function sendOne(s: Session, o: OutRow) {
   const site = await getSiteById(env, o.site_id);
   const use = site ? await mailboxUse(env, site, conn.owner_email) : { ok: false, send: false };
   if (!site || setting?.mode !== "live" || !use.ok || !(await liveAllowed(env, conn, grant, site, use.send))) return fail("cancelled", "Sending isn't allowed for this app now");
+  if (await optedOut(env, o.site_id, o.to_email)) return fail("cancelled", "Opted out");
   if ((await bumpToday(env, `gmail-send:${conn.id}`)) > CAPS.sendsPerMailboxDay) return fail("failed", `This mailbox sent ${CAPS.sendsPerMailboxDay} emails today`);
   if ((await bumpToday(env, `gmail-rcpt:${conn.id}:${o.to_email}`)) > CAPS.sendsPerRecipientDay) return fail("failed", `${CAPS.sendsPerRecipientDay} emails to this person today already`);
   const hour = Math.floor(now() / (60 * MIN));
@@ -530,9 +662,18 @@ async function sendOne(s: Session, o: OutRow) {
     .run();
   if (!claimed.meta.changes) return;
   try {
+    // An action's email into an existing thread: reply to its latest message, so it threads for the recipient too.
+    if (o.thread_id && !o.in_reply_to) {
+      const h = await threadHeaders(s, o.thread_id);
+      o.in_reply_to = h.messageId;
+      o.refs = h.references;
+    }
     const raw = buildRaw({ from: conn.account_email, to: o.to_email, subject: o.subject, body: o.body, inReplyTo: o.in_reply_to, references: o.refs, sendId: o.send_id });
     const sent = await sendRaw(s, raw, o.thread_id);
     await env.DB.prepare("UPDATE outbox SET status = 'sent', gmail_message_id = ?, lease_until = NULL, error = NULL, updated_at = ? WHERE id = ?").bind(sent.id, now(), o.id).run();
+    // An email that started a new thread (an action's, with no thread given): replies in it are the
+    // app's too, so they reach its gmail.reply automations and opt-out detection.
+    if (!o.thread_id && sent.threadId) await env.DB.prepare("INSERT OR IGNORE INTO gmail_threads (site_id, connection_id, thread_id, created_at) VALUES (?, ?, ?, ?)").bind(o.site_id, conn.id, sent.threadId, now()).run();
     await usage(env, conn.owner_email, o.site_id, { emails: 1 });
   } catch (e) {
     if (!(e instanceof GmailError) || e.status === 0 || e.status >= 500) {
@@ -567,6 +708,13 @@ async function ownSite(env: Env, user: User, siteId: string) {
   return site;
 }
 
+/** The app's actions with an email step. */
+async function sendingActions(env: Env, site: SiteRow): Promise<string[]> {
+  const rules = await rulesOfSite(env, site);
+  const actions = rules && "records" in rules ? (rules.actions ?? {}) : {};
+  return Object.keys(actions).filter((n) => actions[n]!.do.some((e) => e.email));
+}
+
 /** Everything /connected/gmail shows: mailboxes, the owner's apps with automations, grants and settings. */
 export async function gmailOverview(env: Env, user: User) {
   const mailboxes = await listMailboxes(env, user.email);
@@ -575,7 +723,9 @@ export async function gmailOverview(env: Env, user: User) {
   )
     .bind(user.email)
     .all<Grant & { connection_id: string }>();
-  const { results: sites } = await env.DB.prepare("SELECT * FROM sites WHERE owner_email = ? AND rules LIKE '%\"automations\"%' ORDER BY updated_at DESC LIMIT 100").bind(user.email).all<SiteRow>();
+  const { results: sites } = await env.DB.prepare("SELECT * FROM sites WHERE owner_email = ? AND (rules LIKE '%\"automations\"%' OR rules LIKE '%\"email\":{%') ORDER BY updated_at DESC LIMIT 100")
+    .bind(user.email)
+    .all<SiteRow>();
   const { results: settings } = await env.DB.prepare(
     "SELECT s.* FROM automation_settings s JOIN sites x ON x.id = s.site_id WHERE x.owner_email = ?",
   )
@@ -584,16 +734,24 @@ export async function gmailOverview(env: Env, user: User) {
   const apps = [];
   for (const site of sites) {
     const automations = await automationsOf(env, site);
-    if (!Object.keys(automations).length) continue;
+    const sending = await sendingActions(env, site);
+    if (!Object.keys(automations).length && !sending.length) continue;
     apps.push({
       id: site.id,
-      hash: await automationsHash(automations),
+      hash: await approvalHash(env, site),
       title: site.title || site.mount_path,
       path: `${site.namespace}/${site.mount_path}`,
-      automations: Object.entries(automations).map(([name, a]) => {
-        const st = settings.find((x) => x.site_id === site.id && x.name === name);
-        return { name, on: a.on, replies: !!a.reply, mode: st?.mode ?? "dry_run", paused: !!st?.paused, failures: st?.failures ?? 0 };
-      }),
+      automations: [
+        ...Object.entries(automations).map(([name, a]) => {
+          const st = settings.find((x) => x.site_id === site.id && x.name === name);
+          return { name, on: a.on as string, replies: !!a.reply, mode: st?.mode ?? "dry_run", paused: !!st?.paused, failures: st?.failures ?? 0 };
+        }),
+        // Actions that email (scheduled jobs spec, section 5): dry run until the owner turns each live.
+        ...sending.map((name) => {
+          const st = settings.find((x) => x.site_id === site.id && x.name === `action:${name}`);
+          return { name: `action:${name}`, on: "action", replies: true, mode: st?.mode ?? "dry_run", paused: false, failures: 0 };
+        }),
+      ],
     });
   }
   return {
@@ -611,10 +769,99 @@ export async function gmailOverview(env: Env, user: User) {
   };
 }
 
+/** A mailbox polled within this long counts as checking for mail (the tick runs every minute). */
+export const POLL_HEALTHY_MS = 3 * MIN;
+
+/** Why a mailbox or an app's use of it isn't working, as a fixed code: never Google's own error text. */
+export type GmailProblem = "needs_reconnect" | "backing_off" | "not_checked_yet" | "automations_changed" | "not_in_background";
+
+export interface GmailAppStatus {
+  siteId: string;
+  /** namespace/mount_path */
+  app: string;
+  title: string;
+  read: boolean;
+  send: boolean;
+  background: boolean;
+  /** The app's current automations are the ones the owner approved for this mailbox. */
+  automationsApproved: boolean;
+  /** New email in this mailbox reaches the app's automations right now. */
+  working: boolean;
+  problem: GmailProblem | null;
+}
+
+export interface GmailMailboxStatus {
+  account: string;
+  status: "active" | "needs_reconnect";
+  canSend: boolean;
+  lastPollAt: number | null;
+  /** Formelab can reach the mailbox and, if an app uses it in the background, checked it lately. */
+  healthy: boolean;
+  problem: GmailProblem | null;
+  apps: GmailAppStatus[];
+}
+
+/**
+ * The person's Gmail connections and what each of their apps may do with them, for whoami and the
+ * app page. Only their own mailboxes, and only health: no tokens, scopes, message ids or content.
+ * With `siteId`, each mailbox lists only that app (mailboxes the app has no grant on are left out).
+ */
+export async function gmailStatus(env: Env, email: string, siteId?: string): Promise<GmailMailboxStatus[]> {
+  const mailboxes = await listMailboxes(env, email);
+  if (!mailboxes.length) return [];
+  const { results: grants } = await env.DB.prepare(
+    `SELECT g.*, s.namespace, s.mount_path, s.title FROM connection_grants g JOIN connections c ON c.id = g.connection_id JOIN sites s ON s.id = g.site_id
+      WHERE c.owner_email = ?1 AND s.owner_email = ?1 ${siteId ? "AND g.site_id = ?2" : ""}`,
+  )
+    .bind(email, ...(siteId ? [siteId] : []))
+    .all<Grant & { connection_id: string; namespace: string; mount_path: string; title: string | null }>();
+  const hashes = new Map<string, string>();
+  const hashOf = async (id: string) => {
+    if (!hashes.has(id)) {
+      const site = await getSiteById(env, id);
+      hashes.set(id, site ? await approvalHash(env, site) : "");
+    }
+    return hashes.get(id)!;
+  };
+  const at = now();
+  const out: GmailMailboxStatus[] = [];
+  for (const c of mailboxes) {
+    const mine = grants.filter((g) => g.connection_id === c.id);
+    if (siteId && !mine.length) continue;
+    const polled = mine.some((g) => g.can_read && g.background);
+    const problem: GmailProblem | null =
+      c.status !== "active" ? "needs_reconnect"
+      : c.backoff_until && c.backoff_until > at ? "backing_off"
+      : polled && (c.last_poll_at === null || at - c.last_poll_at > POLL_HEALTHY_MS) ? "not_checked_yet"
+      : null;
+    const apps: GmailAppStatus[] = [];
+    for (const g of mine) {
+      const automationsApproved = g.approved_hash !== null && g.approved_hash === (await hashOf(g.site_id));
+      const appProblem: GmailProblem | null = problem ?? (!g.can_read || !g.background ? "not_in_background" : !automationsApproved ? "automations_changed" : null);
+      apps.push({
+        siteId: g.site_id,
+        app: `${g.namespace}/${g.mount_path}`,
+        title: g.title || g.mount_path || g.namespace,
+        read: !!g.can_read,
+        send: !!g.can_send && canSend(c),
+        background: !!g.background,
+        automationsApproved,
+        working: appProblem === null,
+        problem: appProblem,
+      });
+    }
+    out.push({ account: c.account_email, status: c.status === "active" ? "active" : "needs_reconnect", canSend: canSend(c), lastPollAt: c.last_poll_at, healthy: problem === null, problem, apps });
+  }
+  return out;
+}
+
 /** Dry run or live, paused or not. Live needs the gmail_live_send flag (off on staging until a controlled test). */
 export async function setAutomation(env: Env, user: User, siteId: string, name: string, body: Record<string, unknown>) {
   const site = await ownSite(env, user, siteId);
-  if (!(await automationsOf(env, site))[name]) throw err(404, "not_found", "That app has no automation by that name.", "Publish the app with it in formelab.json first.");
+  if (name.startsWith("action:")) {
+    if (!(await sendingActions(env, site)).includes(name.slice(7))) throw err(404, "not_found", "That app has no action by that name that sends email.", "Publish the app with it in formelab.json first.");
+    if (body.paused !== undefined) throw err(400, "bad_request", "An action can't be paused, only set to dry run.", "Send {\"mode\": \"dry_run\"}.");
+  } else if (!Object.hasOwn(await automationsOf(env, site), name)) throw err(404, "not_found", "That app has no automation by that name.", "Publish the app with it in formelab.json first.");
   if (body.mode !== undefined && body.mode !== "dry_run" && body.mode !== "live") throw err(400, "bad_request", 'mode must be "dry_run" or "live".', "Send {\"mode\": \"dry_run\"}.");
   if (body.paused !== undefined && typeof body.paused !== "boolean") throw err(400, "bad_request", "paused must be true or false.", "Send {\"paused\": true}.");
   if (body.mode === "live" && !(await flagOnForOwner(env, "gmail_live_send", user.email))) {

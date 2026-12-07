@@ -1027,3 +1027,6 @@ table.tp-cases td.res { width: 10rem; }
   .cx-head .cta { width: 100%; justify-content: center; }
 }
 @media (prefers-reduced-motion: reduce) { .cx-tile { transition: none; } .cx-tile:hover { transform: none; } }
+.gmail-boxes { margin: 6px 0 0; padding: 0; list-style: none; font-size: .875rem; color: var(--fl-ink-soft); }
+.gmail-boxes li { margin: 0 0 4px; overflow-wrap: anywhere; }
+.gmail-boxes strong { color: var(--fl-ink); font-weight: 600; }

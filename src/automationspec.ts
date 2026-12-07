@@ -27,11 +27,34 @@ export interface Automation {
   /** Patterns on the email's fields, and on "mailbox" (the receiving address), all of which must match. */
   match?: Partial<Record<Field | "mailbox", string>>;
   extract?: Record<string, Extract>;
-  save?: { key: string; value?: Record<string, unknown>; merge?: boolean; append?: Record<string, Record<string, unknown>> };
+  save?: KvSave | TableSave;
+  /** Run one of the app's actions (src/appdata/actions.ts) as "system", with inputs filled from the email. */
+  action?: ActionStep;
   reply?: { body: string; subject?: string; to?: string; once_per: string };
   notify?: { title: string; body?: string; url?: string };
 }
 export type Automations = Record<string, Automation>;
+/** Save into a kv record under gmail:. */
+export interface KvSave {
+  key: string;
+  value?: Record<string, unknown>;
+  merge?: boolean;
+  append?: Record<string, Record<string, unknown>>;
+}
+/** Save into an App Data table: a new row, or the row whose upsert_on column has the same value. */
+export interface TableSave {
+  table: string;
+  upsert_on?: string;
+  values: Record<string, string | number | boolean | null>;
+}
+/** An automation step that runs an action: its inputs are text with placeholders, numbers, booleans or null. */
+export interface ActionStep {
+  name: string;
+  input?: Record<string, string | number | boolean | null>;
+}
+export const isTableSave = (s: KvSave | TableSave): s is TableSave => "table" in s;
+/** Placeholders holding the email's own text: only for columns marked "source": "gmail". */
+export const EMAIL_TEXT_RE = /\{\{\s*message\.(body|snippet)\s*\}\}/i;
 
 const HINT = "Fix the automations in formelab.json and publish again. The guide's Automations section shows the format.";
 const bad = (message: string) => err(400, "rules_invalid", `formelab.json: automations${message}`, HINT);
@@ -72,7 +95,7 @@ export function parseAutomations(v: unknown): Automations {
     const w = `.${name.slice(0, 32)}`;
     if (!NAME_RE.test(name)) throw bad(` name ${JSON.stringify(name).slice(0, 40)} must use lowercase letters, digits, "_" or "-", start with a letter and be at most 32 characters.`);
     if (!isObject(a)) throw bad(`${w} must be an object.`);
-    onlyKeys(a, w, ["on", "match", "extract", "save", "reply", "notify"]);
+    onlyKeys(a, w, ["on", "match", "extract", "save", "action", "reply", "notify"]);
     if (!TRIGGERS.includes(a.on as Trigger)) throw bad(`${w}.on must be "gmail.message" (a new email) or "gmail.reply" (a reply in a thread the app handled).`);
     if (a.match !== undefined) {
       if (!isObject(a.match)) throw bad(`${w}.match must be an object, like {"from": "zillow\\\\.com"}.`);
@@ -95,16 +118,43 @@ export function parseAutomations(v: unknown): Automations {
     if (a.save !== undefined) {
       const s = a.save;
       if (!isObject(s)) throw bad(`${w}.save must be an object, like {"key": "gmail:lead:{{message.thread_id}}", "value": {...}}.`);
-      onlyKeys(s, `${w}.save`, ["key", "value", "merge", "append"]);
-      template(s.key, `${w}.save.key`);
-      if (!(s.key as string).startsWith(GMAIL_KEY_PREFIX)) throw bad(`${w}.save.key must start with "${GMAIL_KEY_PREFIX}": records made from email are kept apart (AI tools can't read them).`);
-      if (s.value !== undefined) valueTemplate(s.value, `${w}.save.value`);
-      if (s.merge !== undefined && typeof s.merge !== "boolean") throw bad(`${w}.save.merge must be true or false.`);
-      if (s.append !== undefined) {
-        if (!isObject(s.append)) throw bad(`${w}.save.append must be an object of list fields, like {"messages": {"at": "{{message.date}}"}}.`);
-        for (const [f, item] of Object.entries(s.append)) valueTemplate(item, `${w}.save.append.${f}`);
+      if ("table" in s) {
+        // Checked against the app's tables in src/rules.ts, once both are parsed.
+        onlyKeys(s, `${w}.save`, ["table", "upsert_on", "values"]);
+        if (typeof s.table !== "string") throw bad(`${w}.save.table must name one of the app's tables.`);
+        if (s.upsert_on !== undefined && typeof s.upsert_on !== "string") throw bad(`${w}.save.upsert_on must name a unique column of ${s.table}.`);
+        if (!isObject(s.values) || !Object.keys(s.values).length) throw bad(`${w}.save.values must be an object of columns, like {"name": "{{name}}"}.`);
+        if (JSON.stringify(s.values).length > MAX_VALUE_JSON) throw bad(`${w}.save.values is larger than 8 KB.`);
+        for (const [c, v] of Object.entries(s.values)) {
+          if (v !== null && !["string", "number", "boolean"].includes(typeof v)) throw bad(`${w}.save.values.${c} must be text (with placeholders), a number, true, false or null.`);
+          if (typeof v === "string") template(v, `${w}.save.values.${c}`, false);
+        }
+      } else {
+        onlyKeys(s, `${w}.save`, ["key", "value", "merge", "append"]);
+        template(s.key, `${w}.save.key`);
+        if (!(s.key as string).startsWith(GMAIL_KEY_PREFIX)) throw bad(`${w}.save.key must start with "${GMAIL_KEY_PREFIX}": records made from email are kept apart (AI tools can't read them).`);
+        if (s.value !== undefined) valueTemplate(s.value, `${w}.save.value`);
+        if (s.merge !== undefined && typeof s.merge !== "boolean") throw bad(`${w}.save.merge must be true or false.`);
+        if (s.append !== undefined) {
+          if (!isObject(s.append)) throw bad(`${w}.save.append must be an object of list fields, like {"messages": {"at": "{{message.date}}"}}.`);
+          for (const [f, item] of Object.entries(s.append)) valueTemplate(item, `${w}.save.append.${f}`);
+        }
+        if (s.value === undefined && s.append === undefined) throw bad(`${w}.save needs "value" or "append".`);
       }
-      if (s.value === undefined && s.append === undefined) throw bad(`${w}.save needs "value" or "append".`);
+    }
+    if (a.action !== undefined) {
+      const s = a.action;
+      if (!isObject(s)) throw bad(`${w}.action must be an object, like {"name": "create_lead_from_email", "input": {"name": "{{name}}"}}.`);
+      onlyKeys(s, `${w}.action`, ["name", "input"]);
+      if (typeof s.name !== "string" || !s.name) throw bad(`${w}.action.name must name one of the app's actions.`);
+      if (s.input !== undefined) {
+        if (!isObject(s.input)) throw bad(`${w}.action.input must be an object of the action's inputs.`);
+        if (JSON.stringify(s.input).length > MAX_VALUE_JSON) throw bad(`${w}.action.input is larger than 8 KB.`);
+        for (const [c, v] of Object.entries(s.input)) {
+          if (v !== null && !["string", "number", "boolean"].includes(typeof v)) throw bad(`${w}.action.input.${c} must be text (with placeholders), a number, true, false or null.`);
+          if (typeof v === "string") template(v, `${w}.action.input.${c}`, false);
+        }
+      }
     }
     if (a.reply !== undefined) {
       const r = a.reply;

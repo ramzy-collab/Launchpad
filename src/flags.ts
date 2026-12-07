@@ -49,6 +49,11 @@ export const FLAGS = {
     description:
       "The kill switch for outbound email. On: automations set to Live send from the owner's mailbox. Off: every email stays a dry run, and emails waiting to go out are cancelled. Follows the app's owner.",
   },
+  app_tables: {
+    label: "Tables (App Data)",
+    description:
+      "Apps declare tables in formelab.json (\"tables\") and use them with formelab.db: rows with typed columns, links between tables, filters, sorting and paging, with access per role checked on the server, and AI tools for each table on the app's address for AI tools. Follows the app's owner. Off: publishing an app with tables is refused and formelab.db answers not_available.",
+  },
 } as const;
 
 export type FlagName = keyof typeof FLAGS;

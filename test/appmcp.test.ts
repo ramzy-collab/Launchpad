@@ -233,6 +233,133 @@ describe("an app's own address for AI tools", () => {
   });
 });
 
+describe("tables on an app's address for AI tools (App Data)", () => {
+  const TABLES = {
+    default_role: "rep",
+    manage_roles: ["manager"],
+    tables: {
+      leads: {
+        owner_column: "assigned_to",
+        columns: {
+          assigned_to: { type: "email" },
+          stage: { type: "text", enum: ["new", "won"], default: "new" },
+          name: { type: "text", max: 80 },
+          prospect_email: { type: "email", source: "gmail" },
+        },
+        access: { read: { manager: "all", rep: "own" }, create: { manager: "all", rep: "own" }, update: { manager: "all", rep: "own" }, delete: { manager: "all" } },
+      },
+    },
+  };
+
+  it("gives each role tools per table, never showing Gmail columns, and checks every call", async () => {
+    await env.DB.prepare("INSERT INTO feature_flags (name, state, updated_at) VALUES ('app_tables', 'on', 0) ON CONFLICT(name) DO UPDATE SET state = 'on'").run();
+    const { id, origin } = await app(TABLES as never);
+    const { token } = await connect(origin, REP);
+    const names = (await tools(origin, token)).map((t) => t.name).sort();
+    expect(names).toEqual(["count_leads", "create_leads", "get_leads", "search_leads", "update_leads"]);
+    const listed = await (await rpc(origin, token, "tools/list")).json<{ result: { tools: { name: string; inputSchema: unknown }[] } }>();
+    expect(JSON.stringify(listed.result.tools)).not.toContain("prospect_email");
+
+    const made = await tool(origin, token, "create_leads", { values: { name: "Ada" } });
+    expect(made.error).toBe(false);
+    const row = made.data.row as Record<string, unknown>;
+    expect(row).toMatchObject({ name: "Ada", assigned_to: REP, stage: "new", created_by: REP });
+    // A Gmail value written by an automation (making it version 2) stays out of the AI's reach.
+    const { openDb, write } = await import("../src/appdata/db");
+    const store = await openDb(env, { id, owner_email: OWNER });
+    await write(store, { who: { manages: false, guest: false, email: null, role: null }, via: "automation", actor: "formelab:automation:t" }, [{ update: "leads", id: row.id as string, values: { prospect_email: "p@example.net" } }]);
+    const found = await tool(origin, token, "search_leads", { where: { stage: "new" } });
+    expect((found.data.rows as Record<string, unknown>[]).map((r) => r.name)).toEqual(["Ada"]);
+    expect(JSON.stringify(found.data)).not.toContain("p@example.net");
+    expect((await tool(origin, token, "search_leads", { where: { prospect_email: "p@example.net" } })).error).toBe(true);
+    expect((await tool(origin, token, "count_leads", { group: "stage" })).data.count).toEqual([{ stage: "new", count: 1 }]);
+    expect((await tool(origin, token, "update_leads", { id: row.id, values: { stage: "won" }, if_version: 2 })).data.row).toMatchObject({ stage: "won", _version: 3 });
+    expect((await tool(origin, token, "update_leads", { id: row.id, values: { stage: "new" }, if_version: 2 })).data).toMatchObject({ error: { code: "conflict" } });
+    // The change is in the app's audit as made through an AI tool.
+    const audit = await env.APPDATA_0!.prepare(`SELECT via, client, actor FROM "a_${store.key}" WHERE op = 'update' ORDER BY id DESC LIMIT 1`).first();
+    expect(audit).toMatchObject({ via: "ai", client: "Claude", actor: REP });
+  });
+});
+
+describe("actions and named queries on an app's address for AI tools", () => {
+  const RULES = {
+    default_role: "rep",
+    manage_roles: ["manager"],
+    tables: {
+      leads: {
+        owner_column: "assigned_to",
+        columns: {
+          assigned_to: { type: "email" },
+          stage: { type: "text", enum: ["new", "contacted", "won"], default: "new" },
+          name: { type: "text", max: 80 },
+          prospect_email: { type: "email", source: "gmail" },
+        },
+        access: { read: { manager: "all", rep: "own" }, create: { manager: "all", rep: "own" }, update: { manager: "all", rep: "own" }, delete: { manager: "all" } },
+      },
+    },
+    actions: {
+      update_lead_stage: {
+        description: "Move a lead to another stage.",
+        input: { lead_id: { type: "ref", table: "leads", required: true }, stage: { type: "text", enum: ["contacted", "won"], required: true, description: "The new stage" } },
+        roles: { manager: "all", rep: "own" },
+        subject: "lead_id",
+        require: [{ transition: { column: "stage", to: "{{input.stage}}", allowed: { new: ["contacted"], contacted: ["won"] } }, message: "Can't move from {{subject.stage}} to {{input.stage}}." }],
+        do: [{ update: "subject", set: { stage: "{{input.stage}}" } }],
+        returns: "subject",
+        idempotent: true,
+      },
+      archive_everything: { description: "Managers only.", roles: { manager: "all" }, do: [{ notify: { to: "a@example.com", title: "x" } }] },
+      from_email: { description: "Automations only.", input: { e: { type: "email", source: "gmail" } }, roles: { system: "all" }, do: [{ insert: "leads", values: { prospect_email: "{{input.e}}" } }] },
+    },
+    queries: {
+      search_leads: { description: "Find leads by stage.", table: "leads", params: { stage: { type: "text", enum: ["new", "contacted", "won"] } }, where: { stage: "{{params.stage}}" } },
+    },
+  };
+
+  it("lists actions a role may run and named queries, not generic writes, and runs them as the person", async () => {
+    await env.DB.prepare("INSERT INTO feature_flags (name, state, updated_at) VALUES ('app_tables', 'on', 0) ON CONFLICT(name) DO UPDATE SET state = 'on'").run();
+    const { id, origin } = await app(RULES as never);
+    const { token } = await connect(origin, REP);
+    const listed = (await (await rpc(origin, token, "tools/list")).json<{ result: { tools: { name: string; inputSchema: { properties: Record<string, unknown>; required?: string[] }; annotations?: Record<string, boolean> }[] } }>()).result.tools;
+    // Generic create/update/delete are off once an app has actions (decision 2); search_leads is the app's own query.
+    expect(listed.map((t) => t.name).sort()).toEqual(["count_leads", "get_leads", "search_leads", "update_lead_stage"]);
+    const stage = listed.find((t) => t.name === "update_lead_stage")!;
+    expect(stage.inputSchema.required?.sort()).toEqual(["lead_id", "stage"]);
+    expect(stage.inputSchema.properties).toHaveProperty("idempotency_key");
+    expect(stage.annotations).toMatchObject({ idempotentHint: true, destructiveHint: false });
+    expect(JSON.stringify(listed)).not.toContain("prospect_email");
+
+    const { openDb, write } = await import("../src/appdata/db");
+    const store = await openDb(env, { id, owner_email: OWNER });
+    const sys = { who: { manages: false, guest: false, email: null, role: null }, via: "automation" as const, actor: "formelab:automation:t" };
+    const [made] = await write(store, sys, [{ insert: "leads", values: { name: "Ada", assigned_to: REP, prospect_email: "p@example.net" } }]);
+    const leadId = (made!.row as { id: string }).id;
+    const moved = await tool(origin, token, "update_lead_stage", { lead_id: leadId, stage: "contacted", idempotency_key: "once" });
+    expect(moved.error).toBe(false);
+    expect(moved.data.result).toMatchObject({ stage: "contacted", updated_by: REP });
+    expect(JSON.stringify(moved.data)).not.toContain("p@example.net");
+    const refused = await tool(origin, token, "update_lead_stage", { lead_id: leadId, stage: "contacted" });
+    expect(refused.data).toMatchObject({ error: { code: "precondition_failed", message: "Can't move from contacted to contacted." } });
+    const found = await tool(origin, token, "search_leads", { stage: "contacted" });
+    expect((found.data.rows as { name: string }[]).map((r) => r.name)).toEqual(["Ada"]);
+    expect(JSON.stringify(found.data)).not.toContain("p@example.net");
+    const audit = await env.APPDATA_0!.prepare(`SELECT via, client, actor, outcome FROM "a_${store.key}" WHERE op = 'action:update_lead_stage' ORDER BY id`).all();
+    expect(audit.results).toEqual([
+      { via: "ai", client: "Claude", actor: REP, outcome: "ok" },
+      { via: "ai", client: "Claude", actor: REP, outcome: "precondition_failed" },
+    ]);
+  });
+
+  it("gives read-only connections the queries only, and managers the generic tools back with mcp.generic", async () => {
+    const { origin } = await app(RULES as never);
+    const { token } = await connect(origin, REP, { access: "read" });
+    expect((await tools(origin, token)).map((t) => t.name).sort()).toEqual(["count_leads", "get_leads", "search_leads"]);
+    const generic = await app({ ...RULES, mcp: { generic: true } } as never);
+    const { token: t2 } = await connect(generic.origin, OWNER);
+    expect((await tools(generic.origin, t2)).map((t) => t.name).sort()).toEqual(["archive_everything", "count_leads", "create_leads", "delete_leads", "get_leads", "search_leads", "update_lead_stage", "update_leads"]);
+  });
+});
+
 describe("Use with your AI (part B)", () => {
   it("shows the app's address on its settings page, only when it has one", async () => {
     const { id, origin } = await app();

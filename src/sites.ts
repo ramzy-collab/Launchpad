@@ -14,6 +14,8 @@ import { appSharedEmail, namespaceSharedEmail, sendEach, shareEmailAllowance } f
 import { aiOrigin, appOrigin, siteOrigin } from "./hosts";
 import { flagOnForOwner } from "./flags";
 import { connectorNameList } from "./connectors";
+import { syncJobs } from "./appdata/jobs";
+import { appDataOf, applyAdditive, confirmSchema, dropAppData, finishSchema, planSchema, shards, unlock, type SchemaPlan } from "./appdata/store";
 import { confirmPublic, needsRules, needsSources, parseRules, RULES_FILE, rulesRequired, scanAccess, sourcesRequired, storedAccess, type Rules, type StoredAccess } from "./rules";
 
 /** Addresses in `next` that weren't in `prev` (both normalized). */
@@ -635,6 +637,8 @@ export interface PublishInput {
   rulesRequired?: boolean;
   /** The person accepted that rules allowing in-app invites make the app public (see confirmPublic). */
   confirmPublic?: unknown;
+  /** The hash a refused publish gave for a schema change that removes data (App Data, see confirmSchema). */
+  confirmSchema?: unknown;
 }
 
 /** Shown to AI apps whose publish was refused for lack of an icon. */
@@ -713,6 +717,15 @@ export async function accessOfSite(env: Env, site: SiteRow): Promise<StoredAcces
  * The app's access rules, or null when it has none. Apps published with rules before they were
  * kept in sites.rules have them read from the live formelab.json once.
  */
+/** The names of actions a publish adds, changes or removes, compared with the live version's rules. */
+async function changedActions(env: Env, existing: SiteRow | null, next: Rules | null): Promise<string[]> {
+  const after = next && "records" in next ? (next.actions ?? {}) : {};
+  const prev = existing ? await rulesOfSite(env, existing).catch(() => null) : null;
+  const before = prev && "records" in prev ? (prev.actions ?? {}) : {};
+  const names = new Set([...Object.keys(before), ...Object.keys(after)]);
+  return [...names].filter((n) => JSON.stringify(before[n] ?? null) !== JSON.stringify(after[n] ?? null)).sort().slice(0, 40);
+}
+
 export async function rulesOfSite(env: Env, site: SiteRow): Promise<Rules | null> {
   if (site.rules) return JSON.parse(site.rules) as Rules;
   if (!site.access || !(JSON.parse(site.access) as StoredAccess).rules) return null;
@@ -800,6 +813,23 @@ export async function publishSite(ctx: Ctx, input: PublishInput) {
 
   const version = sortableId();
   const id = existing?.id ?? randomId("s_");
+  // App Data (src/appdata): the tables formelab.json declares are made or changed before the new
+  // version goes live; what removes data is confirmed by the owner first.
+  const ownerEmail = existing?.owner_email ?? user.email;
+  const tables = access.rules && "tables" in access.rules ? (access.rules.tables ?? null) : null;
+  let dataPlan: SchemaPlan | null = null;
+  if (tables && !(await flagOnForOwner(env, "app_tables", ownerEmail))) {
+    throw err(400, "not_available", "This app declares tables, which aren't available to it yet.", "Remove \"tables\" from formelab.json, or ask a Formelab admin to turn on Tables.");
+  }
+  if (tables || (existing && (await appDataOf(env, id)))) {
+    dataPlan = await planSchema(env, id, tables);
+    // Only the owner removes data (decision 3), whatever code is sent: the code itself only proves
+    // the person saw this exact change, and anyone with the files could work it out.
+    if (dataPlan?.lost.length && (ownerEmail !== user.email || input.confirmSchema !== dataPlan.confirmHash)) throw confirmSchema(dataPlan, ownerEmail === user.email);
+    if (dataPlan && !dataPlan.changed) dataPlan = null;
+  }
+  // Actions added or changed show in the app's Activity, so owners see what an editor changed (actions spec, decision 3).
+  const actionsChanged = await changedActions(env, existing, access.rules);
   const hostLabel = existing?.host_label ?? (await newHostLabel(env, label, mount));
   const prefix = versionPrefix({ id, current_version: version });
   let totalBytes = 0;
@@ -811,6 +841,15 @@ export async function publishSite(ctx: Ctx, input: PublishInput) {
   } catch (e) {
     ctx.waitUntil(deletePrefix(env.BUCKET, prefix).catch(() => {}));
     throw e;
+  }
+
+  if (dataPlan) {
+    try {
+      await applyAdditive(env, dataPlan);
+    } catch (e) {
+      ctx.waitUntil(deletePrefix(env.BUCKET, prefix).catch(() => {}));
+      throw e;
+    }
   }
 
   let row: SiteRow;
@@ -869,13 +908,21 @@ export async function publishSite(ctx: Ctx, input: PublishInput) {
     }
     row = (await getSiteById(env, id))!;
   } catch (e) {
-    // The old version (if any) is still live; drop the files we just wrote.
+    // The old version (if any) is still live; drop the files we just wrote. Tables or columns just
+    // made stay (unused by the old version) and the next publish takes them as they are.
     ctx.waitUntil(deletePrefix(env.BUCKET, prefix).catch(() => {}));
+    if (dataPlan) await unlock(env, dataPlan);
     if (e instanceof Error && /UNIQUE/i.test(e.message)) {
       throw err(409, "conflict", "Someone else published to this path at the same moment.", "Publish again.");
     }
     throw e;
   }
+  if (dataPlan) await finishSchema(env, dataPlan, user.email);
+  // Jobs the new version no longer has stop; repeating jobs wait at their (new) next time (decision 7).
+  const jobsCancelled = await syncJobs(env, row, access.rules).catch((e) => {
+    console.error("jobs: publish sync failed", e instanceof Error ? e.message : "");
+    return {} as Record<string, number>;
+  });
   if (existing) ctx.waitUntil(deletePrefix(env.BUCKET, versionPrefix(existing)).catch(() => {}));
   await env.DB.prepare("UPDATE sites SET icon_path = ?, share_path = ? WHERE id = ? AND current_version = ?").bind(icon, share, id, version).run();
   row.icon_path = icon;
@@ -886,6 +933,9 @@ export async function publishSite(ctx: Ctx, input: PublishInput) {
     files: input.files.size,
     bytes: totalBytes,
     ...(confirmedPublic ? { confirmedPublic: true } : {}),
+    ...(dataPlan?.lost.length ? { removedData: dataPlan.lost } : {}),
+    ...(actionsChanged.length ? { actionsChanged } : {}),
+    ...(Object.keys(jobsCancelled).length ? { jobsCancelled } : {}),
   });
   const held = existing ? [] : await notifyShared(ctx, row, allowed ?? [], editors ?? []);
   const site = siteView(env, row, ctx.requestUrl);
@@ -1107,6 +1157,7 @@ export async function removeSite(env: Env, site: SiteRow) {
     env.DB.prepare("DELETE FROM sites WHERE id = ?").bind(site.id),
   ]);
   await deletePrefix(env.BUCKET, `sites/${site.id}/`);
+  if (shards(env).length) await dropAppData(env, site.id);
   await revokeAppGrants(env, site.id, [...listed, site.owner_email]);
   await dropUnlistedAppUsers(env, listed);
 }
