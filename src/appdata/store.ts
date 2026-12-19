@@ -15,6 +15,8 @@ export const AUDIT_MS = 400 * DAY;
 export const MAX_REBUILD_ROWS = 20_000;
 /** Guard constraints per shard: one per batch item, plus "row_limit" (item 0). */
 export const MAX_BATCH = 50;
+/** Files a batch can attach (one guard each, in _file_guard). */
+export const MAX_FILE_GUARDS = 50;
 /** A publish holding the schema lock longer than this is assumed to have died. */
 const LOCK_MS = 5 * 60_000;
 
@@ -85,12 +87,22 @@ export async function ensureShard(db: D1Database, shard: number) {
     db.prepare("CREATE INDEX IF NOT EXISTS _jobs_due ON _jobs (status, due_at)"),
     db.prepare("CREATE INDEX IF NOT EXISTS _jobs_site ON _jobs (site_key, status, due_at)"),
     db.prepare("CREATE INDEX IF NOT EXISTS _jobs_row ON _jobs (site_key, row_id)"),
+    // App Files (docs/specs/2026-12-19-app-files.md, section 5): one row per uploaded file; the bytes are in the FILES bucket.
+    db.prepare(
+      "CREATE TABLE IF NOT EXISTS _files (id TEXT PRIMARY KEY, site_key TEXT NOT NULL, status TEXT NOT NULL, tbl TEXT, row_id TEXT, col TEXT, name TEXT NOT NULL, type TEXT NOT NULL, bytes INTEGER NOT NULL, sha256 TEXT NOT NULL, uploaded_by TEXT NOT NULL, created_at INTEGER NOT NULL, attached_at INTEGER, deleted_at INTEGER, purge_after INTEGER)",
+    ),
+    db.prepare("CREATE UNIQUE INDEX IF NOT EXISTS _files_slot ON _files (site_key, tbl, row_id, col) WHERE status = 'attached'"),
+    db.prepare("CREATE INDEX IF NOT EXISTS _files_purge ON _files (status, purge_after)"),
+    db.prepare("CREATE INDEX IF NOT EXISTS _files_site ON _files (site_key, status, created_at)"),
+    db.prepare(`CREATE TABLE IF NOT EXISTS _file_guard (item INTEGER NOT NULL, ${Array.from({ length: MAX_FILE_GUARDS }, (_, i) => `CONSTRAINT file_item_${i + 1} CHECK (item <> ${i + 1})`).join(", ")})`),
   ]);
   ready.add(String(shard));
 }
 
 /** The guard after a conditional write: breaks constraint batch_item_<item> when it changed nothing. */
 export const guard = (db: D1Database, item: number) => db.prepare("INSERT INTO _guard (item) SELECT ? WHERE changes() = 0").bind(item);
+/** The same for attaching a file: breaks file_item_<item>. */
+export const fileGuard = (db: D1Database, item: number) => db.prepare("INSERT INTO _file_guard (item) SELECT ? WHERE changes() = 0").bind(item);
 
 // ---------------------------------------------------------------------------
 // Names: only ever built from validated names (schema.ts) and the random site_key.
@@ -494,6 +506,8 @@ export async function dropAppData(env: Env, siteId: string) {
   stmts.push(db.prepare("DELETE FROM _grants WHERE site_key = ?").bind(row.site_key), db.prepare("DELETE FROM _action_keys WHERE site_key = ?").bind(row.site_key));
   // Nothing runs for a deleted app.
   stmts.push(db.prepare("DELETE FROM _jobs WHERE site_key = ?").bind(row.site_key));
+  // Its files are purged by the cron (src/appdata/files.ts), at once rather than after the grace period.
+  stmts.push(db.prepare("UPDATE _files SET status = 'deleted', deleted_at = ?1, purge_after = ?1 WHERE site_key = ?2").bind(now(), row.site_key));
   await db.batch(stmts);
 }
 

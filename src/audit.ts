@@ -187,6 +187,14 @@ export function describeActivity(row: AuditRow): string {
       return `Changed "${d.key}" in the app's data, via ${d.client || "an AI tool"}`;
     case "kv_delete":
       return `Deleted "${d.key}" from the app's data, via ${d.client || "an AI tool"}`;
+    case "file_upload":
+      return `Added the file "${d.name ?? "a file"}" to ${d.table}.${d.column}${d.via === "ai" ? `, via ${d.client || "an AI tool"}` : ""}`;
+    case "file_delete":
+      return `Removed ${d.count === 1 || d.count === undefined ? "a file" : `${d.count} files`} from ${d.column ? `${d.table}.${d.column}` : `a deleted ${d.table} row`}${d.via === "ai" ? `, via ${d.client || "an AI tool"}` : ""}`;
+    case "files_purged":
+      return `Deleted ${plural(d.count, "removed file")} for good, after the 7 days they're kept`;
+    case "file_ai_read":
+      return `Let ${d.client || "an AI tool"} read the file "${d.name ?? "a file"}" in ${d.table}.${d.column}`;
     case "secret_set":
       return `Saved the secret ${d.name}`;
     case "secret_delete":

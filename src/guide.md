@@ -724,7 +724,7 @@ columns their role allows. An app can have both `records` and `tables` (they can
 ```
 
 - **Names**: tables and columns use lowercase letters, digits and `_`, start with a letter, at most 40 characters. At most 30 tables, 60 columns each.
-- **Types**: `text` (`max`, default 2,000, at most 64 KB; `enum`; `pattern`), `email` (stored lower-case), `integer`, `real` (`min`, `max`), `boolean`, `timestamp` (milliseconds; ISO strings are converted), `date` (`2026-12-06`), `json` (at most 16 KB; can't be filtered or sorted), `ref` (the id of a row in `table`; `on_delete`: `restrict` (default), `cascade` or `set_null`). Options: `required`, `default`, `unique`.
+- **Types**: `text` (`max`, default 2,000, at most 64 KB; `enum`; `pattern`), `email` (stored lower-case), `integer`, `real` (`min`, `max`), `boolean`, `timestamp` (milliseconds; ISO strings are converted), `date` (`2026-12-06`), `json` (at most 16 KB; can't be filtered or sorted), `ref` (the id of a row in `table`; `on_delete`: `restrict` (default), `cascade` or `set_null`), `file` (a photo or document, below). Options: `required`, `default`, `unique`.
 - **Every row has** `id`, `created_at`, `updated_at`, `created_by`, `updated_by` and `_version`. Formelab sets them; they can't be written.
 - **Access**: `read`, `create`, `update` and `delete`, each `all`, `own` or `none` per role; missing roles get `none`. The owner and editors get `all`. `own` needs `owner_column` (an `email` column: the row is that person's) or `owner_via` (a `ref` column: the row is yours when the row it links to is yours). `guest` (public link) can only read. `readonly` lists columns a role can't set; `hidden` lists columns a role never receives.
 - **Sorting** works on `created_at`, `updated_at`, `id`, and columns that start an index (links and `owner_column` get one automatically). Add `indexes` for what the app sorts or filters by most.
@@ -752,6 +752,50 @@ const changes = await formelab.db.history("leads", row.id);       // owner and e
 - **Changing tables**: publish a new `formelab.json`. New tables, columns and indexes are added before the new version goes live. A new `required` column needs a `default` if the table has rows. Tighter rules (`max` down, an `enum` value removed, `required` added, `unique` added) are refused while existing rows don't fit. Changing a column's type or a link's target isn't supported yet: add a new column instead.
 - **Removing** a table or column that has data asks the app's owner first: publish answers `confirm_schema` with what would be lost; publish again with `confirm_schema` set to the code it gave only if they say yes. Removed data is kept 30 days, and publishing the old `formelab.json` again within that time brings it back.
 - **AI tools**: the app's address for AI tools gets `search_`, `get_`, `count_`, `create_`, `update_` and `delete_<table>` tools for what each person's role allows. Once the app declares actions (below), AI tools get those instead of `create_`, `update_` and `delete_`, unless `formelab.json` says `"mcp": {"generic": true}`.
+
+#### Files: photos and documents on rows (`formelab.files`)
+
+A `file` column holds one photo or document per row. **Who can open a file is who can read that
+column of that row**: the same roles, `own` rules, grants and `hidden` columns. For many files on one
+row (a showing's photos), use a child table with a `ref` and a `file` column. Needs App Files to be
+on for the app's owner.
+
+```json
+{
+"default_role": "agent",
+"manage_roles": ["admin"],
+"tables": {
+  "showings": {
+    "owner_column": "agent",
+    "columns": {
+      "agent":      { "type": "email" },
+      "photo":      { "type": "file", "accept": ["image/*"], "max_mb": 10 },
+      "floor_plan": { "type": "file", "accept": ["application/pdf"], "keep_days": 365 },
+      "lease":      { "type": "file", "accept": ["application/pdf"], "ai": false }
+    },
+    "access": { "read": { "admin": "all", "agent": "own" }, "create": { "admin": "all", "agent": "own" },
+                "update": { "admin": "all", "agent": "own" } }
+  }
+}
+}
+```
+
+```js
+const file = await formelab.files.upload(input.files[0]);          // { id, name, type, bytes, url }: only you can use it, for a day
+await formelab.db.update("showings", showing.id, { photo: file.id });  // now it's on the row (or set it in an action's input of type "file")
+img.src = formelab.files.url(row.photo);                           // "/_files/<id>"; { download: true } adds ?download=1
+const info = await formelab.files.info(row.photo);                 // name, type, bytes, with the same check
+```
+
+- **`accept`** (required) lists what the column takes: `image/*` (PNG, JPEG, GIF, WebP, HEIC), `image/png`, `image/jpeg`, `image/gif`, `image/webp`, `image/heic`, `application/pdf`, `text/plain`, `text/csv`, `.docx`, `.xlsx`, `.pptx`. Nothing else can be stored: no HTML, SVG, scripts, archives, programs, macro files, audio or video. A file's bytes must match its type.
+- **Limits**: 10 MB a file (`max_mb` sets less), 2 GB and 20,000 files per app, 500 MB of uploads a day per app, 60 uploads a minute per person.
+- **A row's file column reads as** `{ id, name, type, bytes, url }`, or `null`. Set it to an id from `upload` (or the object you read), or `null` to remove the file. A file goes on one row and column only, and only its uploader can put it there; to use it twice, upload it again.
+- **Opening**: `/_files/<id>` uses the person's own sign-in. PNG, JPEG, GIF and WebP open in the page (`<img>` works); everything else downloads. Files are never cached, so a removed file or lost access takes effect at once.
+- **Removing**: replacing or clearing a file, or deleting its row (a `cascade` included), deletes the file. Deleted files are kept 7 days, then deleted for good. `keep_days` deletes files that long after they were attached. Files nobody put on a row are deleted after a day.
+- **Filters**: file columns can only be filtered on whether they're empty (`{ "photo": { "null": false } }`), and can't be sorted, grouped, indexed or `unique`. Upserts, automations and jobs can't set them (jobs can empty them).
+- **AI tools** see a file as its name, type and size, and can read one file at a time (up to 5 MB) with `read_file`, only from rows the person can see. Each read is in the app's Activity. What an AI tool reads is sent to that AI's provider: set `"ai": false` on columns whose files AI tools shouldn't read.
+- **Not for sensitive documents**: don't store rental applications, IDs, pay stubs, credit or screening reports, or bank details. Files aren't scanned for viruses.
+- **Errors** (`e.code`): `file_type`, `file_too_large`, `files_full` (the app's limit), `file_not_yours` (someone else's upload), `file_used` (already on a row), `not_found`.
 
 ### Actions, queries and grants
 

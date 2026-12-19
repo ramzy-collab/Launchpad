@@ -1,0 +1,52 @@
+{
+  "default_role": "agent",
+  "manage_roles": ["admin"],
+  "tables": {
+    "showings": {
+      "owner_column": "agent",
+      "columns": {
+        "agent": { "type": "email" },
+        "address": { "type": "text", "max": 200 },
+        "photo": { "type": "file", "accept": ["image/*"] },
+        "floor_plan": { "type": "file", "accept": ["application/pdf"], "max_mb": 1 },
+        "office_doc": { "type": "file", "accept": ["text/plain", "text/csv", ".docx", ".xlsx"] },
+        "lease": { "type": "file", "accept": ["application/pdf"], "ai": false }
+      },
+      "access": {
+        "read": { "admin": "all", "agent": "own", "guest": "all" },
+        "create": { "admin": "all", "agent": "own" },
+        "update": { "admin": "all", "agent": "own" },
+        "delete": { "admin": "all", "agent": "own" }
+      },
+      "hidden": { "agent": ["office_doc"], "guest": ["photo", "floor_plan", "office_doc", "lease"] }
+    },
+    "showing_photos": {
+      "owner_via": "showing",
+      "columns": {
+        "showing": { "type": "ref", "table": "showings", "on_delete": "cascade", "required": true },
+        "photo": { "type": "file", "accept": ["image/*"], "required": true, "keep_days": 30 },
+        "caption": { "type": "text", "max": 200 }
+      },
+      "access": {
+        "read": { "admin": "all", "agent": "own" },
+        "create": { "admin": "all", "agent": "own" },
+        "delete": { "admin": "all" }
+      }
+    }
+  },
+  "actions": {
+    "add_photo": {
+      "description": "Add a photo to a showing.",
+      "input": {
+        "showing": { "type": "ref", "table": "showings", "required": true },
+        "photo": { "type": "file", "accept": ["image/*"], "required": true },
+        "caption": { "type": "text", "max": 200 }
+      },
+      "roles": { "admin": "all", "agent": "own" },
+      "subject": "showing",
+      "do": [{ "insert": "showing_photos", "values": { "showing": "{{input.showing}}", "photo": "{{input.photo}}", "caption": "{{input.caption}}" }, "as": "photo" }],
+      "returns": { "photo": "inserted.photo" }
+    }
+  },
+  "mcp": { "generic": true }
+}

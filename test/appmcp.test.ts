@@ -379,3 +379,77 @@ describe("Use with your AI (part B)", () => {
     expect(guide).toContain('location.origin + "/mcp"');
   });
 });
+
+describe("files on an app's address for AI tools (App Files)", () => {
+  const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]);
+  const RULES = {
+    default_role: "rep",
+    manage_roles: ["manager"],
+    tables: {
+      showings: {
+        owner_column: "agent",
+        columns: {
+          agent: { type: "email" },
+          address: { type: "text", max: 200 },
+          photo: { type: "file", accept: ["image/*"] },
+          notes_file: { type: "file", accept: ["text/csv", "text/plain"] },
+          lease: { type: "file", accept: ["application/pdf"], ai: false },
+        },
+        access: { read: { manager: "all", rep: "own" }, create: { manager: "all", rep: "own" }, update: { manager: "all", rep: "own" }, delete: { manager: "all" } },
+      },
+    },
+  };
+
+  it("shows files as name, type and size, reads one at a time under the row rules, and logs each read", async () => {
+    for (const f of ["app_tables", "app_files"]) {
+      await env.DB.prepare("INSERT INTO feature_flags (name, state, updated_at) VALUES (?, 'on', 0) ON CONFLICT(name) DO UPDATE SET state = 'on'").bind(f).run();
+    }
+    const { id, origin } = await app(RULES as never);
+    const up = async (as: string, bytes: Uint8Array, type: string, name: string) => {
+      const res = await call(`${origin}/_api/files`, { as, mount: "/", method: "POST", body: bytes, headers: { "content-type": type, "x-file-name": name } });
+      expect(res.status, await res.clone().text()).toBe(200);
+      return (await res.json<{ file: { id: string } }>()).file.id;
+    };
+    const photo = await up(REP, PNG, "image/png", "door.png");
+    const csv = await up(REP, new TextEncoder().encode("a,b\n1,2\n"), "text/csv", "notes.csv");
+    const pdf = await up(REP, new TextEncoder().encode("%PDF-1.4\n%%EOF"), "application/pdf", "lease.pdf");
+    const made = await call(`${origin}/_api/db/write`, { as: REP, mount: "/", method: "POST", json: { writes: [{ insert: "showings", values: { address: "1 Elm", photo, notes_file: csv, lease: pdf } }], single: true } });
+    expect(made.status, await made.clone().text()).toBe(200);
+    const other = await up(REP2, PNG, "image/png", "theirs.png");
+    await call(`${origin}/_api/db/write`, { as: REP2, mount: "/", method: "POST", json: { writes: [{ insert: "showings", values: { address: "2 Oak", photo: other } }], single: true } });
+
+    const { token } = await connect(origin, REP);
+    const listed = await (await rpc(origin, token, "tools/list")).json<{ result: { tools: { name: string; inputSchema: { properties?: Record<string, { properties?: Record<string, unknown> }> } }[] } }>();
+    expect(listed.result.tools.map((t) => t.name)).toContain("read_file");
+    // AI tools can't put files on rows: the file columns aren't in create_showings' values.
+    const create = listed.result.tools.find((t) => t.name === "create_showings")!;
+    expect(Object.keys(create.inputSchema.properties!.values!.properties!)).toEqual(["agent", "address"]);
+
+    const found = await tool(origin, token, "search_showings");
+    const rows = found.data.rows as Record<string, unknown>[];
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.photo).toEqual({ id: photo, name: "door.png", type: "image/png", bytes: PNG.length });
+
+    const read = async (fileId: string) => {
+      const res = await rpc(origin, token, "tools/call", { name: "read_file", arguments: { id: fileId } });
+      return (await res.json<{ result: { content: Record<string, unknown>[]; isError?: boolean } }>()).result;
+    };
+    const img = await read(photo);
+    expect(img.isError).toBeFalsy();
+    expect(img.content[1]).toEqual({ type: "image", mimeType: "image/png", data: btoa(String.fromCharCode(...PNG)) });
+    const text = await read(csv);
+    expect(text.content[1]).toEqual({ type: "text", text: "a,b\n1,2\n" });
+    // "ai": false keeps the contents away from AI tools; another rep's file is not found.
+    const refused = await read(pdf);
+    expect(refused.isError).toBe(true);
+    expect(JSON.parse((refused.content[0] as { text: string }).text)).toMatchObject({ error: { code: "not_allowed" } });
+    const notMine = await read(other);
+    expect(JSON.parse((notMine.content[0] as { text: string }).text)).toMatchObject({ error: { code: "not_found" } });
+
+    const reads = await env.DB.prepare("SELECT actor, detail FROM audit WHERE site_id = ? AND action = 'file_ai_read' ORDER BY id").bind(id).all<{ actor: string; detail: string }>();
+    expect(reads.results.map((r) => [r.actor, JSON.parse(r.detail).name, JSON.parse(r.detail).client])).toEqual([
+      [REP, "door.png", "Claude"],
+      [REP, "notes.csv", "Claude"],
+    ]);
+  });
+});

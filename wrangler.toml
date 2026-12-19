@@ -47,6 +47,12 @@ migrations_dir = "migrations"
 binding = "BUCKET"
 bucket_name = "launchpad-sites"
 
+# App Files (docs/specs/2026-12-19-app-files.md, decision 9): files people attach to apps' rows, in a
+# bucket of their own. Files stays off until this is bound: create formelab-appfiles, then uncomment.
+# [[r2_buckets]]
+# binding = "FILES"
+# bucket_name = "formelab-appfiles"
+
 # OAuth grants and tokens for the AI connectors (formelab-oauth-kv). Pinned, so a deploy from any
 # machine binds the store that holds everyone's AI connections rather than making a new one.
 [[kv_namespaces]]
@@ -129,6 +135,11 @@ migrations_dir = "migrations"
 binding = "BUCKET"
 bucket_name = "launchpad-staging-sites"
 
+# App Files: create formelab-appfiles-staging, then uncomment (a binding to a missing bucket fails the deploy).
+# [[env.staging.r2_buckets]]
+# binding = "FILES"
+# bucket_name = "formelab-appfiles-staging"
+
 [[env.staging.kv_namespaces]]
 binding = "OAUTH_KV"
 id = "a15510d65c4e4ab2bc39ac479719c517"
@@ -197,6 +208,11 @@ database_id = "00000000-0000-0000-0000-000000000001"
 [[env.dev.r2_buckets]]
 binding = "BUCKET"
 bucket_name = "launchpad-sites"
+
+# App Files: a local bucket for wrangler dev.
+[[env.dev.r2_buckets]]
+binding = "FILES"
+bucket_name = "formelab-appfiles-dev"
 
 [[env.dev.kv_namespaces]]
 binding = "OAUTH_KV"

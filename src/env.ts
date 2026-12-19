@@ -6,6 +6,11 @@ export interface Env {
    */
   APPDATA_0?: D1Database;
   BUCKET: R2Bucket;
+  /**
+   * App Files (docs/specs/2026-12-19-app-files.md): files people attach to apps' rows, in their own
+   * bucket per environment. Optional: without it, Files stays off.
+   */
+  FILES?: R2Bucket;
   PROXY_LIMITER?: RateLimit;
   /** Public waitlist sign-ups per client IP. */
   WAITLIST_LIMITER?: RateLimit;

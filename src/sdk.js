@@ -10,13 +10,14 @@
     }
   })();
 
-  function call(method, path, body, raw) {
+  function call(method, path, body, raw, extra) {
     var headers = { "x-formelab-mount": mount };
     var opts = { method: method, headers: headers, credentials: "same-origin" };
     if (body !== undefined) {
       headers["content-type"] = "application/json";
       opts.body = raw ? body : JSON.stringify(body);
     }
+    if (extra) Object.assign(headers, extra);
     return fetch("/_api/" + path, opts).then(function (res) {
       return res.text().then(function (text) {
         var data = null;
@@ -159,6 +160,14 @@
       list: function () { return call("GET", "roles"); },
       set: function (email, role) { return call("PUT", "roles/" + enc(email), { role: role }); },
       remove: function (email) { return call("DELETE", "roles/" + enc(email)); }
+    },
+    // App Files: upload, then put the id in a "file" column with formelab.db or an action.
+    files: {
+      upload: function (f, o) {
+        return call("POST", "files", f, true, { "content-type": f.type || "application/octet-stream", "x-file-name": enc((o && o.name) || f.name || "") }).then(function (r) { return r.file; });
+      },
+      url: function (f, o) { var id = (f && f.id) || f; return id ? "/_files/" + enc(id) + (o && o.download ? "?download=1" : "") : null; },
+      info: function (f) { return call("GET", "files/" + enc((f && f.id) || f)).then(function (r) { return r.file; }); }
     },
     // The signed-in person's own Gmail ("mailboxes"); open() goes to Formelab's page for it.
     gmail: {
