@@ -1,6 +1,7 @@
 {
   "default_role": "agent",
   "manage_roles": ["admin"],
+  "mailboxes": { "roles": ["agent", "admin"] },
   "tables": {
     "leads": {
       "owner_column": "assigned_to",

@@ -23,6 +23,7 @@
 <p>Synthetic data only. Lists what the app's automations saved, and runs an action by name.</p>
 <p id="me">Signed in as …</p>
 <div class="buttons">
+  <button type="button" id="gmail">Gmail settings</button>
   <button data-op="leads">Show leads</button>
   <button data-op="alerts">Show alerts</button>
 </div>
@@ -42,6 +43,8 @@
   formelab.me().then(function (m) {
     document.getElementById("me").textContent = m ? "Signed in as " + m.email + " (role: " + (m.manages ? "owner or editor" : m.role) + ")" : "Not signed in (public link)";
   });
+  // Formelab's own page for the signed-in person's mailbox in this app (connect, import past emails).
+  document.getElementById("gmail").addEventListener("click", function () { formelab.gmail.open("/"); });
   document.querySelectorAll("[data-op]").forEach(function (b) {
     b.addEventListener("click", function () {
       var op = b.dataset.op, args, p;

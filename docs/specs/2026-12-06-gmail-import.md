@@ -152,22 +152,20 @@ hours.
 
 ## 8. Members' mailboxes (decision 1)
 
-Today a grant needs the mailbox owner to own the app. Proposed:
+**Superseded (Dec 19, 2026)** by the [multi-user Gmail](2026-12-06-multi-user-gmail.md) model
+(PR #89), built in parallel: an app opts in with `"mailboxes": {"roles": [...]}` in
+`formelab.json`, its people connect their own mailbox on their Gmail page on Formelab's origin
+(`/app-gmail/<app>`), and `mailboxUse` re-checks access and role at every grant, poll, run and send.
+There is no per-mailbox acceptance by the app's owner: declaring the roles is the owner's consent.
+The offer-and-accept design that stood here was built, then removed when the two met (section 15).
 
-- Anyone who can open the app (on its allowed list or a member with a role) and has the **Gmail**
-  feature can offer their own mailbox to it from their Gmail page: **Use with <app>**. They choose
-  read, background and send, and approve the app's automations and sending actions (the same
-  approval hash) because it's their mail.
-- The **app owner accepts** it on the app's Connected apps tab: "agent@joinax.com offers their
-  mailbox. Leads from it are saved in this app." Until accepted, nothing runs. The owner can remove
-  it any time; the member can disconnect or withdraw any time.
-- The owner sees the mailbox's address and health, never its email. What the app's automations save
-  from it is the app's data, under the app's access rules (an agent with `own` sees their leads).
-- Sending from a member's mailbox needs the member's send permission, the owner turning that action
-  to Send for real, and **Gmail live sending** on for the member. `"from": "{{subject.assigned_to}}"`
-  then works for every agent who connected.
-- Imports of a member's mailbox are started by the member only.
-- The member leaving the app (removed from allowed emails) ends the grant at once.
+What this spec adds on that model:
+
+- **Imports of a member's mailbox are started by the member only**, on their own Gmail page in the
+  app (the owner's mailboxes keep the Formelab Gmail page). Nobody else sees their checks,
+  imports or examples.
+- An import is checked again every tick with `mailboxUse` and the `gmail` flag for the app's owner,
+  exactly like the live poll, so losing the role or the app stops it.
 
 ## 9. Retention, disconnect and undo
 
@@ -229,8 +227,8 @@ All under the management API, owner-checked on the server:
 
 ## 14. Build plan (one PR)
 
-1. Migration: `gmail_imports`, `gmail_import_threads`, member grant columns (`offered_by`,
-   `accepted_at`) on `connection_grants`.
+1. Migration: `gmail_imports`, `gmail_import_threads` (the member grant columns planned here were
+   dropped: section 15).
 2. `src/gmail.ts`: `threadsList`, `getThread`; query builder; member grants in `setGrant` and the
    poll's owner check.
 3. `src/gmailimport.ts`: runner (listing, processing, leases, caps), dry run, undo.
@@ -245,26 +243,25 @@ All under the management API, owner-checked on the server:
 
 Built as planned in section 14, with these differences:
 
-- **No `offered_by` column.** A grant's mailbox owner is the one who offered it, so
-  `connection_grants.accepted_at` alone says whether it is in use. A SQLite trigger,
-  `sites_mailbox_acceptance`, clears acceptances when the app's people, editors or owner change
-  (whatever code path changes them) and counts the new owner's own mailboxes as accepted. A member
-  asking for more (read, send or background) clears acceptance too, and the owner is emailed again.
+- **Members' mailboxes come from the multi-user Gmail model** (section 8). This branch first built
+  offer and accept (an `accepted_at` column, a trigger tying it to the app's people, Accept and
+  Remove on the app page); merging with PR #89 replaced all of it with `mailboxUse`. No column on
+  `connection_grants`; migration `0037_gmail_import.sql` only adds the import tables.
+- **Agents import on their own page.** `/app-gmail/<app>` gets an Import past emails section:
+  a check form per mailbox the app uses, then each check or import with its report, examples and
+  buttons. Plain forms (no script runs there); Undo asks on the page first. Its actions reach only
+  the person's own checks and imports for that app. Both pages share their wording.
 - **Undo goes by last writer, not `_version`.** Replies in the same import update the rows it added,
   so undo deletes rows whose `created_by` and `updated_by` are both still `formelab:import:<id>`,
   each with the version it read (a change in between keeps the row). A tick that deletes nothing
   ends the undo; the report says how many rows were kept.
-- **Undo needs a place on the app.** From the security review: someone taken off the app can't undo
-  their own import (403 `not_on_app`), and an undo going on stops when its mailbox owner is taken
-  off.
-- **Live sending from a member's mailbox** needs `gmail_live_send` for both the app's owner (to set
-  an action or automation live) and the mailbox's owner (to send).
+- **Undo needs the mailbox's person to still be allowed in the app.** From the security review:
+  someone who lost access can't undo their own import (403), and an undo going on stops.
 - **Oldest first.** Gmail lists newest first, so every thread is listed before any runs, and they run
   in reverse listing order: a reply never runs before the message that started its thread.
-- **Senders are required** (1 to 20 domains or addresses). The Gmail page suggests them from the
-  app's `gmail.message` automations' plain-domain `from` patterns.
+- **Senders are required** (1 to 20 domains or addresses). Both pages suggest them from the app's
+  `gmail.message` automations' plain-domain `from` patterns.
 - **Audit** lines: `gmail_import_start`, `gmail_import_done`, `gmail_import_pause`,
-  `gmail_import_resume`, `gmail_import_cancel`, `gmail_import_undo`, `gmail_member_accept`,
-  `gmail_member_remove`. `whoami`'s Gmail status gains `import` (counts only) and the problems
-  `waiting_for_owner` and `not_on_app`.
+  `gmail_import_resume`, `gmail_import_cancel`, `gmail_import_undo`. `whoami`'s Gmail status gains
+  `import` (counts only).
 - **Test plan:** `docs/test-plans/2026-12-06-gmail-import.md`.
