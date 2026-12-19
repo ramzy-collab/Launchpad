@@ -622,14 +622,14 @@ describe("Gmail: each person's own mailbox in an app (mailboxes)", () => {
   };
 
   /** An app owned by `owner` (Gmail on for them) with an agent added in the app. Neither is a Formelab user of the other. */
-  async function team(rules: object = RULES) {
+  async function team(rules: object = RULES, flags: string[] = []) {
     await env.DB.prepare("UPDATE connections SET status = 'parked'").run();
     Object.assign(g, { history: [], historyGone: false, sent: [], sentSearch: [], sendStatus: 200, calls: [], scope: `openid ${READ}`, hd: "joinax.com", refreshOk: true });
     g.messages.clear();
     const owner = `boss-${uniq()}@joinax.com`;
     const agent = `agent-${uniq()}@joinax.com`;
     await call("/_api/admin/whoami", { as: owner });
-    expect((await call(`/_api/admin/features/gmail/users`, { as: OWNER, method: "POST", json: { email: owner } })).status).toBe(200);
+    for (const flag of ["gmail", ...flags]) expect((await call(`/_api/admin/features/${flag}/users`, { as: OWNER, method: "POST", json: { email: owner } })).status).toBe(200);
     const ns = uniq();
     const res = await publishZip(owner, ns, "crm", { "index.html": ICON_PAGE("crm"), "formelab.json": JSON.stringify(rules) }, {}, { newApp: true });
     expect(res.status, await res.clone().text()).toBeLessThan(300);
@@ -795,6 +795,75 @@ describe("Gmail: each person's own mailbox in an app (mailboxes)", () => {
     // A state without an app's label isn't relayed: it needs the Formelab sign-in as before.
     expect((await call("https://app.example.com/connections/gmail/callback?code=good&state=" + "a".repeat(32))).headers.get("location")).not.toContain(".example.app");
   });
+
+  it("an agent imports past email from their own mailbox on their Gmail page: check, import, undo, and only their own", async () => {
+    const rules = {
+      mailboxes: { roles: ["agent", "admin"] },
+      tables: {
+        leads: {
+          owner_column: "agent",
+          columns: { agent: { type: "email" }, thread: { type: "text", max: 64, unique: true, source: "gmail" }, name: { type: "text", max: 120, source: "gmail" } },
+          access: { read: { admin: "all", agent: "own" } },
+        },
+      },
+      automations: {
+        new_lead: { on: "gmail.message", match: { from: "zillow\\.com" }, extract: { name: "Name:\\s*(.+)" }, save: { table: "leads", upsert_on: "thread", values: { thread: "{{message.thread_id}}", agent: "{{mailbox_user}}", name: "{{name}}" } } },
+      },
+    };
+    const day = 86_400_000;
+    // Mail that reached the agent's mailbox before they brought it to the app.
+    g.past = [
+      { id: "p1", threadId: "tp1", from: "Zillow <a@zillow.com>", subject: "Lead", body: "Name: Pat One", internalDate: Date.now() - 10 * day },
+      { id: "p2", threadId: "tp2", from: "Zillow <b@zillow.com>", subject: "Lead", body: "Name: Sam Two", internalDate: Date.now() - 5 * day },
+    ];
+    const { owner, agent, siteId, origin } = await team(rules, ["app_tables"]);
+    await connectInApp(origin, agent);
+    const c = await conn(agent);
+    const shown = await (await page(origin, agent)).text();
+    expect(shown).toContain("Import past emails");
+    expect(shown).toContain(`Check ${agent} first`);
+    expect(shown).toContain('value="zillow.com"');
+    expect(shown).not.toContain("\u2014");
+
+    const go = async (fields: Record<string, string>, as = agent) => new URL((await post(origin, as, fields)).headers.get("location")!, APEX).searchParams.get("gmail");
+    // A bad date reads as a message on the page, not an error page.
+    expect(await go({ action: "import-check", id: c.id, after: "2000-01-01", senders: "zillow.com" })).toBe("import_bad");
+    expect(await go({ action: "import-check", id: c.id, after: new Date(Date.now() - 30 * day).toISOString().slice(0, 10), senders: "zillow.com" })).toBe("checking");
+    const latest = async () => (await env.DB.prepare("SELECT id, mode, status FROM gmail_imports WHERE site_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1").bind(siteId).first<{ id: string; mode: string; status: string }>())!;
+    const settle = async () => {
+      for (let n = 0; n < 20 && ["listing", "running", "undoing"].includes((await latest()).status); n++) await tick();
+      return latest();
+    };
+    const check = await settle();
+    expect(check).toMatchObject({ mode: "dry_run", status: "done" });
+    const report = await (await page(origin, agent)).text();
+    expect(report).toContain("Import 2 threads");
+    expect(report).toContain("Pat One"); // the examples, for the mailbox's own person
+
+    // Someone else can't act on the agent's check, even the app's owner.
+    expect(await go({ action: "import-start", import: check.id }, owner)).not.toBe("importing");
+    expect(await go({ action: "import-start", import: check.id })).toBe("importing");
+    expect(await settle()).toMatchObject({ mode: "import", status: "done" });
+    const key = (await env.DB.prepare("SELECT site_key FROM app_data WHERE site_id = ?").bind(siteId).first<{ site_key: string }>())!.site_key;
+    const leads = async () => (await env.APPDATA_0!.prepare(`SELECT thread, agent, name FROM "t_${key}_leads" ORDER BY thread`).all()).results;
+    expect(await leads()).toEqual([
+      { thread: "tp1", agent, name: "Pat One" },
+      { thread: "tp2", agent, name: "Sam Two" },
+    ]);
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM outbox WHERE site_id = ?").bind(siteId).first()).toEqual({ n: 0 });
+
+    // Undo asks first, on the page itself.
+    const imp = await latest();
+    const asking = await (await call(`${pageUrl(origin)}?return=%2Fleads&confirm=${imp.id}`, { as: agent })).text();
+    expect(asking).toContain("Undo the import into");
+    expect(asking).toContain("Keep it");
+    // Only from Formelab's own page, never from the app's origin.
+    expect((await post(origin, agent, { action: "import-undo", import: imp.id }, origin)).status).toBe(403);
+    expect(await go({ action: "import-undo", import: imp.id })).toBe("undoing");
+    expect(await settle()).toMatchObject({ status: "undone" });
+    expect(await leads()).toEqual([]);
+  });
+
 });
 
 describe("Gmail: an app's guests and its owner's limits", () => {

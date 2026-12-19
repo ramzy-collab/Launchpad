@@ -38,7 +38,7 @@ import { insert as dbInsert, openDb, select as dbSelect, update as dbUpdate, typ
 import { fromText } from "./appdata/schema";
 import { runAction, type Dropped } from "./appdata/actions";
 import { addOptOut, asksToStop, optedOut } from "./appdata/sending";
-import { importProgress, runImports } from "./gmailimport";
+import { importHints, importProgress, runImports } from "./gmailimport";
 import { sendNotification } from "./push";
 import { bumpCounter, bumpToday } from "./secrets";
 import { getSiteById, rulesOfSite, type SiteRow } from "./sites";
@@ -731,25 +731,6 @@ async function sendingActions(env: Env, site: SiteRow): Promise<string[]> {
 }
 
 /** Everything /connected/gmail shows: mailboxes, the owner's apps with automations, grants and settings. */
-/**
- * What the import form needs to know about an app: whether an import can do anything (an automation
- * on email that saves to a table or runs an action), and senders to suggest, taken from the
- * automations' plain-domain "from" patterns like zillow\\.com.
- */
-export function importHints(automations: Automations) {
-  const senders = [
-    ...new Set(
-      Object.values(automations)
-        .filter((x) => x.on === "gmail.message" && typeof x.match?.from === "string")
-        .flatMap((x) => (x.match!.from as string).split("|"))
-        .map((p) => p.replace(/\\\./g, ".").replace(/^[\^(]+|[$)]+$/g, "").toLowerCase())
-        .filter((d) => /^(?:[a-z0-9._%+-]+@)?[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(d)),
-    ),
-  ].slice(0, 20);
-  const importable = Object.values(automations).some((x) => (x.on === "gmail.message" || x.on === "gmail.reply") && ((x.save && isTableSave(x.save)) || x.action));
-  return { senders, importable };
-}
-
 export async function gmailOverview(env: Env, user: User) {
   const mailboxes = await listMailboxes(env, user.email);
   const { results: grants } = await env.DB.prepare(

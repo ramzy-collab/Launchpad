@@ -7,7 +7,7 @@ import type { Context } from "hono";
 import { ctxOf } from "../api";
 import { gmailOverview, listOutbox, listRuns } from "../automations";
 import { gmailConfigured, gmailEligible, MAILBOXES_PER_PERSON } from "../gmail";
-import { IMPORT, listImports } from "../gmailimport";
+import { describeImport, IMPORT, importGoing, isoDay, listImports } from "../gmailimport";
 import { appsUsing, connectorActivity, getConnector, listConnectors, planKeyMove, useCounts, type AppUse, type ConnectorView } from "../connectors";
 import type { AppEnv } from "../env";
 import { GEMINI_DAILY_DEFAULT, GEMINI_DAILY_MAX, GEMINI_MODEL_NAME, GEMINI_VIEWER_PER_DAY, geminiStatus } from "../gemini";
@@ -527,8 +527,8 @@ export async function gmailPage(c: Context<AppEnv>): Promise<Response> {
     )
     .join("");
 
-  const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
-  const going = (m: string) => imports.some((x) => x.account === m && ["listing", "running", "paused", "undoing"].includes(x.status));
+  const day = isoDay;
+  const going = (m: string) => importGoing(imports, m);
   const importForms = o.mailboxes
     .flatMap((m) =>
       o.apps
@@ -554,41 +554,23 @@ export async function gmailPage(c: Context<AppEnv>): Promise<Response> {
     )
     .join("");
 
-  const IMPORT_STATUS: Record<string, string> = { listing: "Finding emails", running: "Working", paused: "Paused", done: "Done", cancelled: "Cancelled", failed: "Failed", undone: "Undone", undoing: "Undoing" };
-  const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
   const importRows = imports
     .map((x) => {
-      const dry = x.mode === "dry_run";
-      const r = x.report;
+      const d = describeImport(x);
       const path = `/gmail/imports/${encodeURIComponent(x.id)}`;
-      const per = Object.entries(r.automations)
-        .map(([name, v]) => `<li>${e(name)}: ${plural(v.matched, "email")} matched, ${v.added} ${dry ? "would be added" : "added"}, ${v.updated} ${dry ? "would be updated" : "updated"}${v.ran ? `, ${plural(v.ran, "action")} ${dry ? "would run" : "ran"}` : ""}${v.refused ? `, ${v.refused} refused` : ""}</li>`)
-        .join("");
-      const dropped = r.dropped.email + r.dropped.notify + r.dropped.schedule;
-      const notes = [
-        dropped ? `${plural(dropped, "email, notification or job", "emails, notifications and jobs")} left out: an import only saves, nothing goes out.` : "",
-        r.optouts ? `${plural(r.optouts, "person", "people")} who asked to stop ${dry ? "would get" : "got"} an opt-out.` : "",
-        r.alreadyHandled ? `${plural(r.alreadyHandled, "thread")} the app already handled ${dry ? "would be" : "were"} skipped.` : "",
-        r.capped ? `Stopped at ${IMPORT.maxThreads} threads. Start from a later date to get the rest.` : "",
-        x.status === "undone" && r.kept ? `${plural(r.kept, "record")} kept: someone changed ${r.kept === 1 ? "it" : "them"} after the import.` : "",
-        x.error ? e(x.error) : "",
-      ].filter(Boolean);
-      const samples = x.samples.length
-        ? `<details><summary>Examples (only you see these, deleted in 7 days)</summary><ul>${x.samples
-            .map((s) => `<li>${Object.entries(s as Record<string, unknown>).map(([k, v]) => `<strong>${e(k)}</strong>: ${e(String(v))}`).join(", ")}</li>`)
-            .join("")}</ul></details>`
+      const samples = d.samples.length
+        ? `<details><summary>Examples (only you see these, deleted in 7 days)</summary><ul>${d.samples.map((s) => `<li>${s.map(([k, v]) => `<strong>${e(k)}</strong>: ${e(v)}`).join(", ")}</li>`).join("")}</ul></details>`
         : "";
-      const name = `${dry ? "Check" : "Import"} for ${x.app} from ${x.account}`;
       const btns = [
-        x.canImport ? apiBtn(`Import ${plural(x.listed, "thread")}`, "POST", `${path}/start`, { cls: "cta", focus: "start", aria: `Import ${plural(x.listed, "thread")} into ${x.app}`, done: "Importing. It runs in the background.", confirm: [`Import into ${x.app}?`, "What the check found is saved to the app's tables. No emails, notifications or jobs go out. You can undo it afterwards.", "Import"] }) : "",
-        ["listing", "running"].includes(x.status) ? apiBtn("Pause", "PATCH", path, { focus: "pause", aria: `Pause: ${name}`, body: { paused: true }, done: "Paused." }) : "",
-        x.status === "paused" ? apiBtn("Resume", "PATCH", path, { focus: "pause", aria: `Resume: ${name}`, body: { paused: false }, done: "Resumed." }) : "",
-        ["listing", "running", "paused"].includes(x.status) ? apiBtn("Cancel", "DELETE", path, { focus: "cancel", aria: `Cancel: ${name}`, done: "Cancelled. What was already saved stays.", confirm: [dry ? "Cancel this check?" : "Cancel this import?", dry ? "Nothing was saved." : "What was already saved stays. You can undo it afterwards.", "Cancel it"] }) : "",
-        !dry && ["done", "cancelled", "failed"].includes(x.status) ? apiBtn("Undo import", "POST", `${path}/undo`, { cls: "danger", danger: true, focus: "undo", aria: `Undo: ${name}`, done: "Undoing. Records it added are removed in the background.", confirm: [`Undo the import into ${x.app}?`, "Records it added are deleted, unless someone changed them since. Opt-outs stay.", "Undo import"] }) : "",
+        x.canImport ? apiBtn(d.startLabel, "POST", `${path}/start`, { cls: "cta", focus: "start", aria: `${d.startLabel} into ${x.app}`, done: "Importing. It runs in the background.", confirm: [`Import into ${x.app}?`, "What the check found is saved to the app's tables. No emails, notifications or jobs go out. You can undo it afterwards.", "Import"] }) : "",
+        d.canPause ? apiBtn("Pause", "PATCH", path, { focus: "pause", aria: `Pause: ${d.name}`, body: { paused: true }, done: "Paused." }) : "",
+        d.canResume ? apiBtn("Resume", "PATCH", path, { focus: "pause", aria: `Resume: ${d.name}`, body: { paused: false }, done: "Resumed." }) : "",
+        d.canCancel ? apiBtn("Cancel", "DELETE", path, { focus: "cancel", aria: `Cancel: ${d.name}`, done: "Cancelled. What was already saved stays.", confirm: [d.dry ? "Cancel this check?" : "Cancel this import?", d.dry ? "Nothing was saved." : "What was already saved stays. You can undo it afterwards.", "Cancel it"] }) : "",
+        d.canUndo ? apiBtn("Undo import", "POST", `${path}/undo`, { cls: "danger", danger: true, focus: "undo", aria: `Undo: ${d.name}`, done: "Undoing. Records it added are removed in the background.", confirm: [`Undo the import into ${x.app}?`, "Records it added are deleted, unless someone changed them since. Opt-outs stay.", "Undo import"] }) : "",
       ].join("");
-      return `<li><div class="cx-app-txt"><strong>${e(name)}</strong>
-  <span>${e(day(x.after))} to ${e(day(x.before))}, from ${e(x.senders.join(", "))}. <span class="chip">${e(IMPORT_STATUS[x.status] ?? x.status)}</span> ${x.listed ? `${x.done} of ${plural(x.listed, "thread")}` : ""}</span>
-  ${per ? `<ul>${per}</ul>` : ""}${notes.map((n) => `<p class="muted">${n}</p>`).join("")}${samples}</div>
+      return `<li><div class="cx-app-txt"><strong>${e(d.name)}</strong>
+  <span>${e(d.where)} <span class="chip">${e(d.status)}</span></span>
+  ${d.perAutomation.length ? `<ul>${d.perAutomation.map((p) => `<li>${e(p)}</li>`).join("")}</ul>` : ""}${d.notes.map((n) => `<p class="muted">${e(n)}</p>`).join("")}${samples}</div>
   ${btns ? `<p class="cx-actions">${btns}</p>` : ""}</li>`;
     })
     .join("");

@@ -501,3 +501,68 @@ export async function importProgress(env: Env, connectionId: string, siteId: str
     .bind(connectionId, siteId)
     .first();
 }
+
+/**
+ * What the import form needs to know about an app: whether an import can do anything (an automation
+ * on email that saves to a table or runs an action), and senders to suggest, taken from the
+ * automations' plain-domain "from" patterns like zillow\\.com.
+ */
+export function importHints(automations: Automations) {
+  const senders = [
+    ...new Set(
+      Object.values(automations)
+        .filter((x) => x.on === "gmail.message" && typeof x.match?.from === "string")
+        .flatMap((x) => (x.match!.from as string).split("|"))
+        .map((p) => p.replace(/\\\./g, ".").replace(/^[\^(]+|[$)]+$/g, "").toLowerCase())
+        .filter((d) => /^(?:[a-z0-9._%+-]+@)?[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(d)),
+    ),
+  ].slice(0, 20);
+  const importable = Object.values(automations).some((x) => (x.on === "gmail.message" || x.on === "gmail.reply") && ((x.save && isTableSave(x.save)) || x.action));
+  return { senders, importable };
+}
+
+// ---------------------------------------------------------------------------
+// Wording, shared by the Gmail page and the Gmail page an app's people use (plain text, unescaped)
+// ---------------------------------------------------------------------------
+
+type Listed = Awaited<ReturnType<typeof listImports>>["imports"][number];
+
+export const IMPORT_STATUS: Record<string, string> = { listing: "Finding emails", running: "Working", paused: "Paused", done: "Done", cancelled: "Cancelled", failed: "Failed", undone: "Undone", undoing: "Undoing" };
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+export const isoDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+
+/** A check or import in words: its name, one line of where it's at, what each automation did, and notes. */
+export function describeImport(x: Listed) {
+  const dry = x.mode === "dry_run";
+  const r = x.report;
+  const perAutomation = Object.entries(r.automations).map(
+    ([name, v]) =>
+      `${name}: ${plural(v.matched, "email")} matched, ${v.added} ${dry ? "would be added" : "added"}, ${v.updated} ${dry ? "would be updated" : "updated"}${v.ran ? `, ${plural(v.ran, "action")} ${dry ? "would run" : "ran"}` : ""}${v.refused ? `, ${v.refused} refused` : ""}`,
+  );
+  const dropped = r.dropped.email + r.dropped.notify + r.dropped.schedule;
+  const notes = [
+    dropped ? `${plural(dropped, "email, notification or job", "emails, notifications and jobs")} left out: an import only saves, nothing goes out.` : "",
+    r.optouts ? `${plural(r.optouts, "person", "people")} who asked to stop ${dry ? "would get" : "got"} an opt-out.` : "",
+    r.alreadyHandled ? `${plural(r.alreadyHandled, "thread")} the app already handled ${dry ? "would be" : "were"} skipped.` : "",
+    r.capped ? `Stopped at ${IMPORT.maxThreads} threads. Start from a later date to get the rest.` : "",
+    x.status === "undone" && r.kept ? `${plural(r.kept, "record")} kept: someone changed ${r.kept === 1 ? "it" : "them"} after the import.` : "",
+    x.error ?? "",
+  ].filter(Boolean);
+  return {
+    dry,
+    name: `${dry ? "Check" : "Import"} for ${x.app} from ${x.account}`,
+    status: IMPORT_STATUS[x.status] ?? x.status,
+    where: `${isoDay(x.after)} to ${isoDay(x.before)}, from ${x.senders.join(", ")}.${x.listed ? ` ${x.done} of ${plural(x.listed, "thread")}.` : ""}`,
+    startLabel: `Import ${plural(x.listed, "thread")}`,
+    perAutomation,
+    notes,
+    samples: x.samples.map((s) => Object.entries(s as Record<string, unknown>).map(([k, v]) => [k, String(v)] as [string, string])),
+    canPause: ["listing", "running"].includes(x.status),
+    canResume: x.status === "paused",
+    canCancel: ["listing", "running", "paused"].includes(x.status),
+    canUndo: !dry && ["done", "cancelled", "failed"].includes(x.status),
+  };
+}
+
+/** Whether a mailbox has a check or import going (then no new one can start). */
+export const importGoing = (imports: Listed[], connectionAccount: string) => imports.some((x) => x.account === connectionAccount && ["listing", "running", "paused", "undoing"].includes(x.status));

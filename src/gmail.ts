@@ -9,8 +9,6 @@
 // https://app.DOMAIN/connections/gmail/callback (docs/specs/2026-12-03-google-infrastructure-audit.md).
 import type { Context } from "hono";
 import { audit } from "./audit";
-import { isListed } from "./auth";
-import { sendEmail } from "./email";
 import type { AppEnv, Env, User } from "./env";
 import { now } from "./env";
 import { err } from "./errors";
@@ -24,6 +22,7 @@ import { decryptSecret, encryptSecret } from "./secrets";
 import { cookieHeader, readCookie } from "./session";
 import { automationsHash, type Automations } from "./automationspec";
 import { getNamespace, getSiteByHostLabel, getSiteById, rulesOfSite, type SiteRow } from "./sites";
+import { cancelImport, describeImport, IMPORT, importGoing, importHints, isoDay, listImports, setImportPaused, startCheck, startImport, undoImport } from "./gmailimport";
 import { b64decode, b64encode, b64url, base32, escapeHtml, isEmail, normEmail, randomBytes, randomId, sha256Hex } from "./util";
 
 const AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
@@ -414,7 +413,7 @@ export async function dropMemberMailboxes(env: Env, site: SiteRow, actor: string
 // redirects here. App users (no Formelab account) are let in on these paths only (src/index.ts).
 // ---------------------------------------------------------------------------
 
-type Grant = { connection_id: string; can_read: number; can_send: number; background: number; approved_hash: string | null };
+type Grant = { connection_id: string; can_read: number; can_send: number; background: number; approved_hash: string | null; created_at: number };
 
 /** Everything the page and formelab.gmail.status() need, for the signed-in person only. */
 async function appView(env: Env, site: SiteRow, user: User) {
@@ -491,7 +490,74 @@ const OUTCOMES: Record<string, string> = {
   too_many: `You already have ${MAILBOXES_PER_PERSON} mailboxes connected. Disconnect one first.`,
   automations_changed: "The app's automations changed while this page was open. Check them again below.",
   not_possible: "That isn't possible right now. Reload the page and try again.",
+  checking: "Checking. Nothing is saved. Reload this page in a minute or two to see the report.",
+  importing: "Importing. It runs in the background: reload this page to see how far it got.",
+  paused: "Paused.",
+  resumed: "Resumed.",
+  cancelled: "Cancelled. What was already saved stays.",
+  undoing: "Undoing. Records it added are removed in the background.",
+  import_bad: "Check the date and senders: the date must be within 90 days and before the app started using your mailbox, and senders must be domains like zillow.com or email addresses.",
+  import_running: "Your mailbox already has a check or import going. Wait for it to finish, or cancel it.",
+  check_expired: "That check is more than a day old. Check again: your mailbox may have changed.",
+  already_imported: "That check was already imported. Check again to import more.",
 };
+
+/** Error codes from an import that get their own message on the page (the rest read as not possible). */
+const IMPORT_OUTCOME: Record<string, string> = { bad_request: "import_bad", import_running: "import_running", check_expired: "check_expired", already_imported: "already_imported", automations_changed: "automations_changed" };
+
+/**
+ * Import past emails (Gmail import spec), for this person's own mailboxes in this app: a check form
+ * per mailbox the app uses, then each check or import with its buttons. Plain forms, no script.
+ */
+async function importSection(env: Env, site: SiteRow, user: User, v: Awaited<ReturnType<typeof appView>>, page: string, ret: string, confirm: string | undefined): Promise<string> {
+  const hints = importHints(v.automations);
+  const usable = v.mailboxes.filter((m) => {
+    const g = v.grants.find((x) => x.connection_id === m.id);
+    return m.status === "active" && g && g.can_read && g.background && g.approved_hash === v.hash;
+  });
+  const imports = (await listImports(env, user)).imports.filter((x) => x.siteId === site.id);
+  if (!hints.importable || (!usable.length && !imports.length)) return "";
+  const name = escapeHtml(appName(site));
+  const hidden = (fields: Record<string, string>) => Object.entries({ return: ret, ...fields }).map(([k, x]) => `<input type="hidden" name="${k}" value="${escapeHtml(x)}">`).join("");
+  const button = (action: string, label: string, importId: string) => `<form method="post" action="${page}">${hidden({ action, import: importId })}<button>${escapeHtml(label)}</button></form>`;
+  const DAY_MS = 86_400_000;
+  const forms = usable.map((m, i) => {
+    const g = v.grants.find((x) => x.connection_id === m.id)!;
+    const since = Math.max(g.created_at, m.created_at);
+    const earliest = Math.ceil((since - IMPORT.maxDays * DAY_MS) / DAY_MS) * DAY_MS;
+    const box = escapeHtml(m.account_email);
+    if (importGoing(imports, m.account_email)) return `<p>${box} has a check or import going. Wait for it to finish, or cancel it.</p>`;
+    return `<form method="post" action="${page}">${hidden({ action: "import-check", id: m.id })}
+<h3>From ${box}</h3>
+<p>Email that reached ${box} before ${isoDay(since)}, when ${name} started using it.</p>
+<p><label for="imp-after-${i}">Start from</label><br><input id="imp-after-${i}" name="after" type="date" required min="${isoDay(earliest)}" max="${isoDay(since)}" value="${isoDay(Math.max(earliest, since - 30 * DAY_MS))}"></p>
+<p><label for="imp-senders-${i}">From these senders</label><br><input id="imp-senders-${i}" name="senders" type="text" required autocomplete="off" aria-describedby="imp-hint-${i}" value="${escapeHtml(hints.senders.join(", "))}"><br><small id="imp-hint-${i}">Domains like zillow.com or email addresses, separated by commas.</small></p>
+<button>Check ${box} first</button></form>`;
+  });
+  const rows = imports.map((x) => {
+    const d = describeImport(x);
+    const out = [`<h3>${escapeHtml(d.name)}</h3>`, `<p>${escapeHtml(d.where)} <b>${escapeHtml(d.status)}</b></p>`];
+    if (d.perAutomation.length) out.push(`<ul>${d.perAutomation.map((p) => `<li>${escapeHtml(p)}</li>`).join("")}</ul>`);
+    out.push(...d.notes.map((n) => `<p>${escapeHtml(n)}</p>`));
+    if (d.samples.length) out.push(`<details><summary>Examples (only you see these, deleted in 7 days)</summary><ul>${d.samples.map((s) => `<li>${s.map(([k, val]) => `<b>${escapeHtml(k)}</b>: ${escapeHtml(val)}`).join(", ")}</li>`).join("")}</ul></details>`);
+    if (x.canImport) out.push(`<p>Importing saves what the check found to ${name}. No emails, notifications or jobs go out, and you can undo it afterwards.</p>`, button("import-start", d.startLabel, x.id));
+    if (d.canPause) out.push(button("import-pause", `Pause: ${d.name}`, x.id));
+    if (d.canResume) out.push(button("import-resume", `Resume: ${d.name}`, x.id));
+    if (d.canCancel) out.push(button("import-cancel", `Cancel: ${d.name}`, x.id));
+    if (d.canUndo) {
+      // Deleting records asks first, on this page (no script runs here to ask in a dialog).
+      out.push(
+        confirm === x.id
+          ? `<p role="alert"><b>Undo the import into ${name}?</b> Records it added are deleted, unless someone changed them since. Opt-outs stay.</p>${button("import-undo", "Undo import", x.id)}<p><a href="${page}?${new URLSearchParams({ return: ret })}">Keep it</a></p>`
+          : `<p><a href="${page}?${new URLSearchParams({ return: ret, confirm: x.id })}">Undo: ${escapeHtml(d.name)}</a></p>`,
+      );
+    }
+    return out.join("");
+  });
+  return `<h2>Import past emails</h2>
+<p>Run ${name}'s automations on email from before it used your mailbox, up to ${IMPORT.maxDays} days back. A check comes first: it saves nothing and shows what an import would do. An import only saves: no emails, notifications or jobs go out.</p>
+${forms.join("")}${rows.length ? `<h2>Your checks and imports</h2>${rows.join("")}` : ""}`;
+}
 
 /** GET /app-gmail/:label: the person's own mailbox and this app. */
 export async function appGmailPage(c: Context<AppEnv>): Promise<Response> {
@@ -536,6 +602,8 @@ export async function appGmailPage(c: Context<AppEnv>): Promise<Response> {
     if (g) parts.push(form("remove", `Stop using ${box} in ${appName(site)}`, { id: m.id }));
     parts.push(form("disconnect", `Disconnect ${box}`, { id: m.id }));
   }
+  const imports = await importSection(c.env, site, user, v, page, ret, c.req.query("confirm"));
+  if (imports) parts.push(imports);
   if (!v.mailboxes.length) parts.push(connectLink("Connect Gmail"));
   else if (v.mailboxes.length < MAILBOXES_PER_PERSON) parts.push(`<p><a href="${page}/connect?${new URLSearchParams({ return: ret, approve: v.hash })}">Connect another Gmail account</a></p>`);
   parts.push(backLink);
@@ -567,10 +635,33 @@ export async function appGmailAction(c: Context<AppEnv>): Promise<Response> {
       case "disconnect":
         await disconnectMailbox(c.env, user, id);
         return c.redirect(pageWith(label, ret, "disconnected"), 303);
+      case "import-check":
+        await startCheck(c.env, user, id, site.id, { after: field("after"), senders: field("senders").split(/[\s,]+/).filter(Boolean) });
+        return c.redirect(pageWith(label, ret, "checking"), 303);
+    }
+    // The rest act on one of this person's checks or imports, and only one for this app.
+    const importId = field("import");
+    const mine = (await listImports(c.env, user)).imports.some((x) => x.id === importId && x.siteId === site.id);
+    if (mine) {
+      switch (field("action")) {
+        case "import-start":
+          await startImport(c.env, user, importId);
+          return c.redirect(pageWith(label, ret, "importing"), 303);
+        case "import-pause":
+        case "import-resume":
+          await setImportPaused(c.env, user, importId, { paused: field("action") === "import-pause" });
+          return c.redirect(pageWith(label, ret, field("action") === "import-pause" ? "paused" : "resumed"), 303);
+        case "import-cancel":
+          await cancelImport(c.env, user, importId);
+          return c.redirect(pageWith(label, ret, "cancelled"), 303);
+        case "import-undo":
+          await undoImport(c.env, user, importId);
+          return c.redirect(pageWith(label, ret, "undoing"), 303);
+      }
     }
   } catch (e) {
     const code = e instanceof Error && "code" in e ? String((e as { code: unknown }).code) : "";
-    return c.redirect(pageWith(label, ret, code === "automations_changed" ? "automations_changed" : "not_possible"), 303);
+    return c.redirect(pageWith(label, ret, IMPORT_OUTCOME[code] ?? "not_possible"), 303);
   }
   return c.redirect(pageWith(label, ret, "not_possible"), 303);
 }
