@@ -201,6 +201,15 @@
         location.reload();
       });
     },
+    // Gmail import: check first (a dry run) with the dates and senders chosen.
+    "gmail-import-check": function (form) {
+      var f = form.elements;
+      var senders = f.senders.value.split(/[\s,]+/).filter(Boolean);
+      return api("POST", form.dataset.path, { after: f.after.value, senders: senders }).then(function () {
+        show("Checking. Nothing is saved; the report shows here when it's done.");
+        reloadSoon();
+      });
+    },
     "gemini-limit": function (form) {
       return api("PATCH", "/services/gemini", { dailyLimit: form.elements.dailyLimit.value }).then(function () {
         show("Daily limit saved.");
