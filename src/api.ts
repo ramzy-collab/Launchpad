@@ -2,7 +2,7 @@ import { listJobs, setJobPaused } from "./appdata/jobs";
 import { listOptOuts, removeOptOut } from "./appdata/sending";
 import { Hono, type Context } from "hono";
 import { gmailOverview, listOutbox, listRuns, resolveEmail, setAutomation } from "./automations";
-import { decideMailbox, disconnectMailbox, setGrant } from "./gmail";
+import { disconnectMailbox, setGrant } from "./gmail";
 import { cancelImport, listImports, setImportPaused, startCheck, startImport, undoImport } from "./gmailimport";
 import { removeMemberInSettings } from "./members";
 import { listTokens, mintToken, revokeToken, TOKEN_DEFAULT_TTL_HOURS } from "./auth";
@@ -318,9 +318,6 @@ export function managementApi(kind: "admin" | "deploy") {
     api.patch("/gmail/imports/:importId", async (c) => c.json(await setImportPaused(c.env, c.get("user"), c.req.param("importId"), await jsonBody(c))));
     api.delete("/gmail/imports/:importId", async (c) => c.json(await cancelImport(c.env, c.get("user"), c.req.param("importId"))));
     api.post("/gmail/imports/:importId/undo", async (c) => c.json(await undoImport(c.env, c.get("user"), c.req.param("importId"))));
-    // Members' mailboxes offered to an app: its owner accepts or removes them (Gmail import spec, section 8).
-    api.post("/sites/:id/mailboxes/:cid/accept", async (c) => c.json(await decideMailbox(c.env, c.get("user"), c.req.param("id"), c.req.param("cid"), true)));
-    api.delete("/sites/:id/mailboxes/:cid", async (c) => c.json(await decideMailbox(c.env, c.get("user"), c.req.param("id"), c.req.param("cid"), false)));
     api.patch("/gmail/apps/:siteId/automations/:name", async (c) => c.json(await setAutomation(c.env, c.get("user"), c.req.param("siteId"), c.req.param("name"), await jsonBody(c))));
     api.get("/gmail/runs", async (c) => c.json(await listRuns(c.env, c.get("user"))));
     api.get("/gmail/emails", async (c) => c.json(await listOutbox(c.env, c.get("user"))));

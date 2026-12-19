@@ -11,6 +11,7 @@ import { rolesIn, type Rules } from "./rules";
 import { requireManageableSite, rulesOfSite, type Ctx, type NamespaceRow, type SiteRow } from "./sites";
 import { dropUnlistedAppUsers } from "./users";
 import { revokeAppGrants } from "./appmcp";
+import { dropMemberMailboxes } from "./gmail";
 import { isEmail, normEmail, parseJsonArray } from "./util";
 
 /** Rows an app can have, so a manager can't fill the table. */
@@ -115,7 +116,10 @@ async function deleteMember(env: Env, site: SiteRow, actor: string, email: strin
   if (!res.meta.changes) throw err(404, "not_found", `${email} isn't on this app's member list.`, "Check the email, or call formelab.roles.list() to see who is.");
   await audit(env, actor, "member_remove", target(site), { siteId: site.id, email });
   // Someone the app is also shared with keeps opening it (on default_role), and keeps their AI connection.
-  if (!(await isAppMember(env, site, email))) await revokeAppGrants(env, site.id, [email]);
+  if (!(await isAppMember(env, site, email))) {
+    await revokeAppGrants(env, site.id, [email]);
+    await dropMemberMailboxes(env, site, actor, [email]);
+  }
   await dropUnlistedAppUsers(env, [email]);
   return { ok: true };
 }

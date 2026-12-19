@@ -970,19 +970,41 @@ Formelab's Connected apps → Gmail page and lets the app use the mailbox. Decla
 - Keep what people and AI tools work on (stage, notes, who it's assigned to) in the app's own records, like `lead:<thread id>`, holding the email record's thread id rather than copies of what the email said. AI tools can then work with those records; don't copy email content into them.
 - Automations handle email that arrives after the owner gives the app the mailbox. Older email isn't handled on its own: see **Importing past email** below.
 - If an automation can't save a record (the app has 1,000 records already, or the record is over 64 KB), the run fails at once and the owner gets an email. An automation whose runs fail 10 times in a row pauses itself, and the owner gets an email too.
-- To check from an AI tool that Gmail is working, use `whoami` on the Formelab connector: `gmail.mailboxes` lists each connected mailbox and, for each app, `working` (new email reaches its automations) or a `problem`: `needs_reconnect`, `backing_off`, `not_checked_yet`, `automations_changed`, `not_in_background`, `waiting_for_owner` (someone's offered mailbox the app's owner hasn't accepted) or `not_on_app` (its owner was taken off the app). `import` shows a check or import of past email going on now, as counts.
+- To check from an AI tool that Gmail is working, use `whoami` on the Formelab connector: `gmail.mailboxes` lists each connected mailbox and, for each app, `working` (new email reaches its automations) or a `problem`: `needs_reconnect`, `backing_off`, `not_checked_yet`, `automations_changed` or `not_in_background`. `import` shows a check or import of past email going on now, as counts.
 - `reply` answers in the thread, once per `once_per`. Replies are dry runs (shown on the Gmail page, not sent) until the owner turns sending on for the automation.
 - When the automations change, the owner approves them again on the Gmail page before they run.
 - Patterns can't repeat a group that already repeats, like `(a+)+`.
 - `notify` sends a push notification to the owner.
-- Placeholders: your extracted names, `{{message.subject}}`, `{{message.from}}`, `{{message.from_email}}`, `{{message.from_name}}`, `{{message.date}}`, `{{message.snippet}}`, `{{message.body}}`, `{{message.thread_id}}`, `{{mailbox}}`.
+- Placeholders: your extracted names, `{{message.subject}}`, `{{message.from}}`, `{{message.from_email}}`, `{{message.from_name}}`, `{{message.to}}`, `{{message.cc}}`, `{{message.date}}`, `{{message.internal_date}}` (ms), `{{message.snippet}}`, `{{message.body}}`, `{{message.thread_id}}`, `{{message.id}}`, `{{message.message_id}}`, `{{message.in_reply_to}}`, `{{message.references}}`, `{{mailbox}}` (the receiving address) and `{{mailbox_user}}` (the person whose mailbox it is). Gmail's thread and message ids belong to one mailbox only.
+- `match.mailbox` matches the receiving address, to route by mailbox.
 - Read the saved records in the app with `formelab.kv.list("gmail:lead:")`, and give them an access rule like any record.
 <!-- flag:app_tables -->
 - **Running an action** instead: `"action": {"name": "create_lead_from_email", "input": {"thread": "{{message.thread_id}}", "name": "{{name}}"}}`. The action must give `"system": "all"`. Inputs are converted to their type like table values; the email's own text only goes into inputs marked `"source": "gmail"` (in an action for automations alone). If one of its `require` checks doesn't hold, the run ends normally without changes; anything else it refuses fails the run and the owner gets an email.
 - **Saving into a table** instead: `"save": {"table": "leads", "upsert_on": "thread", "values": {"thread": "{{message.thread_id}}", "name": "{{name}}", "last_email": "{{message.body}}"}}`. With `upsert_on` (a `unique` column, set to exactly `{{message.thread_id}}`, which senders can't choose), a later email in the same thread updates that row (only the columns given); without it, every email adds a row. Values are converted to the column's type (`"1,200"` becomes 1200, `"yes"` true, `""` empty). The email's own text (`{{message.body}}`, `{{message.snippet}}`) may only go into columns marked `"source": "gmail"`, which AI tools never see and the app can't change. Rows show `formelab:automation:<name>` in `created_by`. A value the table refuses fails the run at once, and the owner gets an email.
-- **Importing past email.** On the Gmail page, the mailbox's owner can run an app's automations on mail from before the app had the mailbox, up to 90 days back, from senders they choose (domains like `zillow.com`, or addresses; Sent, Spam and Trash are left out). It works only for automations that save to a table or run an action. A check comes first: it saves nothing and reports how many threads match, what each automation would add or update, and up to 10 example values for the mailbox owner (deleted when the import starts or after 7 days). The import must start within a day of the check. An import only saves: an action's `email`, `notify` and `schedule` steps are left out and counted, and an old "unsubscribe" or "stop" reply adds the sender's opt-out. A thread the app already handled is skipped, so importing twice adds nothing. Rows an import saves have `created_by` `formelab:import:<id>`. Undo deletes the rows it added that nobody changed since. At most 5,000 threads per import and 20,000 a month per person.
-- **Someone else's mailbox.** A person named on the app (in its people or editors) can offer their own mailbox to it from their Gmail page. Nothing from it reaches the app until the app's owner accepts it on the app's page, and taking them off the app, handing the app to someone else, or them asking for more (sending, background) needs a new acceptance. Replies from it go out from that person's mailbox.
+- **Importing past email.** On the Gmail page (for people on the app who bring their own mailbox, its Gmail page in the app), the mailbox's owner can run an app's automations on mail from before the app had the mailbox, up to 90 days back, from senders they choose (domains like `zillow.com`, or addresses; Sent, Spam and Trash are left out). It works only for automations that save to a table or run an action. A check comes first: it saves nothing and reports how many threads match, what each automation would add or update, and up to 10 example values for the mailbox owner (deleted when the import starts or after 7 days). The import must start within a day of the check. An import only saves: an action's `email`, `notify` and `schedule` steps are left out and counted, and an old "unsubscribe" or "stop" reply adds the sender's opt-out. A thread the app already handled is skipped, so importing twice adds nothing. Rows an import saves have `created_by` `formelab:import:<id>`. Undo deletes the rows it added that nobody changed since. At most 5,000 threads per import and 20,000 a month per person.
 <!-- /flag:app_tables -->
+
+#### Each person's own mailbox
+
+To let the people of an app (not just its owner) bring their own Gmail, list their roles under
+`"mailboxes"`. Each person connects, approves the automations and disconnects for themselves, on
+a Formelab page the app opens with `formelab.gmail.open()` (out of the app's code's reach); they
+never need a Formelab account. Nobody can use or
+give away someone else's mailbox, the app's owner included.
+
+```json
+{
+"records": { "lead": { "prefix": "gmail:lead:", "owner_field": "agent", "read": { "admin": "all", "agent": "own" }, "write": { "admin": "all", "agent": "own" } } },
+"mailboxes": { "roles": ["agent", "admin"], "send": true }
+}
+```
+
+- `roles`: roles whose people may connect their own mailbox. The owner and editors always may.
+- `send`: whether they may also let the app send from it (replies stay dry runs until live sending is on).
+- Someone who loses the role or is removed from the app stops being served at once.
+- Give each person their own records by putting `{{mailbox_user}}` in the key, like `gmail:lead:{{mailbox_user}}:{{message.from_email}}`, with `"owner_field"` set to a field holding `{{mailbox_user}}`.
+- `formelab.gmail.status()` gives the signed-in person's own state: `{ status, email, canSend, liveSending }`, where `status` is `not_allowed`, `not_connected`, `not_in_app`, `needs_approval`, `needs_reconnect` or `active`.
+- `formelab.gmail.open(returnTo)` opens Formelab's page (connect, allow sending, approve, disconnect) and comes back to `returnTo` in the app. The app's code can't read or press that page.
 <!-- /flag:gmail -->
 
 ## 5. Patterns

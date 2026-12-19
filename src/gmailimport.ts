@@ -7,6 +7,7 @@
 // only from a check-first dry run of the last 24 hours (decision 6). Thread ids and counts are kept;
 // email text never is, except up to 10 example values for the mailbox owner (decision 7).
 import { audit } from "./audit";
+import { flagOnForOwner } from "./flags";
 import { type Automation, type Automations, isTableSave } from "./automationspec";
 import { matches, runActionStep, saveToTable, varsOf, type StepMode } from "./automations";
 import { openDb, remove as dbRemove, type Caller } from "./appdata/db";
@@ -15,7 +16,7 @@ import { tableName, q } from "./appdata/store";
 import type { Env, User } from "./env";
 import { now } from "./env";
 import { ApiError, err } from "./errors";
-import { approvalHash, getThread, GmailError, grantUsable, importQuery, mayOffer, ownConnection, siteAutomations, threadsList, type Mail, type Session } from "./gmail";
+import { approvalHash, getThread, GmailError, importQuery, mailboxUse, ownConnection, siteAutomations, threadsList, type Mail, type Session } from "./gmail";
 import { bumpCounter } from "./secrets";
 import { getSiteById, type SiteRow } from "./sites";
 import { randomId } from "./util";
@@ -91,11 +92,12 @@ function importable(automations: Automations): string[] {
 async function access(env: Env, connectionId: string, siteId: string) {
   const site = await getSiteById(env, siteId);
   const row = await env.DB.prepare(
-    "SELECT g.can_read, g.accepted_at, g.approved_hash, g.created_at AS granted_at, c.owner_email, c.account_email, c.created_at AS connected_at, c.status FROM connection_grants g JOIN connections c ON c.id = g.connection_id WHERE g.connection_id = ? AND g.site_id = ?",
+    "SELECT g.can_read, g.approved_hash, g.created_at AS granted_at, c.owner_email, c.account_email, c.created_at AS connected_at, c.status FROM connection_grants g JOIN connections c ON c.id = g.connection_id WHERE g.connection_id = ? AND g.site_id = ?",
   )
     .bind(connectionId, siteId)
-    .first<{ can_read: number; accepted_at: number | null; approved_hash: string | null; granted_at: number; owner_email: string; account_email: string; connected_at: number; status: string }>();
-  if (!site || !row || !row.can_read || !grantUsable(site, row.owner_email, row)) return null;
+    .first<{ can_read: number; approved_hash: string | null; granted_at: number; owner_email: string; account_email: string; connected_at: number; status: string }>();
+  // The mailbox's owner must still be allowed to use it in this app (multi-user Gmail spec, 4.2).
+  if (!site || !row || !row.can_read || !(await mailboxUse(env, site, row.owner_email)).ok || !(await flagOnForOwner(env, "gmail", site.owner_email))) return null;
   const hash = await approvalHash(env, site);
   return { site, grant: row, hash, approved: row.approved_hash === hash, liveFrom: Math.max(row.granted_at, row.connected_at) };
 }
@@ -200,7 +202,7 @@ export async function undoImport(env: Env, user: User, id: string) {
   if (row.mode !== "import" || !["done", "cancelled", "failed"].includes(row.status)) throw err(409, "not_undoable", "Only a finished import can be undone.", "Pause or cancel it first.");
   // Deleting from an app's tables needs a place on that app: someone taken off it can't reach in.
   const site = await getSiteById(env, row.site_id);
-  if (!site || !mayOffer(site, user.email)) throw err(403, "not_on_app", "You aren't on that app any more.", "Ask its owner to remove the records, or to add you back first.");
+  if (!site || !(await mailboxUse(env, site, user.email)).ok) throw err(403, "not_allowed", "You can't use your mailbox in that app any more.", "Ask its owner to remove the records, or to let you back in first.");
   await env.DB.prepare("UPDATE gmail_imports SET status = 'undoing', updated_at = ? WHERE id = ?").bind(now(), id).run();
   return { ok: true, status: "undoing" };
 }
@@ -386,9 +388,9 @@ async function importThread(s: Session, imp: ImportRow, site: SiteRow, automatio
       report.optouts++;
       if (!dry) await addOptOut(env, site.id, m.fromEmail, "Replied asking to stop (imported)", "formelab:import");
     }
-    const name = chosen.find((n) => automations[n]!.on === trigger && matches(automations[n]!, m));
+    const name = chosen.find((n) => automations[n]!.on === trigger && matches(automations[n]!, m, conn.account_email));
     if (name) {
-      await runSteps(env, site, name, automations[name]!, m, conn.account_email, mode, out);
+      await runSteps(env, site, name, automations[name]!, m, conn.account_email, conn.owner_email, mode, out);
       if (trigger === "gmail.message") out.handled = true;
     }
     done.add(m.id);
@@ -400,8 +402,8 @@ async function importThread(s: Session, imp: ImportRow, site: SiteRow, automatio
   return out;
 }
 
-async function runSteps(env: Env, site: SiteRow, name: string, a: Automation, m: Mail, mailbox: string, mode: StepMode, out: ThreadOutcome) {
-  const vars = varsOf(a, m, mailbox);
+async function runSteps(env: Env, site: SiteRow, name: string, a: Automation, m: Mail, mailbox: string, mailboxUser: string, mode: StepMode, out: ThreadOutcome) {
+  const vars = varsOf(a, m, mailbox, mailboxUser);
   const r = (out.report.automations[name] ??= { matched: 0, added: 0, updated: 0, ran: 0, refused: 0, reasons: {} });
   r.matched++;
   const refuse = (message: string) => {
@@ -461,7 +463,7 @@ async function undoSome(env: Env, imp: ImportRow) {
   if (!site) return finish(0);
   // Checked again on every tick: taken off the app mid-undo stops it.
   const conn = await env.DB.prepare("SELECT owner_email FROM connections WHERE id = ?").bind(imp.connection_id).first<{ owner_email: string }>();
-  if (!conn || !mayOffer(site, conn.owner_email)) {
+  if (!conn || !(await mailboxUse(env, site, conn.owner_email)).ok) {
     await env.DB.prepare("UPDATE gmail_imports SET status = 'failed', error = ?, updated_at = ? WHERE id = ? AND status = 'undoing'").bind("Undo stopped: the mailbox's owner isn't on the app any more.", now(), imp.id).run();
     return;
   }

@@ -8,7 +8,7 @@ import type { Env, User } from "../env";
 import { now } from "../env";
 import { err } from "../errors";
 import { flagOnForOwner } from "../flags";
-import { approvalHash, canSend, grantUsable, type ConnRow } from "../gmail";
+import { approvalHash, canSend, mailboxUse, type ConnRow } from "../gmail";
 import { sendEmail } from "../email";
 import { appOrigin } from "../hosts";
 import { bumpCounter } from "../secrets";
@@ -86,7 +86,6 @@ export function asksToStop(text: string): boolean {
 interface Granted extends ConnRow {
   can_send: number;
   approved_hash: string | null;
-  accepted_at: number | null;
 }
 
 /** Notes an email that wasn't queued in the app's audit (never the address or the text). */
@@ -125,17 +124,14 @@ export async function queueEmails(r: Run, action: string, list: { e: EmailEffect
     }
     const conn = isEmail(from)
       ? await r.env.DB.prepare(
-          `SELECT c.*, g.can_send, g.approved_hash, g.accepted_at FROM connections c JOIN connection_grants g ON g.connection_id = c.id
+          `SELECT c.*, g.can_send, g.approved_hash FROM connections c JOIN connection_grants g ON g.connection_id = c.id
             WHERE g.site_id = ? AND c.provider = 'gmail' AND c.account_email = ? AND c.status = 'active'`,
         )
           .bind(r.site.id, from)
           .first<Granted>()
       : null;
-    const why = !conn
-      ? "that mailbox isn't connected to this app"
-      : !grantUsable(r.site, conn.owner_email, conn)
-        ? "that mailbox hasn't been accepted for this app"
-        : !conn.can_send ? "the app isn't allowed to send from it" : conn.approved_hash !== hash ? "the app's sending rules changed and need approving again" : null;
+    const use = conn ? await mailboxUse(r.env, r.site, conn.owner_email) : null;
+    const why = !conn ? "that mailbox isn't connected to this app" : !use!.ok ? "that mailbox's person can no longer use it in this app" : !conn.can_send || !use!.send ? "the app isn't allowed to send from it" : conn.approved_hash !== hash ? "the app's sending rules changed and need approving again" : null;
     if (why) {
       await skipped(r, action, tbl, rowId, `Not sent: ${why}`);
       if (isEmail(from)) await tellOwner(r, from, why);
@@ -149,7 +145,7 @@ export async function queueEmails(r: Run, action: string, list: { e: EmailEffect
       continue;
     }
     const out = await optedOut(r.env, r.site.id, to);
-    const live = setting?.mode === "live" && canSend(conn!) && (await flagOnForOwner(r.env, "gmail_live_send", conn!.owner_email));
+    const live = setting?.mode === "live" && canSend(conn!) && (await flagOnForOwner(r.env, "gmail_live_send", conn!.owner_email)) && (await flagOnForOwner(r.env, "gmail_live_send", r.site.owner_email));
     const blocked = out ? "Opted out" : setting?.mode === "live" && !live ? "Not sent: sending real emails is turned off" : null;
     const at = now();
     await r.env.DB.prepare(

@@ -18,22 +18,21 @@ import {
   currentHistoryId,
   findSent,
   getMessage,
+  gmailPagePath,
   GmailError,
   gmailConfigured,
   listMailboxes,
   type Mail,
+  mailboxUse,
   messagesSince,
   recover,
   sendRaw,
   type Session,
   threadHeaders,
   approvalHash,
-  grantUsable,
-  mayOffer,
-  offeredMailboxes,
   siteAutomations,
 } from "./gmail";
-import { appOrigin, siteOrigin } from "./hosts";
+import { aiOrigin, appOrigin, siteOrigin } from "./hosts";
 import { kvGet, kvSet } from "./kv";
 import { insert as dbInsert, openDb, select as dbSelect, update as dbUpdate, type AppDb, type Caller } from "./appdata/db";
 import { fromText } from "./appdata/schema";
@@ -114,7 +113,7 @@ async function tickConnection(env: Env, conn: ConnRow) {
   if (!claimed.meta.changes) return;
   const s: Session = { env, conn, token: null, calls: 0 };
   try {
-    if (!(await flagOnForOwner(env, "gmail", conn.owner_email))) return;
+    if (!(await gmailOnFor(env, conn))) return;
     await poll(s);
     await processRuns(s);
     await processOutbox(s);
@@ -135,15 +134,34 @@ async function tickConnection(env: Env, conn: ConnRow) {
   }
 }
 
-/** Once, when Google stops accepting the saved sign-in: the owner hears by email. */
+/** The apps this mailbox is granted to, owned by someone else (the person brought it to them as a member). */
+const memberApps = async (env: Env, conn: ConnRow) =>
+  (
+    await env.DB.prepare("SELECT s.* FROM connection_grants g JOIN sites s ON s.id = g.site_id WHERE g.connection_id = ? AND s.owner_email != ?")
+      .bind(conn.id, conn.owner_email)
+      .all<SiteRow>()
+  ).results;
+
+/** Gmail is on for a mailbox when it's on for its owner, or for the owner of an app they brought it to. */
+async function gmailOnFor(env: Env, conn: ConnRow) {
+  if (await flagOnForOwner(env, "gmail", conn.owner_email)) return true;
+  for (const site of await memberApps(env, conn)) if (await flagOnForOwner(env, "gmail", site.owner_email)) return true;
+  return false;
+}
+
+/** Once, when Google stops accepting the saved sign-in: the person hears by email, pointed to where they reconnect. */
 async function tellReconnect(env: Env, conn: ConnRow) {
   await audit(env, conn.owner_email, "gmail_needs_reconnect", null, { account: conn.account_email });
-  const url = `${appOrigin(env)}/connected/gmail`;
+  // Someone who uses Formelab only through apps reconnects in the app; everyone else on their Gmail page.
+  const person = await env.DB.prepare("SELECT status FROM users WHERE email = ?").bind(conn.owner_email).first<{ status: string }>();
+  const app = person?.status === "app_user" ? (await memberApps(env, conn))[0] : undefined;
+  const url = app ? `${aiOrigin(env)}${gmailPagePath(app.host_label)}` : `${appOrigin(env)}/connected/gmail`;
+  const where = app ? escapeHtml(app.title || app.mount_path) : "Formelab";
   await sendEmail(env, {
     to: conn.owner_email,
-    subject: "Reconnect your Gmail in Formelab",
-    text: `Google no longer accepts Formelab's access to ${conn.account_email}, so its automations are paused. Reconnect it here: ${url}`,
-    html: `<p>Google no longer accepts Formelab's access to <b>${conn.account_email}</b>, so its automations are paused.</p><p><a href="${url}">Reconnect it</a></p>`,
+    subject: `Reconnect your Gmail in ${app ? app.title || app.mount_path : "Formelab"}`,
+    text: `Google no longer accepts ${app ? app.title || app.mount_path : "Formelab"}'s access to ${conn.account_email}, so its automations are paused. Reconnect it here: ${url}`,
+    html: `<p>Google no longer accepts ${where}'s access to <b>${escapeHtml(conn.account_email)}</b>, so its automations are paused.</p><p><a href="${url}">Reconnect it</a></p>`,
   });
 }
 
@@ -157,7 +175,6 @@ interface Grant {
   can_send: number;
   background: number;
   approved_hash: string | null;
-  accepted_at: number | null;
   created_at: number;
 }
 
@@ -190,8 +207,8 @@ async function poll(s: Session) {
   const sites: { site: SiteRow; automations: Automations }[] = [];
   for (const g of grants) {
     const site = await getSiteById(env, g.site_id);
-    // The owner's own mailbox, or a member's that the owner accepted while they're still on the app.
-    if (!site || !grantUsable(site, conn.owner_email, g)) continue;
+    // The person must still be allowed to use their mailbox in the app, and Gmail on for its owner.
+    if (!site || !(await mailboxUse(env, site, conn.owner_email)).ok || !(await flagOnForOwner(env, "gmail", site.owner_email))) continue;
     const automations = await automationsOf(env, site);
     // Changed since the owner approved them (an editor published): nothing runs until approved again.
     if (await approved(env, site, g)) sites.push({ site, automations });
@@ -241,16 +258,34 @@ interface RunRow {
   attempts: number;
 }
 
-export function matches(a: Automation, m: Mail): boolean {
-  const fields = { from: m.from, to: m.to, subject: m.subject, body: m.body };
+export function matches(a: Automation, m: Mail, mailbox: string): boolean {
+  const fields = { from: m.from, to: m.to, subject: m.subject, body: m.body, mailbox };
   return Object.entries(a.match ?? {}).every(([f, p]) => new RegExp(p as string, "i").test(fields[f as keyof typeof fields]));
 }
 
-export function varsOf(a: Automation, m: Mail, mailbox: string): Record<string, unknown> {
+export function varsOf(a: Automation, m: Mail, mailbox: string, mailboxUser: string): Record<string, unknown> {
   const fields = { from: m.from, to: m.to, subject: m.subject, body: m.body };
   const vars: Record<string, unknown> = {
     mailbox,
-    message: { id: m.id, thread_id: m.threadId, from: m.from, from_email: m.fromEmail, from_name: m.fromName, reply_to: m.replyToEmail, to: m.to, subject: m.subject, date: m.date, snippet: m.snippet, body: m.body },
+    mailbox_user: mailboxUser,
+    message: {
+      id: m.id,
+      thread_id: m.threadId,
+      message_id: m.messageId,
+      in_reply_to: m.inReplyTo,
+      references: m.references,
+      from: m.from,
+      from_email: m.fromEmail,
+      from_name: m.fromName,
+      reply_to: m.replyToEmail,
+      to: m.to,
+      cc: m.cc,
+      subject: m.subject,
+      date: m.date,
+      internal_date: m.internalDate,
+      snippet: m.snippet,
+      body: m.body,
+    },
   };
   for (const [k, x] of Object.entries(a.extract ?? {})) {
     const r = new RegExp(x.pattern, "i").exec(fields[x.in]);
@@ -455,7 +490,8 @@ async function execute(s: Session, run: RunRow): Promise<Outcome> {
   const { env, conn } = s;
   const site = await getSiteById(env, run.site_id);
   const grant = await env.DB.prepare("SELECT * FROM connection_grants WHERE connection_id = ? AND site_id = ?").bind(conn.id, run.site_id).first<Grant>();
-  if (!site || !grant?.can_read || !grant.background || !grantUsable(site, conn.owner_email, grant)) return { status: "skipped", note: "The app no longer has this mailbox" };
+  if (!site || !grant?.can_read || !grant.background) return { status: "skipped", note: "The app no longer has this mailbox" };
+  if (!(await mailboxUse(env, site, conn.owner_email)).ok) return { status: "skipped", note: "The mailbox's owner can no longer use it in this app" };
   const mail = await getMessage(s, run.message_id);
   // Never act on mail from before the app was given the mailbox, or on the mailbox's own messages.
   if (mail.internalDate < Math.max(grant.created_at, conn.created_at)) return { status: "skipped", note: "Arrived before the app had this mailbox" };
@@ -473,9 +509,9 @@ async function execute(s: Session, run: RunRow): Promise<Outcome> {
   const name =
     progress.automation && automations[progress.automation]
       ? progress.automation
-      : Object.keys(automations).find((n) => automations[n]!.on === run.trigger && !setting(n)?.paused && matches(automations[n]!, mail));
+      : Object.keys(automations).find((n) => automations[n]!.on === run.trigger && !setting(n)?.paused && matches(automations[n]!, mail, conn.account_email));
   if (!name) {
-    const paused = Object.keys(automations).find((n) => automations[n]!.on === run.trigger && setting(n)?.paused && matches(automations[n]!, mail));
+    const paused = Object.keys(automations).find((n) => automations[n]!.on === run.trigger && setting(n)?.paused && matches(automations[n]!, mail, conn.account_email));
     return { status: "skipped", note: paused ? `${paused} is paused` : "No automation matched" };
   }
   const a = automations[name]!;
@@ -487,7 +523,7 @@ async function execute(s: Session, run: RunRow): Promise<Outcome> {
     await env.DB.prepare("UPDATE automation_runs SET progress = ? WHERE id = ?").bind(JSON.stringify({ automation: name, done: [...done] }), run.id).run();
   };
   await env.DB.prepare("UPDATE automation_runs SET progress = ? WHERE id = ?").bind(JSON.stringify({ automation: name, done: [...done] }), run.id).run();
-  const vars = varsOf(a, mail, conn.account_email);
+  const vars = varsOf(a, mail, conn.account_email, conn.owner_email);
 
   if (a.action) {
     const act = a.action;
@@ -528,7 +564,7 @@ async function execute(s: Session, run: RunRow): Promise<Outcome> {
       if (!isEmail(to) || to === conn.account_email) return;
       const subject = r.subject ? render(r.subject, vars) : /^re:/i.test(mail.subject) ? mail.subject : `Re: ${mail.subject}`;
       // A live automation that can't send right now still drafts the reply, and says why it wasn't sent.
-      const blocked = setting(name)?.mode === "live" ? await whyNotLive(env, conn, grant, site) : "dry_run";
+      const blocked = setting(name)?.mode === "live" ? await whyNotLive(env, conn, grant, site, (await mailboxUse(env, site, conn.owner_email)).send) : "dry_run";
       const live = blocked === null;
       const at = now();
       // once_per makes the reply idempotent: a retry or a second message in the thread adds nothing.
@@ -555,15 +591,19 @@ async function execute(s: Session, run: RunRow): Promise<Outcome> {
   return { status: "done", automation: name };
 }
 
-/** Real email goes out only with the owner's gmail_live_send flag, the app's send grant and Google's send scope. */
-const liveAllowed = async (env: Env, conn: ConnRow, grant: Pick<Grant, "can_send"> | null) =>
-  !!grant?.can_send && canSend(conn) && (await flagOnForOwner(env, "gmail_live_send", conn.owner_email));
+/** Live sending is on for both the mailbox's owner and the app's owner (decision M8). */
+const liveOn = async (env: Env, conn: ConnRow, site: SiteRow) =>
+  (await flagOnForOwner(env, "gmail_live_send", conn.owner_email)) && (await flagOnForOwner(env, "gmail_live_send", site.owner_email));
+
+/** Real email goes out only with live sending on, the app's send grant, the app letting this person send, and Google's send scope. */
+const liveAllowed = async (env: Env, conn: ConnRow, grant: Pick<Grant, "can_send"> | null, site: SiteRow, mayUseToSend: boolean) =>
+  !!grant?.can_send && mayUseToSend && canSend(conn) && (await liveOn(env, conn, site));
 
 /** Why a live automation's reply can't go out now (shown on the email), or null when it can. */
-async function whyNotLive(env: Env, conn: ConnRow, grant: Pick<Grant, "can_send"> | null, site: SiteRow): Promise<string | null> {
+async function whyNotLive(env: Env, conn: ConnRow, grant: Pick<Grant, "can_send"> | null, site: SiteRow, mayUseToSend: boolean): Promise<string | null> {
   if (!canSend(conn)) return "Not sent: Google hasn't allowed sending from this mailbox. Choose Allow sending.";
-  if (!grant?.can_send) return `Not sent: ${site.title || site.mount_path} isn't allowed to send from this mailbox. Choose Allow replies.`;
-  if (!(await flagOnForOwner(env, "gmail_live_send", conn.owner_email))) return "Not sent: sending real emails is turned off.";
+  if (!grant?.can_send || !mayUseToSend) return `Not sent: ${site.title || site.mount_path} isn't allowed to send from this mailbox. Choose Allow replies.`;
+  if (!(await liveOn(env, conn, site))) return "Not sent: sending real emails is turned off.";
   return null;
 }
 
@@ -619,13 +659,13 @@ async function processOutbox(s: Session) {
 
 async function sendOne(s: Session, o: OutRow) {
   const { env, conn } = s;
-  const grant = await env.DB.prepare("SELECT can_send, accepted_at FROM connection_grants WHERE connection_id = ? AND site_id = ?").bind(conn.id, o.site_id).first<Grant>();
-  const site = await getSiteById(env, o.site_id);
+  const grant = await env.DB.prepare("SELECT can_send FROM connection_grants WHERE connection_id = ? AND site_id = ?").bind(conn.id, o.site_id).first<Grant>();
   const setting = await env.DB.prepare("SELECT mode FROM automation_settings WHERE site_id = ? AND name = ?").bind(o.site_id, o.automation).first<{ mode: string }>();
   const fail = (status: string, error: string) =>
     env.DB.prepare("UPDATE outbox SET status = ?, error = ?, lease_until = NULL, updated_at = ? WHERE id = ?").bind(status, error, now(), o.id).run();
-  if (!site || !grant || !grantUsable(site, conn.owner_email, grant)) return fail("cancelled", "The app no longer has this mailbox");
-  if (setting?.mode !== "live" || !(await liveAllowed(env, conn, grant))) return fail("cancelled", "Sending isn't allowed for this app now");
+  const site = await getSiteById(env, o.site_id);
+  const use = site ? await mailboxUse(env, site, conn.owner_email) : { ok: false, send: false };
+  if (!site || setting?.mode !== "live" || !use.ok || !(await liveAllowed(env, conn, grant, site, use.send))) return fail("cancelled", "Sending isn't allowed for this app now");
   if (await optedOut(env, o.site_id, o.to_email)) return fail("cancelled", "Opted out");
   if ((await bumpToday(env, `gmail-send:${conn.id}`)) > CAPS.sendsPerMailboxDay) return fail("failed", `This mailbox sent ${CAPS.sendsPerMailboxDay} emails today`);
   if ((await bumpToday(env, `gmail-rcpt:${conn.id}:${o.to_email}`)) > CAPS.sendsPerRecipientDay) return fail("failed", `${CAPS.sendsPerRecipientDay} emails to this person today already`);
@@ -691,6 +731,25 @@ async function sendingActions(env: Env, site: SiteRow): Promise<string[]> {
 }
 
 /** Everything /connected/gmail shows: mailboxes, the owner's apps with automations, grants and settings. */
+/**
+ * What the import form needs to know about an app: whether an import can do anything (an automation
+ * on email that saves to a table or runs an action), and senders to suggest, taken from the
+ * automations' plain-domain "from" patterns like zillow\\.com.
+ */
+export function importHints(automations: Automations) {
+  const senders = [
+    ...new Set(
+      Object.values(automations)
+        .filter((x) => x.on === "gmail.message" && typeof x.match?.from === "string")
+        .flatMap((x) => (x.match!.from as string).split("|"))
+        .map((p) => p.replace(/\\\./g, ".").replace(/^[\^(]+|[$)]+$/g, "").toLowerCase())
+        .filter((d) => /^(?:[a-z0-9._%+-]+@)?[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(d)),
+    ),
+  ].slice(0, 20);
+  const importable = Object.values(automations).some((x) => (x.on === "gmail.message" || x.on === "gmail.reply") && ((x.save && isTableSave(x.save)) || x.action));
+  return { senders, importable };
+}
+
 export async function gmailOverview(env: Env, user: User) {
   const mailboxes = await listMailboxes(env, user.email);
   const { results: grants } = await env.DB.prepare(
@@ -698,39 +757,22 @@ export async function gmailOverview(env: Env, user: User) {
   )
     .bind(user.email)
     .all<Grant & { connection_id: string }>();
-  // Their own apps, and apps they're named on (members may offer their mailbox: section 8 of the import spec).
-  const { results: found } = await env.DB.prepare(
-    `SELECT * FROM sites WHERE (owner_email = ?1 OR allowed_emails LIKE ?2 OR editors LIKE ?2)
-       AND (rules LIKE '%"automations"%' OR rules LIKE '%"email":{%') ORDER BY updated_at DESC LIMIT 100`,
-  )
-    .bind(user.email, `%${user.email}%`)
+  const { results: sites } = await env.DB.prepare("SELECT * FROM sites WHERE owner_email = ? AND (rules LIKE '%\"automations\"%' OR rules LIKE '%\"email\":{%') ORDER BY updated_at DESC LIMIT 100")
+    .bind(user.email)
     .all<SiteRow>();
-  const sites = found.filter((x) => mayOffer(x, user.email));
-  const { results: settings } = await env.DB.prepare("SELECT * FROM automation_settings WHERE site_id IN (SELECT value FROM json_each(?))")
-    .bind(JSON.stringify(sites.map((x) => x.id)))
+  const { results: settings } = await env.DB.prepare(
+    "SELECT s.* FROM automation_settings s JOIN sites x ON x.id = s.site_id WHERE x.owner_email = ?",
+  )
+    .bind(user.email)
     .all<{ site_id: string; name: string; mode: string; paused: number; failures: number }>();
   const apps = [];
   for (const site of sites) {
     const automations = await automationsOf(env, site);
     const sending = await sendingActions(env, site);
     if (!Object.keys(automations).length && !sending.length) continue;
-    const member = site.owner_email !== user.email;
-    // Senders an import suggests: the automations' plain-domain "from" patterns, like zillow\.com.
-    const senders = [
-      ...new Set(
-        Object.values(automations)
-          .filter((x) => x.on === "gmail.message" && typeof x.match?.from === "string")
-          .flatMap((x) => (x.match!.from as string).split("|"))
-          .map((p) => p.replace(/\\\./g, ".").replace(/^[\^(]+|[$)]+$/g, "").toLowerCase())
-          .filter((d) => /^(?:[a-z0-9._%+-]+@)?[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(d)),
-      ),
-    ].slice(0, 20);
     apps.push({
       id: site.id,
-      member,
-      senders,
-      importable: Object.values(automations).some((x) => (x.on === "gmail.message" || x.on === "gmail.reply") && ((x.save && isTableSave(x.save)) || x.action)),
-      owner: site.owner_email,
+      ...importHints(automations),
       hash: await approvalHash(env, site),
       title: site.title || site.mount_path,
       path: `${site.namespace}/${site.mount_path}`,
@@ -756,9 +798,7 @@ export async function gmailOverview(env: Env, user: User) {
       canSend: canSend(c),
       lastPollAt: c.last_poll_at,
       lastError: c.last_error,
-      grants: grants
-        .filter((g) => g.connection_id === c.id)
-        .map((g) => ({ siteId: g.site_id, read: !!g.can_read, send: !!g.can_send, background: !!g.background, hash: g.approved_hash, accepted: g.accepted_at !== null, since: Math.max(g.created_at, c.created_at) })),
+      grants: grants.filter((g) => g.connection_id === c.id).map((g) => ({ siteId: g.site_id, read: !!g.can_read, send: !!g.can_send, background: !!g.background, hash: g.approved_hash, since: Math.max(g.created_at, c.created_at) })),
     })),
     apps,
   };
@@ -768,7 +808,7 @@ export async function gmailOverview(env: Env, user: User) {
 export const POLL_HEALTHY_MS = 3 * MIN;
 
 /** Why a mailbox or an app's use of it isn't working, as a fixed code: never Google's own error text. */
-export type GmailProblem = "needs_reconnect" | "backing_off" | "not_checked_yet" | "automations_changed" | "not_in_background" | "waiting_for_owner" | "not_on_app";
+export type GmailProblem = "needs_reconnect" | "backing_off" | "not_checked_yet" | "automations_changed" | "not_in_background";
 
 export interface GmailAppStatus {
   siteId: string;
@@ -807,11 +847,11 @@ export async function gmailStatus(env: Env, email: string, siteId?: string): Pro
   const mailboxes = await listMailboxes(env, email);
   if (!mailboxes.length) return [];
   const { results: grants } = await env.DB.prepare(
-    `SELECT g.*, s.namespace, s.mount_path, s.title, s.owner_email, s.allowed_emails, s.editors FROM connection_grants g JOIN connections c ON c.id = g.connection_id JOIN sites s ON s.id = g.site_id
-      WHERE c.owner_email = ?1 ${siteId ? "AND g.site_id = ?2" : ""}`,
+    `SELECT g.*, s.namespace, s.mount_path, s.title FROM connection_grants g JOIN connections c ON c.id = g.connection_id JOIN sites s ON s.id = g.site_id
+      WHERE c.owner_email = ?1 AND s.owner_email = ?1 ${siteId ? "AND g.site_id = ?2" : ""}`,
   )
     .bind(email, ...(siteId ? [siteId] : []))
-    .all<Grant & { connection_id: string; namespace: string; mount_path: string; title: string | null; owner_email: string; allowed_emails: string; editors: string }>();
+    .all<Grant & { connection_id: string; namespace: string; mount_path: string; title: string | null }>();
   const hashes = new Map<string, string>();
   const hashOf = async (id: string) => {
     if (!hashes.has(id)) {
@@ -834,13 +874,7 @@ export async function gmailStatus(env: Env, email: string, siteId?: string): Pro
     const apps: GmailAppStatus[] = [];
     for (const g of mine) {
       const automationsApproved = g.approved_hash !== null && g.approved_hash === (await hashOf(g.site_id));
-      const appProblem: GmailProblem | null =
-        problem ??
-        (!mayOffer(g, email) ? "not_on_app"
-        : g.accepted_at === null ? "waiting_for_owner"
-        : !g.can_read || !g.background ? "not_in_background"
-        : !automationsApproved ? "automations_changed"
-        : null);
+      const appProblem: GmailProblem | null = problem ?? (!g.can_read || !g.background ? "not_in_background" : !automationsApproved ? "automations_changed" : null);
       apps.push({
         siteId: g.site_id,
         app: `${g.namespace}/${g.mount_path}`,
@@ -905,10 +939,16 @@ export async function listOutbox(env: Env, user: User) {
 
 /** An email that may or may not have gone out (needs_review): the owner sends it anyway or drops it. */
 export async function resolveEmail(env: Env, user: User, id: string, action: unknown) {
-  const o = await env.DB.prepare("SELECT o.status, o.site_id FROM outbox o JOIN sites s ON s.id = o.site_id WHERE o.id = ? AND s.owner_email = ?").bind(id, user.email).first<{ status: string }>();
+  const o = await env.DB.prepare(
+    "SELECT o.status, o.site_id, c.owner_email AS sender FROM outbox o JOIN sites s ON s.id = o.site_id LEFT JOIN connections c ON c.id = o.connection_id WHERE o.id = ? AND s.owner_email = ?",
+  )
+    .bind(id, user.email)
+    .first<{ status: string; sender: string | null }>();
   if (!o) throw err(404, "not_found", "That email isn't in your apps' outbox.", "Open Connected apps → Gmail to see your emails.");
   if (action !== "send" && action !== "cancel") throw err(400, "bad_request", 'action must be "send" or "cancel".', "Send {\"action\": \"cancel\"}.");
   if (o.status !== "needs_review" && !(action === "cancel" && o.status === "pending")) throw err(409, "not_waiting", "That email isn't waiting for you.", "Only emails marked Check needed can be sent or dropped.");
+  // From someone else's mailbox (an app member's), the app's owner may only drop it, never send it.
+  if (action === "send" && o.sender !== user.email) throw err(403, "not_allowed", "That email would go out from someone else's mailbox.", "Choose Don't send. Only the mailbox's owner can send it.");
   if (action === "send" && !(await flagOnForOwner(env, "gmail_live_send", user.email))) throw err(409, "live_send_off", "Sending real emails isn't turned on for your account.", "Choose Don't send instead.");
   await env.DB.prepare("UPDATE outbox SET status = ?, error = NULL, updated_at = ? WHERE id = ? AND status = ?")
     .bind(action === "send" ? "pending" : "cancelled", now(), id, o.status)
