@@ -600,6 +600,15 @@ export async function appGmailPage(c: Context<AppEnv>): Promise<Response> {
     const steps = [a.save ? "saves a record" : "", a.reply ? "replies by email" : "", a.notify ? "sends a notification" : ""].filter(Boolean).join(", ");
     return `<li><b>${escapeHtml(n)}</b>: on ${a.on === "gmail.reply" ? "replies" : "new email"}${steps ? `, ${steps}` : ""}</li>`;
   });
+  for (const n of v.sendingActions) what.push(`<li><b>${escapeHtml(n)}</b>: an action that sends email, run by anyone in the app</li>`);
+  for (const n of v.jobs) what.push(`<li><b>${escapeHtml(n)}</b>: a scheduled job that runs an action that sends email, with nobody in the app</li>`);
+  // Every way the app can send from a mailbox, shown before any button that lets it (Allow sending, or approving changes while sending is allowed).
+  const ways = [
+    Object.keys(v.automations).length ? "its automations' replies" : "",
+    v.sendingActions.length ? `emails from its actions (${v.sendingActions.map(escapeHtml).join(", ")}), run by anyone in the app${v.jobs.length ? ` or on a schedule (${v.jobs.map(escapeHtml).join(", ")}), even while you aren't using it` : ""}` : "",
+    "emails sent from the app while you use it",
+  ].filter(Boolean);
+  const sendingNote = (box: string, lead: string) => `<p>${lead} ${name} can send email from ${escapeHtml(box)}, to any address: ${ways.join("; ")}. You can stop it here at any time.</p>`;
   const parts: string[] = [];
   if (notice) parts.push(`<p role="status"><b>${escapeHtml(notice)}</b></p>`);
   if (what.length) parts.push(`<p>When you let ${name} use your mailbox, it handles new email like this:</p><ul>${what.join("")}</ul>`);
@@ -611,15 +620,11 @@ export async function appGmailPage(c: Context<AppEnv>): Promise<Response> {
     const box = m.account_email;
     if (m.status !== "active") parts.push(connectLink(`Reconnect ${box}`, { reconnect: "1" }));
     else if (!g) parts.push(form("use", `Let ${appName(site)} use ${box}`, { id: m.id, approve: v.hash }));
-    else if (g.approved_hash !== v.hash) parts.push(form("use", `Approve the changes for ${box}`, { id: m.id, approve: v.hash }));
-    else if (v.use.send && !g.can_send) {
-      // What "Allow sending" lets the app do, before the person chooses it (manual sends come from the app's own code).
-      const ways = [
-        Object.keys(v.automations).length ? "its automations' replies" : "",
-        v.sendingActions.length ? `emails from its actions (${v.sendingActions.map(escapeHtml).join(", ")}), run by anyone in the app${v.jobs.length ? ` or on a schedule (${v.jobs.map(escapeHtml).join(", ")}), even while you aren't using it` : ""}` : "",
-        "emails sent from the app while you use it",
-      ].filter(Boolean);
-      parts.push(`<p>If you allow sending, ${name} can send email from ${escapeHtml(box)}, to any address: ${ways.join("; ")}. You can stop it here at any time.</p>`);
+    else if (g.approved_hash !== v.hash) {
+      if (g.can_send && v.use.send) parts.push(sendingNote(box, "Sending is allowed, so once you approve,"));
+      parts.push(form("use", `Approve the changes for ${box}`, { id: m.id, approve: v.hash }));
+    } else if (v.use.send && !g.can_send) {
+      parts.push(sendingNote(box, "If you allow sending,"));
       parts.push(canSend(m) ? form("send", `Allow sending from ${box}`, { id: m.id }) : connectLink(`Allow sending from ${box}`, { send: m.id }));
     }
     if (g?.can_send) parts.push(form("nosend", `Stop sending from ${box}`, { id: m.id }));

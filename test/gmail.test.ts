@@ -955,6 +955,12 @@ describe("Gmail: each person's own mailbox in an app (mailboxes)", () => {
     expect(await code(agent, { ...ok, to: [] })).toBe("bad_address");
     expect(g.sent).toHaveLength(0);
     expect(await env.DB.prepare("SELECT count(*) n FROM audit WHERE action = 'gmail_denied' AND site_id = ? AND detail LIKE '%\"send\"%'").bind(siteId).first("n")).toBeGreaterThanOrEqual(2);
+    // Changed automations while sending is allowed: what approving lets the app send is shown before the button.
+    await env.DB.prepare("UPDATE connection_grants SET approved_hash = 'old' WHERE connection_id = ? AND site_id = ?").bind((await conn(agent)).id, siteId).run();
+    const html = await (await page(origin, agent)).text();
+    const note = html.indexOf(`Sending is allowed, so once you approve, crm can send email from ${agent}, to any address:`);
+    expect(note).toBeGreaterThan(-1);
+    expect(note).toBeLessThan(html.indexOf(`Approve the changes for ${agent}`));
     // Stopping sending on the Gmail page stops it here too.
     const { cid } = { cid: (await conn(agent)).id };
     await post(origin, agent, { action: "nosend", id: cid });
