@@ -512,7 +512,8 @@ async function execute(s: Session, run: RunRow): Promise<Outcome> {
       : Object.keys(automations).find((n) => automations[n]!.on === run.trigger && !setting(n)?.paused && matches(automations[n]!, mail, conn.account_email));
   if (!name) {
     const paused = Object.keys(automations).find((n) => automations[n]!.on === run.trigger && setting(n)?.paused && matches(automations[n]!, mail, conn.account_email));
-    return { status: "skipped", note: paused ? `${paused} is paused` : "No automation matched" };
+    const what = run.trigger === "gmail.reply" ? "a reply in a thread the app already handled (gmail.reply)" : "a new email (gmail.message)";
+    return { status: "skipped", note: paused ? `${paused} is paused` : `No automation matched: it was ${what}` };
   }
   const a = automations[name]!;
   const done = new Set(progress.done ?? []);

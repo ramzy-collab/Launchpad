@@ -12,7 +12,7 @@ Hands-on browser test plan for phase 1 of multi-user Gmail, written to hand to C
 - After any action that saves (connecting, letting the app use a mailbox, stopping, disconnecting, changing a role), reload the page and confirm the change stuck. A change that shows but doesn't survive a reload is a Fail.
 - Keep the browser's developer console open. Any red error in the console is a Fail for the case you were on.
 - Background work runs once a minute. After sending a test email, wait up to 2 minutes, then reload.
-- Use a separate private window for each person, so sign-ins don't mix. Ramzy signs in to the agents' Google accounts himself when asked; never type or note a password or code.
+- Use a separate private window for each person, so sign-ins don't mix. Ramzy signs in to the agents' Google accounts when asked; never type or note a password or code.
 - If a case can't be run, mark it Blocked and say what's missing. Don't skip silently.
 
 ## 2. Setup and test data
@@ -109,7 +109,7 @@ Close every app tab before each "send" step.
 | `IS-02` | As Owner, open `/connected/gmail`. | No way to give, use or remove the agents' mailboxes there. |
 | `IS-03` | As Viewer, open the app's `/_platform/gmail` (it moves to Formelab's Gmail page). | "Gmail isn't available": the app doesn't let this role connect. No Connect button. The Gmail status reads `not_allowed`. |
 | `IS-04` | As Viewer, open `https://formelab-staging.com/app-gmail/<label>/connect` directly. | Back on the Gmail page; Google is never shown. |
-| `IS-05` | Open the app's public link (if the owner turns one on) in a signed-out window, then `…/_platform/gmail`. | Sent to Formelab's sign-in, not to a Gmail page. No error in the console. Turn the public link off afterwards. |
+| `IS-05` | Open the app's public link (if the owner turns one on) in a signed-out window, then `…/_platform/gmail`. | Sent to "Sign in to" followed by the app's name (the app's own sign-in, not Formelab's "Log in" page with the waitlist), not to a Gmail page. No error in the console. Turn the public link off afterwards. |
 
 ## 7. Agent controls
 
@@ -154,7 +154,7 @@ Close every app tab before each "send" step.
 
 | ID | Steps | Expected |
 |---|---|---|
-| `RG-01` | As Owner, on `/connected/gmail`, connect or reconnect Owner's own mailbox and give it to the Lead inbox app (`qa/lead-inbox`). | Works exactly as before: back on `/connected/gmail` with "Gmail is connected." |
+| `RG-01` | As Owner, on `/connected/gmail`, connect or reconnect Owner's own mailbox and give it to the Lead inbox app (`qa/lead-inbox`). | Works exactly as before: back on `/connected/gmail` with "Gmail is connected." (or "Gmail is reconnected." for a mailbox that was already connected) |
 | `RG-02` | Send a `QA lead` email to Owner's mailbox. | Lead inbox handles it as before. |
 | `RG-03` | Publish an app with `formelab.json` without `mailboxes`. As someone it's shared with, open its `/_platform/gmail`. | "Gmail isn't available". Nothing else about the app changes. |
 | `RG-04` | Ask Claude (the Formelab MCP or the app's AI address) to list agent-crm's records. | The `gmail:` records aren't returned, as before. |
@@ -168,7 +168,7 @@ Finish with a summary, then one block per failure.
 Summary
   Passed: N   Failed: N   Blocked: N
   Browsers covered: …
-  Agents never saw a Formelab page (AC-01 to AC-08): yes | no
+  Agents saw no Formelab page except the Gmail page and sign-in (AC-01 to AC-08): yes | no
   Any real email sent before approval: yes | no
 
 Failure

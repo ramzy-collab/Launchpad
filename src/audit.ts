@@ -282,6 +282,16 @@ export function describeActivity(row: AuditRow): string {
       return `Paused the automation ${d.name ?? ""} after 10 failed runs in a row`;
     case "job_auto_paused":
       return `Paused the job ${d.name ?? ""} after 10 failed runs in a row`;
+    case "gmail_grant": {
+      const box = d.account ?? "a mailbox";
+      if (!d.read && !d.send) return `Stopped this app using ${box}`;
+      const what = [d.read || d.background ? "use" : "", d.send ? "send from" : ""].filter(Boolean).join(" and ");
+      return `Let this app ${what || "use"} ${box}`;
+    }
+    case "gmail_grant_removed":
+      return `Stopped this app using ${d.account ?? "a mailbox"}${d.email && d.email !== d.account ? ` (the mailbox of ${d.email})` : ""}, because its person was removed from the app`;
+    case "gmail_denied":
+      return `Was refused when giving this app ${d.account ?? "a mailbox"}`;
     case "gmail_import_start":
       return `Started importing past email from ${d.account ?? "a mailbox"}`;
     case "gmail_import_done":
