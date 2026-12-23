@@ -546,7 +546,16 @@ function logicTools(server: McpServer, a: AppCall) {
       (args) =>
         run(a, name, async () => {
           const res = await runQuery(await runOf(), name, strip(args, "after"), { after: args.after });
-          if ("rows" in res) await readLogged(a, q.table, name, res.rows as { id?: unknown }[]);
+          if ("rows" in res) {
+            const rows = res.rows as Record<string, unknown>[];
+            await readLogged(a, q.table, name, rows);
+            // Linked rows the query includes are reads of their own tables.
+            for (const [k, v] of Object.entries(q.include ?? {})) {
+              const included = typeof v === "string" ? t.columns[v]?.table : (v as { from?: string }).from;
+              const got = rows.flatMap((r) => (Array.isArray(r[k]) ? r[k] : r[k] && typeof r[k] === "object" ? [r[k]] : [])) as { id?: unknown }[];
+              if (included) await readLogged(a, included, name, got);
+            }
+          }
           return { note: UNTRUSTED, ...res };
         }),
     );

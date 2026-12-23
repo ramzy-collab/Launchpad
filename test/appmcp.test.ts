@@ -328,6 +328,42 @@ describe("activity for changes an app's page makes to its saved data (E-10)", ()
       [REP, "app_kv_delete", "lead:9"],
     ]);
     expect(JSON.stringify(rows.results)).not.toContain("Cy");
+    // Deleting a key that isn't there logs nothing.
+    expect((await call(`https://${origin}.example.app/_api/kv/${encodeURIComponent("lead:404")}`, { as: REP, mount: "/", method: "DELETE" })).status).toBe(200);
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM audit WHERE site_id = ? AND action = 'app_kv_delete'").bind(id).first<{ n: number }>())!.n).toBe(1);
+  });
+
+  it("keeps a busy app's saves from pushing other changes out of Activity", async () => {
+    const { id } = await app();
+    await env.DB.prepare("INSERT INTO audit (at, actor, action, target, detail, site_id) VALUES (1, ?, 'share', 'x', NULL, ?)").bind(OWNER, id).run();
+    const saves = Array.from({ length: 300 }, (_, i) => env.DB.prepare("INSERT INTO audit (at, actor, action, target, detail, site_id) VALUES (?, ?, 'app_kv_set', 'x', '{}', ?)").bind(2 + i, REP, id));
+    for (let i = 0; i < saves.length; i += 100) await env.DB.batch(saves.slice(i, i + 100));
+    const { siteActivity } = await import("../src/audit");
+    const rows = await siteActivity(env, id);
+    expect(rows.some((r) => r.action === "share")).toBe(true);
+    expect(rows.filter((r) => r.action === "app_kv_set").length).toBe(50);
+    expect(rows[0]!.action).toBe("app_kv_set");
+  });
+
+  it("records rows a named query includes from a sensitive table", async () => {
+    await env.DB.prepare("INSERT INTO feature_flags (name, state, updated_at) VALUES ('app_tables', 'on', 0) ON CONFLICT(name) DO UPDATE SET state = 'on'").run();
+    const rules = {
+      default_role: "rep",
+      tables: {
+        clients: { columns: { name: { type: "text" } }, access: { read: { rep: "all" }, create: { rep: "all" } }, audit_reads: true },
+        visits: { columns: { client: { type: "ref", table: "clients" }, note: { type: "text" } }, access: { read: { rep: "all" }, create: { rep: "all" } } },
+      },
+      queries: { list_visits: { description: "Visits with their client.", table: "visits", include: { client_row: "client" } } },
+      mcp: { generic: true },
+    };
+    const { id, origin } = await app(rules as never);
+    const { token } = await connect(origin, REP);
+    const c = (await tool(origin, token, "create_clients", { values: { name: "Private Client" } })).data.row as { id: string };
+    await tool(origin, token, "create_visits", { values: { client: c.id, note: "x" } });
+    const res = await tool(origin, token, "list_visits");
+    expect(JSON.stringify(res.data)).toContain("Private Client");
+    const reads = await env.DB.prepare("SELECT detail FROM audit WHERE site_id = ? AND action = 'ai_read'").bind(id).all<{ detail: string }>();
+    expect(reads.results.map((r) => JSON.parse(r.detail))).toEqual([expect.objectContaining({ table: "clients", tool: "list_visits", rows: 1, ids: [c.id] })]);
   });
 });
 

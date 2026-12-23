@@ -194,14 +194,20 @@ export async function kvUpdate(env: Env, siteId: string, key: string, next: (old
 }
 
 export async function kvDelete(env: Env, scope: KvScope, key: string, owned?: OwnedBy) {
+  await kvDeleteCounted(env, scope, key, owned);
+  return { ok: true };
+}
+
+/** kvDelete, saying whether a row was actually removed (so a delete of nothing isn't logged). */
+export async function kvDeleteCounted(env: Env, scope: KvScope, key: string, owned?: OwnedBy): Promise<boolean> {
   validateKey(key);
   if (!owned) {
-    await env.DB.prepare(`DELETE FROM ${table(scope)} WHERE ${owner(scope)} AND key = ?3`).bind(...ownerBinds(scope), key).run();
-    return { ok: true };
+    const res = await env.DB.prepare(`DELETE FROM ${table(scope)} WHERE ${owner(scope)} AND key = ?3`).bind(...ownerBinds(scope), key).run();
+    return res.meta.changes > 0;
   }
   const res = await env.DB.prepare(`DELETE FROM ${table(scope)} WHERE ${owner(scope)} AND key = ?3 AND ${OWNED}`)
     .bind(...ownerBinds(scope), key, null, null, null, `$.${owned.field}`, owned.email)
     .run();
   if (!res.meta.changes && (await exists(env, scope, key))) throw notAllowed();
-  return { ok: true };
+  return res.meta.changes > 0;
 }

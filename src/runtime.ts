@@ -2,7 +2,7 @@ import { audit } from "./audit";
 import { Hono, type Context } from "hono";
 import type { AppEnv } from "./env";
 import { badRequest, err, forbidden, jsonError, notFound, onError } from "./errors";
-import { isGmailKey, kvDelete, kvGet, kvList, kvListKept, kvSet, type KvScope } from "./kv";
+import { isGmailKey, kvDelete, kvDeleteCounted, kvGet, kvList, kvListKept, kvSet, type KvScope } from "./kv";
 import { listRoles, removeRole, setRole, type RolesCaller } from "./members";
 import { PROXY_VIEWER_PER_MINUTE, proxy, rateLimit, secretDelete, secretList, secretSet } from "./secrets";
 import { connectorFetch } from "./connectors";
@@ -192,9 +192,8 @@ export function runtimeApi() {
     const key = sharedKey(c);
     const rules = await rulesOf(c);
     if (!rules) requireDataWrite(c);
-    const res = await kvDelete(c.env, shared(c), key, rules ? checkWrite(rules, who(c), key, undefined) : undefined);
-    pageWrite(c, "app_kv_delete", key);
-    return c.json(res);
+    if (await kvDeleteCounted(c.env, shared(c), key, rules ? checkWrite(rules, who(c), key, undefined) : undefined)) pageWrite(c, "app_kv_delete", key);
+    return c.json({ ok: true });
   });
 
   // Tables (App Data, src/appdata): what each person may read and change is decided here, from the

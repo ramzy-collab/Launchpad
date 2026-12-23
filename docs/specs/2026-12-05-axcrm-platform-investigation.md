@@ -719,7 +719,7 @@ App Files (#91). In the cleanup PR (test plan `docs/test-plans/2026-12-23-status
 - **E-10:** browser writes to shared kv add `app_kv_set` / `app_kv_delete` Activity rows; AI reads
   (search, get and named queries, not counts) of tables marked `"audit_reads": true` or holding
   `source: "gmail"` columns add `ai_read` rows with the tool, row count and up to 20 ids. All three
-  are high-volume actions, kept a year. Table writes were already in each row's history.
+  are high-volume actions, kept a year, and the app's Activity list fetches them apart (at most a quarter of the list) so a busy app can't push other changes out. A delete of a missing key logs nothing, and rows a named query includes from a sensitive table are logged as reads of that table. Table writes were already in each row's history.
 - **D-2:** the cron comment in `src/index.ts` and the Dec 3 spec now say the cron runs on staging and
   production.
 
