@@ -9,6 +9,7 @@ import type { SiteRow } from "../sites";
 import { b64decode, b64url, sortableId } from "../util";
 import { checkValue, fromStored, PERSON_COLUMNS, roleEntry, SYSTEM_COLUMNS, tableLevel, type Column, type Op, type Table, type Tables } from "./schema";
 import { appDataOf, auditName, ensureShard, guard, MAX_BATCH, q, schemaOf, shardDb, sortable, tableName, type AppDataRow } from "./store";
+import { auditFileOps, explainFile, failedFileGuard, fileDeletes, fileWrites, withFiles, type FileGuardInfo, type FileOp } from "./files";
 
 export const MAX_LIMIT = 200;
 export const DEFAULT_LIMIT = 50;
@@ -188,6 +189,13 @@ function usable(t: Table, c: Caller, name: string, where: string): Column {
   return col;
 }
 
+/** File columns: only whether they're empty ({"null": true} or a null value). */
+function fileFilter(col: Column, op: string, val: unknown, w: string) {
+  if (col.type === "file" && !(op === "null" || ((op === "eq" || op === "ne") && val === null))) {
+    throw bad(`${w}: file columns can only be filtered on whether they're empty, like {"null": true}.`);
+  }
+}
+
 export function compileWhere(t: Table, c: Caller, where: unknown): Compiled {
   if (where === undefined || where === null) return { sql: "1", binds: [] };
   if (!isObject(where)) throw bad("where must be an object of columns, like {\"stage\": \"new\"}.");
@@ -205,6 +213,7 @@ export function compileWhere(t: Table, c: Caller, where: unknown): Compiled {
       for (const [op, val] of ops) {
         if (++conditions > MAX_CONDITIONS) throw bad(`A query can have at most ${MAX_CONDITIONS} conditions.`);
         if (!(OPERATORS as readonly string[]).includes(op)) throw bad(`${w}.${op} isn't an operator. Use ${OPERATORS.join(", ")}.`);
+        fileFilter(col, op, val, w);
         if (op === "null") {
           if (typeof val !== "boolean") throw bad(`${w}.null must be true or false.`);
           parts.push(`${C} IS ${val ? "" : "NOT "}NULL`);
@@ -255,7 +264,7 @@ function parseOrder(t: Table, c: Caller, order: unknown, where: string): OrderKe
   }
   const keys = list.map((s) => ({ col: s.replace(/^-/, ""), desc: s.startsWith("-") }));
   for (const k of keys) {
-    usable(t, c, k.col, where);
+    if (usable(t, c, k.col, where).type === "file") throw bad(`${where}: file columns like ${k.col} can't be sorted on.`);
     if (!sortable(t, k.col)) {
       throw bad(`${where}: ${k.col} can't be sorted on because it isn't the first column of an index.`, `Add an index starting with ${k.col} to the table in formelab.json, or sort on created_at or updated_at.`);
     }
@@ -384,6 +393,7 @@ async function attachIncludes(a: AppDb, t: Table, c: Caller, rows: Record<string
           .bind(JSON.stringify(ids), ...filter.binds)
           .all<Record<string, unknown>>();
         for (const r of results) found.set(r.id as string, out(tt, r, vis));
+        await withFiles(a, c, target, [...found.values()]);
       }
       for (const r of rows) r[inc.name] = found.get(r[inc.ref] as string) ?? null;
     } else {
@@ -404,6 +414,7 @@ async function attachIncludes(a: AppDb, t: Table, c: Caller, rows: Record<string
           if (!lists.has(k)) lists.set(k, []);
           lists.get(k)!.push(out(ft, r, vis));
         }
+        await withFiles(a, c, inc.from!, [...lists.values()].flat());
       }
       for (const r of rows) r[inc.name] = lists.get(r.id as string) ?? [];
     }
@@ -442,6 +453,7 @@ export async function select(a: AppDb, c: Caller, tname: unknown, query: unknown
   const more = results.length > limit;
   const raw = results.slice(0, limit);
   const rows = raw.map((r) => out(t, r, cols));
+  await withFiles(a, c, name, rows);
   await attachIncludes(a, t, c, rows, includes);
   const last = raw[raw.length - 1];
   return { rows, next: more && last ? await signCursor(a, name, keys, keys.map((k) => last[k.col] ?? null)) : null };
@@ -462,6 +474,7 @@ export async function get(a: AppDb, c: Caller, tname: unknown, id: unknown, opts
     .first<Record<string, unknown>>();
   if (!raw) return null;
   const row = out(t, raw, cols);
+  await withFiles(a, c, name, [row]);
   await attachIncludes(a, t, c, [row], includes);
   return row;
 }
@@ -481,6 +494,7 @@ export async function count(a: AppDb, c: Caller, tname: unknown, query: unknown 
   if (typeof query.group !== "string") throw bad("group must be one column's name.");
   const g = query.group;
   const col = usable(t, c, g, "group");
+  if (col.type === "file") throw bad(`group: file columns like ${g} can't be grouped on.`);
   const { results } = await a.db
     .prepare(`SELECT ${q(g)} AS g, COUNT(*) AS n FROM ${T} WHERE ${where.sql} AND ${filter.sql} GROUP BY ${q(g)} ORDER BY n DESC LIMIT ${MAX_GROUPS}`)
     .bind(...where.binds, ...filter.binds)
@@ -525,6 +539,8 @@ interface Planned {
   probe?: () => Promise<boolean>;
   ifVersion?: number;
   columns: string[];
+  /** The values written, for the file columns among them. */
+  stored?: Record<string, string | number | null>;
 }
 
 /** Checks and stores the values a caller writes, naming the first column that's wrong. */
@@ -603,7 +619,7 @@ function planWrite(a: AppDb, c: Caller, item: unknown, i: number): Planned {
     const write = a.db
       .prepare(`INSERT INTO ${T} (${cols.map(q).join(", ")}) SELECT ${vals.map(() => "?").join(", ")} WHERE ${own?.sql ?? "1"} RETURNING *`)
       .bind(...vals, ...(own?.binds ?? []));
-    return { op, table: tname, t, id, write, columns: Object.keys(stored), ifVersion: undefined };
+    return { op, table: tname, t, id, write, columns: Object.keys(stored), ifVersion: undefined, stored };
   }
 
   if (typeof item.id !== "string" || !item.id) throw bad(`Write ${i + 1}: id must be a row's id.`);
@@ -620,7 +636,7 @@ function planWrite(a: AppDb, c: Caller, item: unknown, i: number): Planned {
     const write = a.db
       .prepare(`UPDATE ${T} SET ${sets.join(", ")} WHERE ${q("id")} = ? AND ${scope.sql} AND ${version.sql} AND ${own?.sql ?? "1"} RETURNING *`)
       .bind(...Object.values(stored), at, c.actor, id, ...scope.binds, ...version.binds, ...(own?.binds ?? []));
-    return { op, table: tname, t, id, write, probe, ifVersion, columns: Object.keys(stored) };
+    return { op, table: tname, t, id, write, probe, ifVersion, columns: Object.keys(stored), stored };
   }
   const write = a.db.prepare(`DELETE FROM ${T} WHERE ${q("id")} = ? AND ${scope.sql} AND ${version.sql} RETURNING ${q("id")}`).bind(id, ...scope.binds, ...version.binds);
   return { op, table: tname, t, id, write, probe, ifVersion, columns: [] };
@@ -674,11 +690,21 @@ export async function write(a: AppDb, c: Caller, items: unknown, single = false)
   }
   const writeAt: number[] = [];
   const auditSql = `INSERT INTO ${q(auditName(a.key))} (at, actor, via, client, op, tbl, row_id, columns) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`;
+  const fileGuards: FileGuardInfo[] = [];
+  const fileOps: FileOp[] = [];
+  const fileAt = new Map<FileGuardInfo, number>();
   planned.forEach((p, i) => {
     writeAt.push(stmts.length);
     stmts.push(p.write, guard(a.db, i + 1));
     stmts.push(a.db.prepare(auditSql).bind(now(), c.actor, c.via, c.client ?? null, p.op, p.table, p.id, p.columns.length ? JSON.stringify(p.columns) : null));
-    if (p.op === "delete") stmts.push(a.db.prepare("UPDATE _counts SET rows = MAX(rows - 1, 0) WHERE site_key = ?").bind(a.key));
+    if (p.op === "delete") {
+      stmts.push(a.db.prepare("UPDATE _counts SET rows = MAX(rows - 1, 0) WHERE site_key = ?").bind(a.key));
+      stmts.push(...fileDeletes(a, p.table, p.t, p.id, undefined, fileOps));
+    } else if (p.stored) {
+      const before = fileGuards.length;
+      stmts.push(...fileWrites(a, c, p.table, p.t, p.id, p.stored, p.op === "insert", fileGuards, undefined, fileOps));
+      for (const g of fileGuards.slice(before)) fileAt.set(g, i);
+    }
   });
   let results: D1Result<Record<string, unknown>>[];
   try {
@@ -690,16 +716,21 @@ export async function write(a: AppDb, c: Caller, items: unknown, single = false)
       const i = Number(item[1]) - 1;
       throw await explain(a, planned[i]!, i, !single);
     }
+    const file = failedFileGuard(message, fileGuards);
+    if (file) throw await explainFile(a, c, file, single ? "" : `Write ${fileAt.get(file)! + 1} (nothing was saved): `);
     const mapped = constraintError(a, message, planned.some((p) => p.op === "delete"));
     if (mapped) throw mapped;
     console.error("app data write failed", message);
     throw err(500, "internal", "Formelab couldn't save this.", "Try again.");
   }
-  return planned.map((p, i) => {
+  if (fileOps.length) await auditFileOps(a, c, stmts, results, fileOps);
+  const done = planned.map((p, i) => {
     if (p.op === "delete") return { deleted: true, id: p.id };
     const raw = results[writeAt[i]!]!.results[0]!;
     return { row: out(p.t, raw, visibleColumns(p.t, c)) };
   });
+  for (const [i, d] of done.entries()) if (d.row) await withFiles(a, c, planned[i]!.table, [d.row]);
+  return done;
 }
 
 export const insert = async (a: AppDb, c: Caller, tname: unknown, values: unknown) =>

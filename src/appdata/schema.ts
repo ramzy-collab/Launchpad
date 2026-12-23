@@ -11,7 +11,7 @@ export const MAX_TEXT = 64 * 1024;
 export const MAX_JSON = 16 * 1024;
 const MAX_PATTERN = 500;
 
-export const TYPES = ["text", "email", "integer", "real", "boolean", "timestamp", "date", "json", "ref"] as const;
+export const TYPES = ["text", "email", "integer", "real", "boolean", "timestamp", "date", "json", "ref", "file"] as const;
 export type ColumnType = (typeof TYPES)[number];
 export const SOURCES = ["user", "gmail", "system"] as const;
 export type Source = (typeof SOURCES)[number];
@@ -33,7 +33,53 @@ export interface Column {
   table?: string;
   on_delete?: "restrict" | "cascade" | "set_null";
   source?: Source;
+  /** For file: the types it takes (FILE_ACCEPT), the most a file may be, how long files are kept, and whether AI tools may read them. */
+  accept?: string[];
+  max_mb?: number;
+  keep_days?: number;
+  ai?: boolean;
 }
+
+// ---------------------------------------------------------------------------
+// Files (docs/specs/2026-12-19-app-files.md, decisions 3 and 10)
+// ---------------------------------------------------------------------------
+
+/** The most a file may be (decision 3); a column may set less with max_mb. */
+export const FILE_MAX_MB = 10;
+const OFFICE = {
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+};
+/** Every type a file can be, with the name it downloads under when it has none. Never HTML, SVG, scripts, archives, executables, macro formats or media. */
+export const FILE_TYPES: Record<string, { ext: string; inline: boolean; label: string }> = {
+  "image/png": { ext: "png", inline: true, label: "PNG image" },
+  "image/jpeg": { ext: "jpg", inline: true, label: "JPEG image" },
+  "image/gif": { ext: "gif", inline: true, label: "GIF image" },
+  "image/webp": { ext: "webp", inline: true, label: "WebP image" },
+  "image/heic": { ext: "heic", inline: false, label: "HEIC photo" },
+  "application/pdf": { ext: "pdf", inline: false, label: "PDF" },
+  "text/plain": { ext: "txt", inline: false, label: "text file" },
+  "text/csv": { ext: "csv", inline: false, label: "CSV file" },
+  [OFFICE.docx]: { ext: "docx", inline: false, label: "Word document" },
+  [OFFICE.xlsx]: { ext: "xlsx", inline: false, label: "Excel spreadsheet" },
+  [OFFICE.pptx]: { ext: "pptx", inline: false, label: "PowerPoint presentation" },
+};
+/** What a file column's accept may list: a type, "image/*", or an Office file's extension. */
+const ACCEPT_ALIASES: Record<string, string[]> = {
+  "image/*": ["image/png", "image/jpeg", "image/gif", "image/webp", "image/heic"],
+  ".docx": [OFFICE.docx],
+  ".xlsx": [OFFICE.xlsx],
+  ".pptx": [OFFICE.pptx],
+};
+export const FILE_ACCEPT = [...Object.keys(ACCEPT_ALIASES), ...Object.keys(FILE_TYPES)];
+/** The types a file column (or action input) takes. */
+export const acceptedTypes = (c: Column): string[] => [...new Set((c.accept ?? []).flatMap((a) => ACCEPT_ALIASES[a] ?? [a]))];
+/** The most bytes a file column takes. */
+export const maxFileBytes = (c: Column) => Math.round((c.max_mb ?? FILE_MAX_MB) * 1024 * 1024);
+export const FILE_ID_RE = /^fl_[a-z2-7]{20}$/;
+/** Tables with at least one file column. */
+export const fileColumns = (t: Table): string[] => Object.keys(t.columns).filter((n) => t.columns[n]!.type === "file");
 
 export interface Table {
   columns: Record<string, Column>;
@@ -85,7 +131,7 @@ export function parseColumn(name: string, c: unknown, where: string, tableNames:
   }
   const w = `${where}.${name}`;
   if (!isObject(c)) throw fail(`${w} must be an object, like {"type": "text"}.`);
-  const keys = ["type", "required", "default", "unique", "max", "min", "enum", "pattern", "table", "on_delete", "source", ...extraKeys];
+  const keys = ["type", "required", "default", "unique", "max", "min", "enum", "pattern", "table", "on_delete", "source", "accept", "max_mb", "keep_days", "ai", ...extraKeys];
   for (const k of Object.keys(c)) if (!keys.includes(k)) throw fail(`${w}.${k} isn't a known setting. Use ${keys.map((a) => `"${a}"`).join(", ")}.`);
   const type = c.type as ColumnType;
   if (!TYPES.includes(type)) throw fail(`${w}.type is ${show(c.type)}. Use ${TYPES.map((t) => `"${t}"`).join(", ")}.`);
@@ -110,6 +156,19 @@ export function parseColumn(name: string, c: unknown, where: string, tableNames:
     if (c.on_delete === "set_null" && c.required) throw fail(`${w}: a required column can't be set to empty when its row is deleted. Use "restrict" or "cascade".`);
   } else if (c.table !== undefined || c.on_delete !== undefined) {
     throw fail(`${w}: table and on_delete are for ref columns.`);
+  }
+  if (type === "file") {
+    if (!Array.isArray(c.accept) || !c.accept.length || !c.accept.every((x) => typeof x === "string" && FILE_ACCEPT.includes(x))) {
+      throw fail(`${w}.accept must list the types the column takes, from ${FILE_ACCEPT.map((a) => `"${a}"`).join(", ")}. Other types (HTML, SVG, scripts, archives, programs, video) can't be stored.`);
+    }
+    if (c.max_mb !== undefined && (typeof c.max_mb !== "number" || !Number.isFinite(c.max_mb) || c.max_mb < 0.01 || c.max_mb > FILE_MAX_MB)) throw fail(`${w}.max_mb must be a number of megabytes up to ${FILE_MAX_MB}.`);
+    if (c.keep_days !== undefined && (typeof c.keep_days !== "number" || !Number.isInteger(c.keep_days) || c.keep_days < 1 || c.keep_days > 3650)) throw fail(`${w}.keep_days must be a whole number of days from 1 to 3650.`);
+    if (c.ai !== undefined && typeof c.ai !== "boolean") throw fail(`${w}.ai must be true or false.`);
+    if (c.unique) throw fail(`${w}: file columns can't be unique.`);
+    if (c.source !== undefined && c.source !== "user") throw fail(`${w}: file columns hold files people upload, so source can only be "user".`);
+    if (c.default !== undefined && c.default !== null) throw fail(`${w}: file columns can't have a default.`);
+  } else if (c.accept !== undefined || c.max_mb !== undefined || c.keep_days !== undefined || c.ai !== undefined) {
+    throw fail(`${w}: accept, max_mb, keep_days and ai are for file columns.`);
   }
   if (c.source !== undefined && !SOURCES.includes(c.source as Source)) throw fail(`${w}.source must be "user", "gmail" or "system".`);
   if (c.unique && type === "json") throw fail(`${w}: json columns can't be unique.`);
@@ -178,6 +237,7 @@ export function parseTables(v: unknown): { tables: Tables; roles: string[] } {
           throw bad(`${where}.indexes: each index is a list of 1 to ${MAX_INDEX_COLUMNS} of this table's columns.`);
         }
         if (ix.some((x) => columns[x]?.type === "json")) throw bad(`${where}.indexes: json columns can't be indexed.`);
+        if (ix.some((x) => columns[x]?.type === "file")) throw bad(`${where}.indexes: file columns can't be indexed.`);
         if (new Set(ix).size !== ix.length) throw bad(`${where}.indexes: an index lists a column twice.`);
         const key = ix.join(",");
         if (seen.has(key)) throw bad(`${where}.indexes lists [${key}] twice.`);
@@ -285,6 +345,12 @@ export function checkValue(c: Column, v: unknown, _where = ""): string | number 
     case "ref":
       if (typeof v !== "string" || !/^r_[a-z2-7]{20}$/.test(v)) throw new Error("it must be the id of a row");
       return v;
+    case "file": {
+      // The id formelab.files.upload returned, or the file as a row reads ({id, name, ...}).
+      const id = typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>).id : v;
+      if (typeof id !== "string" || !FILE_ID_RE.test(id)) throw new Error("it must be a file's id, from formelab.files.upload");
+      return id;
+    }
   }
 }
 
@@ -370,6 +436,7 @@ export function checkTableSave(automation: string, save: { table: string; upsert
   for (const [name, v] of Object.entries(save.values)) {
     if (!Object.hasOwn(t.columns, name)) throw fail(`.values.${name}: ${save.table} has no column called ${show(name)}.`);
     const c = t.columns[name]!;
+    if (c.type === "file") throw fail(`.values.${name} is a file column. Automations have no file to put there: files are uploaded by people in the app.`);
     if (typeof v === "string" && EMAIL_TEXT.test(v) && c.source !== "gmail") {
       throw fail(`.values.${name} holds the email's own text, which only goes into columns marked "source": "gmail" (AI tools never see those).`);
     }

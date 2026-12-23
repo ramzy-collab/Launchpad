@@ -1,5 +1,6 @@
 import { appDataHousekeeping, shards } from "./appdata/store";
 import { runJobs } from "./appdata/jobs";
+import { filesHousekeeping } from "./appdata/files";
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { ctxOf, managementApi } from "./api";
 import { identifyBearer, identifyBrowser } from "./auth";
@@ -20,7 +21,7 @@ import type { AppEnv, Env } from "./env";
 import { forbidden, jsonError, onError, unauthorized } from "./errors";
 import { ASSET_VERSION, CONSENT_JS, DASHBOARD_JS, FORMELAB_CSS, GUIDE_MD, HOME_CSS, INSTALL_JS, PUSH_SW_JS, VIZ_JS, SDK_JS, SDK_NOTIFICATIONS_JS, SIGNIN_JS, SITE_JS, THEME_JS } from "./generated/assets";
 import { AUTHORIZE_PATH, authorizeGet, authorizePost, oauthProvider } from "./oauth";
-import { runtimeApi } from "./runtime";
+import { appFile, runtimeApi } from "./runtime";
 import { appAccess } from "./members";
 import { oidcDiscovery, oidcJwks } from "./supabaseid";
 import { privacyPage } from "./privacy";
@@ -423,6 +424,9 @@ siteApp.get("/_platform/manifest.webmanifest", appManifest);
 siteApp.get("/_platform/gmail", appGmailRedirect);
 siteApp.get("/_api/gmail", appGmailStatus);
 siteApp.all("/_platform/*", notFoundPage);
+// App Files: a row's file, opened with the person's own sign-in and read access (src/appdata/files.ts).
+// Only file ids match, so an app's own files under /_files/ keep working.
+siteApp.get("/_files/:id{fl_[a-z2-7]+}", appFile);
 siteApp.route("/_api", runtimeApi());
 siteApp.all("/_api", () => jsonError(forbidden("Not an API endpoint.")));
 // Apps that collect answers get a page listing them, for their owner and editors (answers.ts).
@@ -463,6 +467,10 @@ export default {
     ctx.waitUntil(runScheduled(env));
     // Scheduled jobs (docs/specs/2026-12-06-scheduled-jobs.md): due runs of every app with tables.
     if (shards(env).length) ctx.waitUntil(runJobs(env, (p) => ctx.waitUntil(p)).catch((e) => console.error("jobs failed", e instanceof Error ? e.message : "")));
+    // App Files (src/appdata/files.ts): retention, purging, and every 5 minutes the sweep for rows a cascade removed.
+    if (env.FILES && shards(env).length) {
+      ctx.waitUntil(filesHousekeeping(env, Date.now() % 300_000 < 60_000).catch((e) => console.error("files housekeeping failed", e instanceof Error ? e.message : "")));
+    }
     // Hourly: App Data's kept columns and tables, audit retention and row counts (src/appdata/store.ts).
     if (Date.now() % 3_600_000 < 60_000 && shards(env).length) {
       ctx.waitUntil(appDataHousekeeping(env).catch((e) => console.error("app data housekeeping failed", e instanceof Error ? e.message : "")));

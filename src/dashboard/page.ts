@@ -1,5 +1,6 @@
 import type { Context } from "hono";
 import { appMcpRules } from "../appmcp";
+import { filesSummary } from "../appdata/files";
 import { membersOf } from "../members";
 import { describeActivity, HIGH_VOLUME_ACTIONS, siteActivity, type AuditRow } from "../audit";
 import { GUEST } from "../usage";
@@ -497,6 +498,20 @@ async function jobsPanel(c: Context<AppEnv>, row: SiteRow, isOwner: boolean): Pr
   ${optouts}`;
 }
 
+/** The Files tab (docs/specs/2026-12-19-app-files.md, section 10): how much the app keeps, against its limits. No file browser. */
+async function filesPanel(c: Context<AppEnv>, row: SiteRow): Promise<string | null> {
+  const sum = await filesSummary(c.env, row.id);
+  if (!sum) return null;
+  const size = (b: number) => (b >= 1024 ** 3 ? `${(b / 1024 ** 3).toFixed(1)} GB` : b >= 1024 * 1024 ? `${(b / 1024 / 1024).toFixed(1)} MB` : `${Math.ceil(b / 1024)} KB`);
+  const cols = sum.columns
+    .map((x) => `<li><span class="cx-app-txt"><strong>${e(x.table)}.${e(x.column)}</strong><span class="muted">${e(`${x.files.toLocaleString("en-US")} ${x.files === 1 ? "file" : "files"}, ${size(x.bytes)}`)}</span></span></li>`)
+    .join("");
+  return `<h2>Files</h2>
+  <p>${e(`${sum.files.toLocaleString("en-US")} ${sum.files === 1 ? "file" : "files"}, ${size(sum.bytes)}`)} <span class="muted">${e(`of ${size(sum.maxBytes)} and ${sum.maxFiles.toLocaleString("en-US")} files this app can keep.`)}</span></p>
+  <p class="muted">Photos and documents people attached to the app's rows. Removed files are deleted for good after 7 days.</p>
+  ${cols ? `<h3>Largest columns</h3><ul class="cx-apps">${cols}</ul>` : `<p class="muted">No files yet.</p>`}`;
+}
+
 /** An app's own page: its name and share pill, then Sharing, Update and Activity tabs. */
 export async function appSettingsPage(c: Context<AppEnv>, id: string): Promise<Response> {
   const found = await manageable(c, id);
@@ -519,6 +534,7 @@ export async function appSettingsPage(c: Context<AppEnv>, id: string): Promise<R
   // owner's connections, so editors see the tab whenever the owner has the feature (read-only).
   const conns = c.get("features")?.has("connected_apps") || (await flagOnForOwner(c.env, "connected_apps", site.ownerEmail)) ? await appConnections(c.env, site) : null;
   const jobs = await jobsPanel(c, row, mine).catch(() => null);
+  const files = await filesPanel(c, row).catch(() => null);
   const provider = UPDATE_ORDER.find((b) => keys[b]);
   const access = accessOf(site);
   const isPublic = !!site.publicUrl;
@@ -635,7 +651,7 @@ export async function appSettingsPage(c: Context<AppEnv>, id: string): Promise<R
 ${rulesWarn ? `<div class="pub-warn rules-warn" role="note">${ICON.alert()}<span>${rulesWarn}</span></div>` : ""}
 
 <div class="tabbar" role="tablist" aria-label="App settings">
-  ${tab("sharing", "Sharing", true)}${conns ? tab("connected", `Connected apps <span class="tab-badge" data-conn-count>${conns.count}</span>`) : ""}${jobs ? tab("jobs", "Jobs") : ""}${tab("update", "Update")}${tab("activity", "Activity")}
+  ${tab("sharing", "Sharing", true)}${conns ? tab("connected", `Connected apps <span class="tab-badge" data-conn-count>${conns.count}</span>`) : ""}${jobs ? tab("jobs", "Jobs") : ""}${files ? tab("files", "Files") : ""}${tab("update", "Update")}${tab("activity", "Activity")}
 </div>
 
 <section class="panel" id="panel-sharing" role="tabpanel" aria-labelledby="tab-sharing">
@@ -722,6 +738,9 @@ ${
     : ""
 }${jobs ? `<section class="panel" id="panel-jobs" role="tabpanel" aria-labelledby="tab-jobs" hidden>
   ${jobs}
+</section>
+` : ""}${files ? `<section class="panel" id="panel-files" role="tabpanel" aria-labelledby="tab-files" hidden>
+  ${files}
 </section>
 ` : ""}<section class="panel" id="panel-update" role="tabpanel" aria-labelledby="tab-update" hidden>
   ${updatePanel}

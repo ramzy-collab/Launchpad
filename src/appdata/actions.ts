@@ -27,6 +27,7 @@ import {
   type Caller,
 } from "./db";
 import { checkValue, fromStored, parseColumn, roleEntry, SYSTEM_COLUMNS, type Column, type ColumnType, type Level, type Table, type Tables } from "./schema";
+import { auditFileOps, explainFile, failedFileGuard, fileDeletes, fileWrites, type FileGuardInfo, type FileOp } from "./files";
 import { auditName, guard, q, sortable, tableName } from "./store";
 import { addOptOut, optedOut, queueEmails } from "./sending";
 import {
@@ -761,6 +762,7 @@ export function parseLogic(raw: Record<string, unknown>, tables: Tables | undefi
         }
         if (k === "upsert") {
           if (typeof e.on !== "string" || !Object.hasOwn(t.columns, e.on) || !t.columns[e.on]!.unique) throw bad(`${at}.on must name a unique column of ${tn}.`);
+          for (const cn of Object.keys(values)) if (t.columns[cn]?.type === "file") throw bad(`${at}.values.${cn} is a file column, which upsert can't set. Use insert or update.`);
           if (!Object.hasOwn(values, e.on)) throw bad(`${at}.values must set ${e.on}, the column it matches rows by.`);
         }
         if (k === "insert" && typeof e.as === "string") inserted.set(e.as, tn);
@@ -1188,6 +1190,8 @@ export async function runAction(r: Run, name: unknown, rawInput: unknown, opts: 
 
   // The batch starts with the subject's version check (guard item 1): nothing read above may change before the writes.
   const guards: GuardInfo[] = [];
+  const fileGuards: FileGuardInfo[] = [];
+  const fileOps: FileOp[] = [];
   const stmts: D1PreparedStatement[] = [];
   if (subjectRaw) {
     guards.push({ kind: "conflict" });
@@ -1376,6 +1380,7 @@ export async function runAction(r: Run, name: unknown, rawInput: unknown, opts: 
           .bind(id, at, at, caller.actor, caller.actor, 1, ...Object.values(vals), ...link.binds),
       );
       if (link.sql !== "1") guardNext({ kind: "step", step: i, table: t.columns[t.owner_via!]!.table!, id: vals[t.owner_via!] });
+      writes.push(...fileWrites(a, caller, tn, t, id, vals, true, fileGuards, at, fileOps));
       reserve++;
       firstRow ??= [tn, id];
       for (const c of Object.keys(vals)) changed.add(label(c));
@@ -1396,8 +1401,10 @@ export async function runAction(r: Run, name: unknown, rawInput: unknown, opts: 
     } else {
       const id = target === "subject" ? subjectRaw!.id : resolve(e.id, ctx);
       if (typeof id !== "string") throw invalid(`Step ${i + 1}: there's no ${tn} row to ${kind}.`);
+      let fileVals: Record<string, string | number | null> | undefined;
       if (kind === "update") {
         const vals = stored(t, tn, e.set!, ctx, false, i);
+        fileVals = vals;
         const sets = [...Object.keys(vals).map((c) => `${q(c)} = ?`), `${q("updated_at")} = ?`, `${q("updated_by")} = ?`, `${q("_version")} = ${q("_version")} + 1`];
         writes.push(a.db.prepare(`UPDATE ${T} SET ${sets.join(", ")} WHERE ${q("id")} = ? AND ${scope.sql}`).bind(...Object.values(vals), at, caller.actor, id, ...scope.binds));
         for (const c of Object.keys(vals)) changed.add(label(c));
@@ -1408,11 +1415,12 @@ export async function runAction(r: Run, name: unknown, rawInput: unknown, opts: 
         deletes.push(tn);
       }
       guardNext({ kind: "step", step: i, table: tn, id });
+      if (kind === "update") writes.push(...fileWrites(a, caller, tn, t, id, fileVals!, false, fileGuards, at, fileOps));
       // The guard checks the write itself, so it goes right after it (before the count update).
       if (kind === "delete") {
         const g = writes.pop()!;
         const count = writes.pop()!;
-        writes.push(g, count);
+        writes.push(g, count, ...fileDeletes(a, tn, t, id, at, fileOps));
         // A deleted row's jobs go with it (scheduled jobs spec, section 4).
         writes.push(a.db.prepare("UPDATE _jobs SET status = 'cancelled', reason = 'The row was deleted', updated_at = ? WHERE site_key = ? AND row_id = ? AND status IN ('pending', 'paused')").bind(at, a.key, id));
       }
@@ -1444,10 +1452,16 @@ export async function runAction(r: Run, name: unknown, rawInput: unknown, opts: 
   }
 
   // 7. Run it; a failed guard names the precondition or step.
+  let batchResults: D1Result<unknown>[];
   try {
-    await a.db.batch(stmts);
+    batchResults = await a.db.batch(stmts);
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
+    const file = failedFileGuard(message, fileGuards);
+    if (file) {
+      if (!opts.dryRun) await logRefused(r, op, "file_refused", file.table, null);
+      throw await explainFile(a, caller, file);
+    }
     const item = /CHECK constraint failed: batch_item_(\d+)/.exec(message);
     if (item) {
       const g = guards[Number(item[1]) - 1];
@@ -1479,6 +1493,7 @@ export async function runAction(r: Run, name: unknown, rawInput: unknown, opts: 
   }
 
   // 8. After the commit: the result, notifications.
+  if (fileOps.length) await auditFileOps(a, caller, stmts, batchResults, fileOps);
   const result = await results(r, def, ctx, subjectTable, subjectRaw?.id as string | undefined);
   if (key) {
     await a.db.prepare("UPDATE _action_keys SET result = ? WHERE site_key = ? AND action = ? AND email = ? AND key = ?").bind(JSON.stringify(result ?? null).slice(0, 64 * 1024), a.key, name, caller.actor, key).run().catch(() => {});

@@ -16,6 +16,8 @@ import { flagOnForOwner } from "./flags";
 import { connectorNameList } from "./connectors";
 import { syncJobs } from "./appdata/jobs";
 import { appDataOf, applyAdditive, confirmSchema, dropAppData, finishSchema, planSchema, shards, unlock, type SchemaPlan } from "./appdata/store";
+import { filesAvailable } from "./appdata/files";
+import { fileColumns } from "./appdata/schema";
 import { confirmPublic, needsRules, needsSources, parseRules, RULES_FILE, rulesRequired, scanAccess, sourcesRequired, storedAccess, type Rules, type StoredAccess } from "./rules";
 
 /** Addresses in `next` that weren't in `prev` (both normalized). */
@@ -820,6 +822,9 @@ export async function publishSite(ctx: Ctx, input: PublishInput) {
   let dataPlan: SchemaPlan | null = null;
   if (tables && !(await flagOnForOwner(env, "app_tables", ownerEmail))) {
     throw err(400, "not_available", "This app declares tables, which aren't available to it yet.", "Remove \"tables\" from formelab.json, or ask a Formelab admin to turn on Tables.");
+  }
+  if (tables && Object.values(tables).some((t) => fileColumns(t).length) && !(await filesAvailable(env, ownerEmail))) {
+    throw err(400, "not_available", "This app declares file columns, which aren't available to it yet.", "Remove the \"file\" columns from formelab.json, or ask a Formelab admin to turn on App Files.");
   }
   if (tables || (existing && (await appDataOf(env, id)))) {
     dataPlan = await planSchema(env, id, tables);

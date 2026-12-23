@@ -54,6 +54,11 @@ export const FLAGS = {
     description:
       "Apps declare tables in formelab.json (\"tables\") and use them with formelab.db: rows with typed columns, links between tables, filters, sorting and paging, with access per role checked on the server, and AI tools for each table on the app's address for AI tools. Follows the app's owner. Off: publishing an app with tables is refused and formelab.db answers not_available.",
   },
+  app_files: {
+    label: "App Files",
+    description:
+      "Apps declare file columns in their tables (\"type\": \"file\") and people upload photos and documents to rows with formelab.files. Who can open a file is who can read that column of that row; AI tools may read a file's contents one at a time. Needs Tables (app_tables) and a FILES bucket on the server. Follows the app's owner. Off: publishing an app with file columns is refused and uploads answer not_available.",
+  },
 } as const;
 
 export type FlagName = keyof typeof FLAGS;

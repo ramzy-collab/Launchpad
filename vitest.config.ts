@@ -16,6 +16,8 @@ export default defineConfig(async () => {
         miniflare: {
           // An App Data shard for tests (production and staging bind theirs in wrangler.toml).
           d1Databases: { APPDATA_0: "appdata-0-test" },
+          // App Files' bucket for tests (staging and production bind theirs once the buckets exist).
+          r2Buckets: { FILES: "appfiles-test" },
           bindings: {
             TEST_MIGRATIONS: migrations,
             DOMAIN: "example.com",

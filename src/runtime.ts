@@ -13,6 +13,7 @@ import { parseJsonArray } from "./util";
 import { checkSource, checkWrite, mayRead, rulesMissing, type Rules, type Who } from "./rules";
 import { rulesOfSite } from "./sites";
 import { listGrants, runAction, runQuery, type Run } from "./appdata/actions";
+import { fileInfo, filesAvailable, filesOff, fileNotFound, serveFile, uploadFile } from "./appdata/files";
 import { count as dbCount, DB_PER_MINUTE, get as dbGet, history as dbHistory, openDb, select as dbSelect, write as dbWrite, type AppDb, type Caller } from "./appdata/db";
 
 /** Table reads, which people who opened the app through its public link may make (as role "guest"). */
@@ -225,6 +226,26 @@ export function runtimeApi() {
     return c.json({ results });
   });
 
+  // App Files (docs/specs/2026-12-19-app-files.md): the body is the file's bytes; the answer is a
+  // pending file only its uploader can put on a row, with formelab.db or an action.
+  api.post("/files", async (c) => {
+    const site = c.get("site");
+    if (!(await filesAvailable(c.env, site.owner_email))) throw filesOff();
+    const [a, caller] = await dbOpen(c);
+    const file = await uploadFile(c.env, a, caller, site.id, {
+      body: c.req.raw.body,
+      type: c.req.header("content-type") ?? null,
+      name: c.req.header("x-file-name") ?? null,
+      length: c.req.header("content-length") ?? null,
+    });
+    return c.json({ file: { ...file, url: `/_files/${file.id}` } });
+  });
+  api.get("/files/:id", async (c) => {
+    if (!(await filesAvailable(c.env, c.get("site").owner_email))) throw filesOff();
+    const [a, caller] = await dbOpen(c);
+    return c.json({ file: await fileInfo(a, caller, c.req.param("id")) });
+  });
+
   // Actions and named queries (docs/specs/2026-12-06-app-actions.md): the app's own screens run the
   // same server-side operations its AI tools do.
   const runOf = async (c: Ctx): Promise<Run> => {
@@ -405,4 +426,31 @@ export function runtimeApi() {
 
   api.notFound(() => jsonError(err(404, "not_found", "No such API endpoint.", "Check the SDK reference in /_platform/guide.md.")));
   return api;
+}
+
+/** Downloads per person per app per minute: generous, so a page of photos loads at once. */
+export const FILE_GETS_PER_MINUTE = 600;
+
+/**
+ * GET /_files/:id on the app's host: a plain URL for <img src> and links, with the person's sign-in.
+ * The read check runs on every request; anything not allowed answers the same 404 as a missing file.
+ */
+export async function appFile(c: Context<AppEnv>): Promise<Response> {
+  const site = c.get("site");
+  const guest = !!c.get("guest");
+  try {
+    if (!(await filesAvailable(c.env, site.owner_email))) return fileNotFound();
+    const person = guest ? `guest:${c.req.header("cf-connecting-ip") ?? "unknown"}` : c.get("user").email;
+    await rateLimit(c.env, `filesget:${site.id}:${person}`, FILE_GETS_PER_MINUTE, `This app opened more than ${FILE_GETS_PER_MINUTE} files in a minute for you.`);
+    const rules = await rulesOfSite(c.env, site);
+    const who: Who = { manages: !!c.get("manages"), guest, email: guest ? null : c.get("user").email, role: c.get("role") ?? null };
+    const a = await openDb(c.env, site, rules);
+    return await serveFile(c.env, a, { who, via: "app", actor: guest ? "guest" : c.get("user").email }, c.req.param("id") ?? "", c.req.raw);
+  } catch (e) {
+    if (e instanceof Error && "status" in e && (e as { status: number }).status === 429) {
+      return new Response("Too many files opened in a minute. Wait a minute and try again.", { status: 429, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
+    }
+    if (e instanceof Error && "status" in e) return fileNotFound();
+    throw e;
+  }
 }
