@@ -89,7 +89,12 @@ export interface Table {
   access: Partial<Record<Op, Record<string, Level>>>;
   readonly?: Record<string, string[]>;
   hidden?: Record<string, string[]>;
+  /** Every read by an AI tool shows in the app's activity (backlog E-10). */
+  audit_reads?: boolean;
 }
+
+/** Tables whose reads by AI tools are recorded: marked audit_reads, or holding columns made from email. */
+export const auditsReads = (t: Table) => !!t.audit_reads || Object.values(t.columns).some((c) => c.source === "gmail");
 
 export type Tables = Record<string, Table>;
 
@@ -219,7 +224,8 @@ export function parseTables(v: unknown): { tables: Tables; roles: string[] } {
     const t = v[name];
     const where = `.${name}`;
     if (!isObject(t)) throw bad(`${where} must be an object.`);
-    onlyKeys(t, where, ["columns", "indexes", "owner_column", "owner_via", "access", "readonly", "hidden"]);
+    onlyKeys(t, where, ["columns", "indexes", "owner_column", "owner_via", "access", "readonly", "hidden", "audit_reads"]);
+    if (t.audit_reads !== undefined && typeof t.audit_reads !== "boolean") throw bad(`${where}.audit_reads must be true or false.`);
     if (!isObject(t.columns) || !Object.keys(t.columns).length) throw bad(`${where}.columns must name at least one column, like {"name": {"type": "text"}}.`);
     const colNames = Object.keys(t.columns);
     if (colNames.length > MAX_COLUMNS) throw bad(`${where} has ${colNames.length} columns; the most is ${MAX_COLUMNS}.`);
@@ -271,6 +277,7 @@ export function parseTables(v: unknown): { tables: Tables; roles: string[] } {
       access,
       ...(t.readonly !== undefined ? { readonly: roleColumns(t.readonly, `${where}.readonly`, colNames, roles) } : {}),
       ...(t.hidden !== undefined ? { hidden: roleColumns(t.hidden, `${where}.hidden`, [...colNames, ...PERSON_COLUMNS], roles) } : {}),
+      ...(t.audit_reads ? { audit_reads: true } : {}),
     };
   }
   // owner_via points at a table that itself says whose rows are whose, one hop only.

@@ -704,6 +704,29 @@ live sending staying off until a separate approval.
 
 ---
 
+## Backlog status (Dec 23, 2026)
+
+Built and merged: B-1 to B-4 and D-1, D-3 (the Dec 6 fixes); E-1 Tables (#86); E-2 and E-3 Actions
+and grants (#87); E-4 and E-5 Scheduled jobs and the opt-out list (#88); E-6 Gmail import (#90); E-9
+App Files (#91). In the cleanup PR (test plan `docs/test-plans/2026-12-23-status-and-activity.md`):
+
+- **B-5:** `merge` and `append` saves go through `kvUpdate` (`src/kv.ts`), a compare-and-swap on the
+  stored text retried up to 5 times, so a concurrent save is redone on the latest version, never lost.
+- **E-7:** `get_app_status` on each app's address for AI tools (`src/appstatus.ts`), for owners and
+  editors only: features, automations (mode, paused, dead runs in a row, last day's runs), the owner's
+  mailboxes the app uses (address shown to the owner only), a count of members' mailboxes, imports,
+  jobs and file storage. Counts, codes and times only.
+- **E-10:** browser writes to shared kv add `app_kv_set` / `app_kv_delete` Activity rows; AI reads
+  (search, get and named queries, not counts) of tables marked `"audit_reads": true` or holding
+  `source: "gmail"` columns add `ai_read` rows with the tool, row count and up to 20 ids. All three
+  are high-volume actions, kept a year, and the app's Activity list fetches them apart (at most a quarter of the list) so a busy app can't push other changes out. A delete of a missing key logs nothing, and rows a named query includes from a sensitive table are logged as reads of that table. Table writes were already in each row's history.
+- **D-2:** the cron comment in `src/index.ts` and the Dec 3 spec now say the cron runs on staging and
+  production.
+
+Still open: E-8 (waits on C-1) and the compliance items C-1 to C-5.
+
+---
+
 ## Not verified in this investigation
 
 - Whether `GMAIL_CLIENT_ID`/`GMAIL_CLIENT_SECRET` are set on the production Worker, and the

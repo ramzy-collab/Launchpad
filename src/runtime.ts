@@ -1,7 +1,8 @@
+import { audit } from "./audit";
 import { Hono, type Context } from "hono";
 import type { AppEnv } from "./env";
 import { badRequest, err, forbidden, jsonError, notFound, onError } from "./errors";
-import { isGmailKey, kvDelete, kvGet, kvList, kvListKept, kvSet, type KvScope } from "./kv";
+import { isGmailKey, kvDelete, kvDeleteCounted, kvGet, kvList, kvListKept, kvSet, type KvScope } from "./kv";
 import { listRoles, removeRole, setRole, type RolesCaller } from "./members";
 import { PROXY_VIEWER_PER_MINUTE, proxy, rateLimit, secretDelete, secretList, secretSet } from "./secrets";
 import { connectorFetch } from "./connectors";
@@ -158,6 +159,14 @@ export function runtimeApi() {
     }
   };
 
+  /** Changes the app's page makes to its shared data show in its activity, by key, never the value (backlog E-10). */
+  const pageWrite = (c: Ctx, action: "app_kv_set" | "app_kv_delete", key: string) => {
+    const site = c.get("site");
+    c.executionCtx.waitUntil(
+      audit(c.env, c.get("guest") ? "guest" : c.get("user").email, action, `${site.namespace}/${site.mount_path}`, { siteId: site.id, key: key.slice(0, 100) }).catch(() => {}),
+    );
+  };
+
   api.get("/kv", async (c) => {
     const rules = await rulesOf(c);
     return rules ? listKept(c, shared(c), (r) => mayRead(rules, who(c), r.key, r.value)) : listKv(c, shared(c));
@@ -175,13 +184,16 @@ export function runtimeApi() {
     const rules = await rulesOf(c);
     if (!rules) requireDataWrite(c);
     // Records under "gmail:" are made only by automations (src/automations.ts): the app may update them, not create them.
-    return c.json(await kvSet(c.env, shared(c), key, raw, rules ? checkWrite(rules, who(c), key, parsed(raw)) : undefined, isGmailKey(key)));
+    const res = await kvSet(c.env, shared(c), key, raw, rules ? checkWrite(rules, who(c), key, parsed(raw)) : undefined, isGmailKey(key));
+    pageWrite(c, "app_kv_set", key);
+    return c.json(res);
   });
   api.delete("/kv/*", async (c) => {
     const key = sharedKey(c);
     const rules = await rulesOf(c);
     if (!rules) requireDataWrite(c);
-    return c.json(await kvDelete(c.env, shared(c), key, rules ? checkWrite(rules, who(c), key, undefined) : undefined));
+    if (await kvDeleteCounted(c.env, shared(c), key, rules ? checkWrite(rules, who(c), key, undefined) : undefined)) pageWrite(c, "app_kv_delete", key);
+    return c.json({ ok: true });
   });
 
   // Tables (App Data, src/appdata): what each person may read and change is decided here, from the

@@ -2,6 +2,7 @@
 // step 5). Every app host is its own small OAuth server: its people sign in with the app's sign-in,
 // approve "Connect Claude to Acme CRM?", and get tools made from the app's formelab.json. Every
 // call checks again that they may open the app and what their role allows.
+import { appStatus } from "./appstatus";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { CfWorkerJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/cfworker";
@@ -9,7 +10,7 @@ import { AuthorizationError, CimdFetchError, getOAuthApi, OAuthProvider, type Co
 import type { Context } from "hono";
 import { z } from "zod";
 import { count as dbCount, get as dbGet, insert as dbInsert, openDb, remove as dbRemove, select as dbSelect, update as dbUpdate, visibleColumns, type Caller } from "./appdata/db";
-import { DEFAULT_TEXT_MAX, fileColumns, roleEntry, SYSTEM_COLUMNS, tableLevel, type Column, type Table } from "./appdata/schema";
+import { auditsReads, DEFAULT_TEXT_MAX, fileColumns, roleEntry, SYSTEM_COLUMNS, tableLevel, type Column, type Table } from "./appdata/schema";
 import { AI_MAX_BYTES, filesAvailable, readFileForAi, type AiContent } from "./appdata/files";
 import { sortable } from "./appdata/store";
 import { actionLevel, grantInput, grantName, mayGrant, revokeInput, revokeName, runAction, runQuery, type Run } from "./appdata/actions";
@@ -189,6 +190,23 @@ async function run(a: AppCall, tool: string, fn: () => Promise<unknown>): Promis
 /** Every save and delete shows in the app's activity under the person and their AI tool, never the value. */
 const logged = (a: AppCall, action: "kv_set" | "kv_delete", key: string) =>
   audit(a.env, a.user.email, action, `${a.site.namespace}/${a.site.mount_path}`, { siteId: a.site.id, key: key.slice(0, 100), client: a.client ?? null });
+
+/**
+ * Reads by AI tools of tables marked audit_reads, or holding columns made from email, show in the
+ * app's activity (backlog E-10): which tool, which table, how many rows and the first row ids. No values.
+ */
+async function readLogged(a: AppCall, table: string, tool: string, rows: { id?: unknown }[]) {
+  const t = "everyone" in a.rules ? undefined : a.rules.tables?.[table];
+  if (!t || !auditsReads(t) || !rows.length) return;
+  await audit(a.env, a.user.email, "ai_read", `${a.site.namespace}/${a.site.mount_path}`, {
+    siteId: a.site.id,
+    table,
+    tool,
+    rows: rows.length,
+    ids: rows.slice(0, 20).map((r) => String(r.id ?? "")),
+    client: a.client ?? null,
+  });
+}
 
 const valueSchema = z.record(z.string(), z.any());
 
@@ -370,6 +388,7 @@ function tableTools(server: McpServer, a: AppCall, name: string, t: Table, gener
       (args) =>
         run(a, `search_${name}`, async () => {
           const res = await dbSelect(await open(), caller, name, Object.fromEntries(Object.entries(args).filter(([, v]) => v !== undefined)));
+          await readLogged(a, name, `search_${name}`, res.rows);
           return { note: UNTRUSTED, ...res };
         }),
     );
@@ -380,6 +399,7 @@ function tableTools(server: McpServer, a: AppCall, name: string, t: Table, gener
         run(a, `get_${name}`, async () => {
           const row = await dbGet(await open(), caller, name, id);
           if (!row) throw new ApiError(404, "not_found", `There's no ${name} row ${id} that you can see.`, `Find rows with search_${name}.`);
+          await readLogged(a, name, `get_${name}`, [row]);
           return { note: UNTRUSTED, row };
         }),
     );
@@ -471,6 +491,24 @@ function fileTools(server: McpServer, a: AppCall, tables: Record<string, Table>)
   );
 }
 
+/** For the app's owner and editors: is the app's background work healthy (backlog E-7)? */
+function statusTool(server: McpServer, a: AppCall) {
+  server.registerTool(
+    "get_app_status",
+    {
+      title: "App status",
+      description:
+        `For ${appSignInName(a.site)}'s owner and editors: whether its background work is healthy. ` +
+        "Which features are on; for Gmail, each automation's mode (dry run or live), whether it is paused, dead runs in a row and the last day's runs, " +
+        "whether the mailboxes it uses are being checked and why not, and any import in progress; scheduled jobs waiting and failing; and file storage used. " +
+        "Counts and times only, never email content.",
+      inputSchema: {},
+      annotations: { readOnlyHint: true },
+    },
+    () => run(a, "get_app_status", async () => appStatus(a.env, a.site, a.user, a.waitUntil)),
+  );
+}
+
 /** An input object's schema for AI tools, from action inputs or query params. */
 function inputSchema(fields: Record<string, Column & { description?: string }>) {
   return Object.fromEntries(
@@ -508,6 +546,16 @@ function logicTools(server: McpServer, a: AppCall) {
       (args) =>
         run(a, name, async () => {
           const res = await runQuery(await runOf(), name, strip(args, "after"), { after: args.after });
+          if ("rows" in res) {
+            const rows = res.rows as Record<string, unknown>[];
+            await readLogged(a, q.table, name, rows);
+            // Linked rows the query includes are reads of their own tables.
+            for (const [k, v] of Object.entries(q.include ?? {})) {
+              const included = typeof v === "string" ? t.columns[v]?.table : (v as { from?: string }).from;
+              const got = rows.flatMap((r) => (Array.isArray(r[k]) ? r[k] : r[k] && typeof r[k] === "object" ? [r[k]] : [])) as { id?: unknown }[];
+              if (included) await readLogged(a, included, name, got);
+            }
+          }
           return { note: UNTRUSTED, ...res };
         }),
     );
@@ -637,6 +685,7 @@ function buildAppServer(a: AppCall): McpServer {
     logicTools(server, a);
     if (a.files) fileTools(server, a, rules.tables ?? {});
   }
+  if (a.who.manages) statusTool(server, a);
   return server;
 }
 

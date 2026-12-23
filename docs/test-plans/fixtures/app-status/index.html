@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Status test</title>
+<meta name="description" content="Synthetic data only: a console for testing app status and activity in Formelab.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%235B4CF5'/%3E%3Cpath d='M8 20l5-6 4 4 7-9' fill='none' stroke='white' stroke-width='2.5'/%3E%3C/svg%3E">
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; margin: 0; padding: 16px; max-width: 720px; margin-inline: auto; }
+  label { display: block; font-weight: 600; margin-top: 12px; }
+  input, textarea, button { font: inherit; }
+  input[type=text], textarea { width: 100%; box-sizing: border-box; }
+  .buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  pre { background: #f4f3ef; padding: 12px; overflow: auto; white-space: pre-wrap; word-break: break-word; }
+  button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 3px solid #5B4CF5; outline-offset: 2px; }
+  @media (prefers-color-scheme: dark) { body { background: #161513; color: #eee; } pre { background: #24231f; } }
+</style>
+<script src="/_platform/sdk.js"></script>
+</head>
+<body>
+<h1>Status test</h1>
+<p>Synthetic data only.</p>
+<p id="me">Signed in as …</p>
+
+<h2>Saved data (formelab.kv)</h2>
+<label for="key">Key</label>
+<input id="key" type="text" value="lead:1">
+<label for="value">Value as JSON</label>
+<textarea id="value">{"name": "Test Lead"}</textarea>
+<div class="buttons">
+  <button id="save">Save</button>
+  <button id="del">Delete</button>
+  <button id="mine">Save to my own data</button>
+</div>
+
+<h2>Notes table</h2>
+<label for="body">Note</label>
+<input id="body" type="text" value="Called about 1 Test St">
+<div class="buttons"><button id="note">Add note</button><button id="list">List notes</button></div>
+
+<h2>Result</h2>
+<pre id="out" aria-live="polite">Nothing yet.</pre>
+<script>
+  var out = document.getElementById("out");
+  var show = function (v) { out.textContent = typeof v === "string" ? v : JSON.stringify(v, null, 2); };
+  var fail = function (e) { show("Error " + e.code + ": " + e.message); };
+  var me = null;
+  formelab.me().then(function (m) { me = m; document.getElementById("me").textContent = m ? "Signed in as " + m.email : "Not signed in"; });
+  var val = function () {
+    var v = JSON.parse(document.getElementById("value").value || "{}");
+    if (me && v && typeof v === "object" && !v.agent) v.agent = me.email;
+    return v;
+  };
+  var key = function () { return document.getElementById("key").value.trim(); };
+  document.getElementById("save").onclick = function () { try { formelab.kv.set(key(), val()).then(function () { show("Saved " + key()); }, fail); } catch (e) { show("That isn't valid JSON."); } };
+  document.getElementById("del").onclick = function () { formelab.kv["delete"](key()).then(function () { show("Deleted " + key()); }, fail); };
+  document.getElementById("mine").onclick = function () { try { formelab.kv.mine.set(key(), val()).then(function () { show("Saved to your own data: " + key()); }, fail); } catch (e) { show("That isn't valid JSON."); } };
+  document.getElementById("note").onclick = function () { formelab.db.insert("notes", { body: document.getElementById("body").value }).then(show, fail); };
+  document.getElementById("list").onclick = function () { formelab.db.select("notes", {}).then(show, fail); };
+</script>
+</body>
+</html>

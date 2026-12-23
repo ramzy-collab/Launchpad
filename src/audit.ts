@@ -5,7 +5,7 @@ import type { Env } from "./env";
 import { now } from "./env";
 
 /** The activity rows written on every call apps make (not by people changing things), kept for a year. */
-export const HIGH_VOLUME_ACTIONS = ["proxy", "gemini", "sheets", "notify"] as const;
+export const HIGH_VOLUME_ACTIONS = ["proxy", "gemini", "sheets", "notify", "app_kv_set", "app_kv_delete", "ai_read"] as const;
 const HIGH_VOLUME_KEEP_MS = 365 * 86_400_000;
 
 /** Records an action. `detail` must never contain secret values; `detail.siteId` ties it to an app. */
@@ -40,10 +40,17 @@ export interface AuditRow {
 
 /** One app's activity, newest first. */
 export async function siteActivity(env: Env, siteId: string, limit = 200): Promise<AuditRow[]> {
-  const { results } = await env.DB.prepare("SELECT id, at, actor, action, target, detail FROM audit WHERE site_id = ? ORDER BY id DESC LIMIT ?")
-    .bind(siteId, limit)
-    .all<AuditRow>();
-  return results;
+  // Frequent rows (outside calls, page saves, AI reads) are fetched apart, so a busy app's saves
+  // can't push publishes, sharing and other changes out of the list.
+  const frequent = HIGH_VOLUME_ACTIONS.map(() => "?").join(", ");
+  const sql = (not: boolean) => `SELECT id, at, actor, action, target, detail FROM audit WHERE site_id = ? AND action ${not ? "NOT IN" : "IN"} (${frequent}) ORDER BY id DESC LIMIT ?`;
+  const [rest, busy] = await env.DB.batch<AuditRow>([
+    env.DB.prepare(sql(true)).bind(siteId, ...HIGH_VOLUME_ACTIONS, limit),
+    env.DB.prepare(sql(false)).bind(siteId, ...HIGH_VOLUME_ACTIONS, Math.max(1, Math.ceil(limit / 4))),
+  ]);
+  const rows = [...rest!.results, ...busy!.results].sort((x, y) => y.id - x.id);
+  // A short list (the overview's last few) still shows the newest of everything.
+  return limit < 50 ? rows.slice(0, limit) : rows;
 }
 
 /** Formelab-level activity (anything not inside an app), newest first. Admins only. */
@@ -187,6 +194,12 @@ export function describeActivity(row: AuditRow): string {
       return `Changed "${d.key}" in the app's data, via ${d.client || "an AI tool"}`;
     case "kv_delete":
       return `Deleted "${d.key}" from the app's data, via ${d.client || "an AI tool"}`;
+    case "app_kv_set":
+      return `Changed "${d.key}" in the app's data, in the app`;
+    case "app_kv_delete":
+      return `Deleted "${d.key}" from the app's data, in the app`;
+    case "ai_read":
+      return `Read ${plural(d.rows, `${d.table} row`)} with ${d.tool}, via ${d.client || "an AI tool"}`;
     case "file_upload":
       return `Added the file "${d.name ?? "a file"}" to ${d.table}.${d.column}${d.via === "ai" ? `, via ${d.client || "an AI tool"}` : ""}`;
     case "file_delete":

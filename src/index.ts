@@ -462,7 +462,10 @@ async function appsHost(req: Request, env: Env, ctx: ExecutionContext, label: st
 // ---------------------------------------------------------------------------
 
 export default {
-  /** Cron (staging: every minute): background automations. */
+  /**
+   * Cron, every minute on staging and production (wrangler.toml [triggers]): Gmail automations, scheduled
+   * jobs and file housekeeping. Each part does nothing until it is set up and its feature is on.
+   */
   async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     ctx.waitUntil(runScheduled(env));
     // Scheduled jobs (docs/specs/2026-12-06-scheduled-jobs.md): due runs of every app with tables.
