@@ -488,7 +488,7 @@ describe("Gmail: sending (with the live flag, against the fake Google)", () => {
     expect(o!.status).toBe("dry_run");
     expect(o!.error).toContain("isn't allowed to send from this mailbox. Choose Allow replies.");
     const page = await (await call("/app/connected/gmail", { as: me })).text();
-    expect(page).toContain("the app can't send yet");
+    expect(page).toContain("the app can&#39;t send yet");
     expect(page).toContain("It can't send replies.");
     expect(page).not.toContain("Reads new mail and may send replies");
   });
