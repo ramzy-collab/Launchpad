@@ -720,8 +720,11 @@ export async function appGmailCallback(c: Context<AppEnv>): Promise<Response> {
   let outcome = r.outcome;
   if (r.id && (outcome === "connected" || outcome === "reconnected" || outcome === "send_allowed")) {
     try {
-      const body = outcome === "send_allowed" ? { send: true } : { read: true, background: true, ...(r.carry.approve ? { approve: r.carry.approve } : {}) };
-      await setGrant(c.env, c.get("user"), r.id, site.id, body);
+      // A reconnect keeps the app's existing grant as it was: changed automations are approved only
+      // with the page's own Approve button, after it shows what they (and sending) allow.
+      const had = await c.env.DB.prepare("SELECT 1 FROM connection_grants WHERE connection_id = ? AND site_id = ?").bind(r.id, site.id).first();
+      if (outcome === "send_allowed") await setGrant(c.env, c.get("user"), r.id, site.id, { send: true });
+      else if (!had) await setGrant(c.env, c.get("user"), r.id, site.id, { read: true, background: true, ...(r.carry.approve ? { approve: r.carry.approve } : {}) });
     } catch (e) {
       outcome = e instanceof Error && "code" in e && (e as { code: unknown }).code === "automations_changed" ? "automations_changed" : outcome;
     }

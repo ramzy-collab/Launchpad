@@ -702,6 +702,17 @@ describe("Gmail: each person's own mailbox in an app (mailboxes)", () => {
     expect(JSON.parse(rec!.value)).toEqual({ agent, mailbox: agent, message_id: "<a1@mail.example>", thread: "ta1" });
   });
 
+  it("reconnecting keeps the grant as it was: changed automations still need the Approve button", async () => {
+    const { agent, origin, siteId } = await team();
+    await connectInApp(origin, agent);
+    const { id } = await conn(agent);
+    await env.DB.prepare("UPDATE connection_grants SET approved_hash = 'old' WHERE connection_id = ? AND site_id = ?").bind(id, siteId).run();
+    const { cb } = await connectInApp(origin, agent);
+    expect(cb.headers.get("location")).toMatch(/gmail=(re)?connected/);
+    expect(await env.DB.prepare("SELECT approved_hash FROM connection_grants WHERE connection_id = ? AND site_id = ?").bind(id, siteId).first("approved_hash")).toBe("old");
+    expect((await status(origin, agent)).status).toBe("needs_approval");
+  });
+
   it("refuses a personal Google account at the callback even when the hd hint was removed (AC-09)", async () => {
     const { agent, origin } = await team();
     const before = g.revoked;
