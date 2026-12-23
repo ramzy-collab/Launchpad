@@ -453,13 +453,18 @@ async function gmailApp(c: Context<AppEnv>, label: string): Promise<SiteRow | nu
 function guarded(res: Response): Response {
   res.headers.set("x-frame-options", "DENY");
   res.headers.set("content-security-policy", "frame-ancestors 'none'");
-  res.headers.set("referrer-policy", "no-referrer");
+  // same-origin, not no-referrer: no-referrer makes the page's own forms send Origin: null.
+  res.headers.set("referrer-policy", "same-origin");
   return res;
 }
 
 /** GET /_platform/gmail on an app's host: to Formelab's page for this app, coming back to `return`. */
-export const appGmailRedirect = (c: Context<AppEnv>) =>
-  c.redirect(`${aiOrigin(c.env, c.req.url)}${pageWith(c.get("site").host_label, returnOf(c.req.query("return")))}`, 302);
+export const appGmailRedirect = (c: Context<AppEnv>) => {
+  const ret = returnOf(c.req.query("return"));
+  // A public link's guest signs in to the app first (its own sign-in page), then comes back here.
+  if (c.get("guest") || !c.get("user")) return c.redirect(`/_platform/sign-in?return=${encodeURIComponent(`${APP_PAGE}?return=${encodeURIComponent(ret)}`)}`, 302);
+  return c.redirect(`${aiOrigin(c.env, c.req.url)}${pageWith(c.get("site").host_label, ret)}`, 302);
+};
 
 /** GET /_api/gmail (formelab.gmail.status()): the signed-in person's own mailbox for this app. Never anyone else's. */
 export async function appGmailStatus(c: Context<AppEnv>): Promise<Response> {
@@ -612,7 +617,9 @@ export async function appGmailPage(c: Context<AppEnv>): Promise<Response> {
 
 /** POST /app-gmail/:label: the page's buttons. Only from the page itself (Formelab's origin, never an app's). */
 export async function appGmailAction(c: Context<AppEnv>): Promise<Response> {
-  if (c.req.header("origin") !== new URL(c.req.url).origin) return guarded(plainPage(403, "Not allowed", "That request didn't come from Formelab's Gmail page."));
+  // Browsers send Origin: null under some referrer policies; Sec-Fetch-Site still says same-origin.
+  const fromPage = c.req.header("origin") === new URL(c.req.url).origin || c.req.header("sec-fetch-site") === "same-origin";
+  if (!fromPage) return guarded(plainPage(403, "Not allowed", "That request didn't come from Formelab's Gmail page."));
   const site = await gmailApp(c, c.req.param("label") ?? "");
   if (!site) return guarded(notFoundPage());
   const label = site.host_label;
