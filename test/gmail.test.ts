@@ -702,6 +702,18 @@ describe("Gmail: each person's own mailbox in an app (mailboxes)", () => {
     expect(JSON.parse(rec!.value)).toEqual({ agent, mailbox: agent, message_id: "<a1@mail.example>", thread: "ta1" });
   });
 
+  it("refuses a personal Google account at the callback even when the hd hint was removed (AC-09)", async () => {
+    const { agent, origin } = await team();
+    const before = g.revoked;
+    g.hd = undefined; // gmail.com accounts have no hd claim
+    const { cb } = await connectInApp(origin, agent, "someone@gmail.com");
+    const back = cb.headers.get("location")!;
+    expect(back).toBe(`/app-gmail/${labelOf(origin)}?return=%2Fleads&gmail=not_allowed`);
+    expect(await (await call(`${APEX}${back}`, { as: agent })).text()).toContain("That Google account can&#39;t be connected here. Use your work mailbox.");
+    expect(await env.DB.prepare("SELECT 1 FROM connections WHERE owner_email = ? OR account_email = ?").bind(agent, "someone@gmail.com").first()).toBeNull();
+    expect(g.revoked).toBe(before + 1); // Google's token is given back, not kept
+  });
+
   it("only the mailbox's person can give it to the app: not the app's owner, not another agent", async () => {
     const { owner, agent, siteId, origin, setRole } = await team();
     await connectInApp(origin, agent);
@@ -747,7 +759,36 @@ describe("Gmail: each person's own mailbox in an app (mailboxes)", () => {
     expect((await call(`${origin}/_api/roles/${encodeURIComponent(agent)}`, { as: owner, mount: "/", method: "DELETE" })).status).toBe(200);
     const { id } = await conn(agent);
     expect(await env.DB.prepare("SELECT 1 FROM connection_grants WHERE connection_id = ?").bind(id).first()).toBeNull();
-    expect(await env.DB.prepare("SELECT 1 FROM audit WHERE action = 'gmail_grant_removed' AND detail LIKE ?").bind(`%${agent}%`).first()).not.toBeNull();
+    const line = await env.DB.prepare("SELECT * FROM audit WHERE action = 'gmail_grant_removed' AND site_id = ? AND detail LIKE ?").bind(siteId, `%${agent}%`).first();
+    const { describeActivity } = await import("../src/audit");
+    // In the app's own activity, by the owner who removed them, naming the mailbox and its person.
+    expect(line).toMatchObject({ actor: owner });
+    expect(describeActivity(line as never)).toBe(`Stopped this app using ${agent}, because its person was removed from the app`);
+  });
+
+  it("the page's own forms work as a browser sends them (Origin: null, Sec-Fetch-Site: same-origin)", async () => {
+    const { agent, origin, siteId } = await team();
+    await connectInApp(origin, agent);
+    const { id } = await conn(agent);
+    const res = await page(origin, agent);
+    expect(res.headers.get("referrer-policy")).toBe("same-origin"); // no-referrer would make the forms send Origin: null
+    const browser = (fields: Record<string, string>, site = "same-origin") =>
+      call(pageUrl(origin), { as: agent, method: "POST", headers: { origin: "null", "sec-fetch-site": site, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ return: "/leads", ...fields }) });
+    // Another site's form also arrives with Origin: null, but the browser marks it cross-site.
+    expect((await browser({ action: "remove", id }, "cross-site")).status).toBe(403);
+    expect((await browser({ action: "remove", id }, "same-site")).status).toBe(403); // the app's own host
+    expect((await browser({ action: "remove", id })).headers.get("location")).toContain("gmail=removed");
+    expect((await status(origin, agent)).status).toBe("not_in_app");
+    const approve = /name="approve" value="([0-9a-f]{64})"/.exec(await (await page(origin, agent)).text())?.[1];
+    expect((await browser({ action: "use", id, approve: approve! })).headers.get("location")).toContain("gmail=using");
+    expect((await status(origin, agent)).status).toBe("active");
+    // Approving changed automations is the same "use" form.
+    await env.DB.prepare("UPDATE connection_grants SET approved_hash = 'old' WHERE connection_id = ? AND site_id = ?").bind(id, siteId).run();
+    expect((await status(origin, agent)).status).toBe("needs_approval");
+    expect((await browser({ action: "use", id, approve: approve! })).headers.get("location")).toContain("gmail=using");
+    expect((await status(origin, agent)).status).toBe("active");
+    expect((await browser({ action: "disconnect", id })).headers.get("location")).toContain("gmail=disconnected");
+    expect((await status(origin, agent)).status).toBe("not_connected");
   });
 
   it("the agent stops using, and disconnects, from the app's page", async () => {
@@ -880,7 +921,8 @@ describe("Gmail: an app's guests and its owner's limits", () => {
     const origin = await appAt(ns, "crm");
     const cookie = cookieFrom(await call(publicUrl), "__Host-fl_link")!;
     expect(cookie).toBeTruthy();
-    expect((await call(`${origin}/_platform/gmail`, { headers: { cookie } })).headers.get("location")).toMatch(/^https:\/\/example\.com\/app-gmail\//);
+    // The app's own sign-in first (not Formelab's generic one), then back to /_platform/gmail.
+    expect((await call(`${origin}/_platform/gmail?return=%2Fleads`, { headers: { cookie } })).headers.get("location")).toBe(`/_platform/sign-in?return=${encodeURIComponent("/_platform/gmail?return=%2Fleads")}`);
     expect(await (await call(`${origin}/_api/gmail`, { headers: { cookie } })).json()).toMatchObject({ status: "not_allowed" });
   });
 });
