@@ -45,7 +45,9 @@ formelab.gmail.send({ key, conversation: record.key, to, cc, subject, text, thre
 
 with a `key` made once per form (`crypto.randomUUID()`), and shows the result as JSON. The record's `outbound` list is shown under it. The page also has a **Send as someone else** button that calls the same with `conversation` set to a key typed in a box, for the isolation cases.
 
-Before section 3, send one test lead (subject `QA lead N`) to each agent's mailbox so each has a record.
+The app's `new_lead` automation also saves the lead's `thread`, a change since the phase 1 run, so each agent first opens **Gmail settings** and chooses **Approve the changes for <their mailbox>**. For Agent 1, whose sending is allowed, check that the line "Sending is allowed, so once you approve, agent-crm can send email from qa-agent1@joinax.com, to any address: ..." shows above that button (mark it as `SD-00` in the notes).
+
+Before section 3, send one test lead (subject `QA lead N`) to each agent's mailbox so each has a record. Leads saved before the change have no `thread`, so their emails start a new thread.
 
 ## 3. Sending from your own mailbox
 
