@@ -285,6 +285,7 @@ export function describeActivity(row: AuditRow): string {
     case "gmail_grant": {
       const box = d.account ?? "a mailbox";
       if (!d.read && !d.send) return `Stopped this app using ${box}`;
+      if (d.stoppedSending) return `Stopped this app sending from ${box} (it still handles new email)`;
       const what = [d.read || d.background ? "use" : "", d.send ? "send from" : ""].filter(Boolean).join(" and ");
       return `Let this app ${what || "use"} ${box}`;
     }

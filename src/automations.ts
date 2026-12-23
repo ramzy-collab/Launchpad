@@ -512,8 +512,9 @@ async function execute(s: Session, run: RunRow): Promise<Outcome> {
       : Object.keys(automations).find((n) => automations[n]!.on === run.trigger && !setting(n)?.paused && matches(automations[n]!, mail, conn.account_email));
   if (!name) {
     const paused = Object.keys(automations).find((n) => automations[n]!.on === run.trigger && setting(n)?.paused && matches(automations[n]!, mail, conn.account_email));
+    // Any email that arrives counts (Google's own security alerts included), so say which mailbox it was.
     const what = run.trigger === "gmail.reply" ? "a reply in a thread the app already handled (gmail.reply)" : "a new email (gmail.message)";
-    return { status: "skipped", note: paused ? `${paused} is paused` : `No automation matched: it was ${what}` };
+    return { status: "skipped", note: paused ? `${paused} is paused` : `No automation matched: it was ${what} in ${conn.account_email}` };
   }
   const a = automations[name]!;
   const done = new Set(progress.done ?? []);
@@ -765,6 +766,23 @@ export async function automationHealth(env: Env, site: SiteRow) {
   };
 }
 
+/** The mailboxes other people gave this app, by person: whether each can send for real right now (both live switches, their grant and Google). */
+async function memberSenders(env: Env, site: SiteRow, ownerEmail: string) {
+  const { results } = await env.DB.prepare(
+    `SELECT c.*, g.can_send AS granted FROM connection_grants g JOIN connections c ON c.id = g.connection_id
+      WHERE g.site_id = ? AND c.owner_email != ? AND c.status = 'active' AND g.can_read = 1 ORDER BY c.owner_email`,
+  )
+    .bind(site.id, ownerEmail)
+    .all<ConnRow & { granted: number }>();
+  const ownerLive = await flagOnForOwner(env, "gmail_live_send", ownerEmail);
+  const out: { person: string; send: boolean }[] = [];
+  for (const c of results) {
+    const send = !!c.granted && canSend(c) && ownerLive && (await flagOnForOwner(env, "gmail_live_send", c.owner_email)) && (await mailboxUse(env, site, c.owner_email)).send;
+    out.push({ person: c.owner_email, send });
+  }
+  return out;
+}
+
 /** Everything /connected/gmail shows: mailboxes, the owner's apps with automations, grants and settings. */
 export async function gmailOverview(env: Env, user: User) {
   const mailboxes = await listMailboxes(env, user.email);
@@ -786,8 +804,13 @@ export async function gmailOverview(env: Env, user: User) {
     const automations = await automationsOf(env, site);
     const sending = await sendingActions(env, site);
     if (!Object.keys(automations).length && !sending.length) continue;
+    const rules = await rulesOfSite(env, site);
+    const members = !!(rules && "records" in rules && rules.mailboxes);
     apps.push({
       id: site.id,
+      members,
+      // People's own mailboxes in this app ("mailboxes"): by person, never the mailbox address, and whether each can send now.
+      memberMailboxes: members ? await memberSenders(env, site, user.email) : [],
       ...importHints(automations),
       hash: await approvalHash(env, site),
       title: site.title || site.mount_path,
