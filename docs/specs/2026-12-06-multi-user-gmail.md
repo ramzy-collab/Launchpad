@@ -184,7 +184,10 @@ existing "Connect Claude to AXCRM?" page (`/app-authorize/<label>`):
 sending and disconnecting stay on the Formelab page `formelab.gmail.open()` opens (decision M11),
 so there are no `connect` or `disconnect` calls. Migration `0038_gmail_manual_send.sql` adds
 `outbox.recipients` (JSON to, cc, bcc) and `outbox.gmail_thread_id`; manual rows use
-`automation = 'manual'`. The answer has no `messageId`: Gmail replaces the Message-ID we set, so
+`automation = '@manual'`, a name no automation can have. Recipients must be bare addresses (no
+comments, quotes, groups or routes), checked again before sending, so opt-outs and caps check the
+mailbox Gmail delivers to. The Gmail page's Allow sending now says the app's own code can send
+from the mailbox while the person uses it, not only its automations. The answer has no `messageId`: Gmail replaces the Message-ID we set, so
 phase 3 reads it back with `messages.get` when it needs it for reply linking. Caps and opt-outs
 are checked as the email goes out, so a send over a limit answers `status: "failed"` with the
 reason in `error`; only too many calls in a day (dry runs included) answers `daily_limit`.

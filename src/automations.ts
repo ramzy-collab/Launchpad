@@ -13,6 +13,7 @@ import { flagOnForOwner } from "./flags";
 import { sendEmail } from "./email";
 import {
   buildRaw,
+  isPlainAddress,
   canSend,
   type ConnRow,
   currentHistoryId,
@@ -663,8 +664,8 @@ async function processOutbox(s: Session) {
   }
 }
 
-/** The automation name of emails people send by hand (formelab.gmail.send). */
-export const MANUAL = "manual";
+/** The automation name of emails people send by hand (formelab.gmail.send): "@" keeps it apart from any automation's name (NAME_RE). */
+export const MANUAL = "@manual";
 
 const recipientsOf = (o: Pick<OutRow, "recipients" | "to_email">): { to: string[]; cc: string[]; bcc: string[] } => {
   const r = o.recipients ? (JSON.parse(o.recipients) as { to?: string[]; cc?: string[]; bcc?: string[] }) : {};
@@ -684,6 +685,8 @@ async function sendOne(s: Session, o: OutRow) {
   if (!site || (!manual && setting?.mode !== "live") || !use.ok || !(await liveAllowed(env, conn, grant, site, use.send))) return fail("cancelled", "Sending isn't allowed for this app now");
   const r = manual ? recipientsOf(o) : { to: [o.to_email], cc: [], bcc: [] };
   const everyone = [...r.to, ...r.cc, ...r.bcc];
+  // What opt-outs and caps check must be exactly the mailbox Gmail delivers to.
+  if (!everyone.every(isPlainAddress)) return fail("failed", "Not a plain email address");
   for (const a of everyone) if (await optedOut(env, o.site_id, a)) return fail("cancelled", "Opted out");
   if ((await bumpToday(env, `gmail-send:${conn.id}`)) > CAPS.sendsPerMailboxDay) return fail("failed", `This mailbox sent ${CAPS.sendsPerMailboxDay} emails today`);
   const perRecipient = manual ? CAPS.manualPerRecipientDay : CAPS.sendsPerRecipientDay;
@@ -737,7 +740,7 @@ const addresses = (v: unknown, field: string): string[] => {
   const list = typeof v === "string" ? [v] : v;
   if (!Array.isArray(list) || !list.every((a) => typeof a === "string")) throw err(400, "bad_address", `${field} must be a list of email addresses.`, `Like ${field}: ["lead@example.com"].`);
   const out = [...new Set(list.map((a) => normEmail(a)))];
-  const bad = out.find((a) => !isEmail(a) || /[,;]/.test(a));
+  const bad = out.find((a) => !isPlainAddress(a));
   if (bad !== undefined) throw err(400, "bad_address", `${JSON.stringify(bad.slice(0, 100))} isn't an email address.`, "Check the address and try again.");
   return out;
 };
@@ -816,14 +819,14 @@ export async function manualSend(env: Env, site: SiteRow, user: User, who: Who, 
     `INSERT OR IGNORE INTO outbox (id, site_id, connection_id, automation, run_id, once_key, to_email, recipients, subject, body, thread_id, send_id, status, created_at, updated_at)
      VALUES (?1, ?2, ?3, ?4, '', ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13)`,
   )
-    .bind(id, site.id, conn.id, MANUAL, `manual:${key}`, to[0], JSON.stringify({ to, cc, bcc }), subject, message, thread, randomId("fs_", 24), live ? "pending" : "dry_run", at)
+    .bind(id, site.id, conn.id, MANUAL, `${MANUAL}:${key}`, to[0], JSON.stringify({ to, cc, bcc }), subject, message, thread, randomId("fs_", 24), live ? "pending" : "dry_run", at)
     .run();
   const first = !!inserted.meta.changes;
   if (first && live) {
     const o = await env.DB.prepare("SELECT * FROM outbox WHERE id = ?").bind(id).first<OutRow>();
     await sendOne({ env, conn, token: null, calls: 0 }, o!).catch(() => {}); // a rate limit leaves it pending for the next tick
   }
-  const row = (await env.DB.prepare("SELECT * FROM outbox WHERE site_id = ? AND connection_id = ? AND once_key = ?").bind(site.id, conn.id, `manual:${key}`).first<OutRow & { gmail_message_id: string | null; gmail_thread_id: string | null; error: string | null }>())!;
+  const row = (await env.DB.prepare("SELECT * FROM outbox WHERE site_id = ? AND connection_id = ? AND once_key = ?").bind(site.id, conn.id, `${MANUAL}:${key}`).first<OutRow & { gmail_message_id: string | null; gmail_thread_id: string | null; error: string | null }>())!;
   const result: ManualSendResult = {
     id: row.id,
     status: row.status,

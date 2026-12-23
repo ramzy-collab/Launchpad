@@ -606,7 +606,11 @@ export async function appGmailPage(c: Context<AppEnv>): Promise<Response> {
     if (m.status !== "active") parts.push(connectLink(`Reconnect ${box}`, { reconnect: "1" }));
     else if (!g) parts.push(form("use", `Let ${appName(site)} use ${box}`, { id: m.id, approve: v.hash }));
     else if (g.approved_hash !== v.hash) parts.push(form("use", `Approve the changes for ${box}`, { id: m.id, approve: v.hash }));
-    else if (v.use.send && !g.can_send) parts.push(canSend(m) ? form("send", `Allow sending from ${box}`, { id: m.id }) : connectLink(`Allow sending from ${box}`, { send: m.id }));
+    else if (v.use.send && !g.can_send) {
+      // What "Allow sending" lets the app do, before the person chooses it (manual sends come from the app's own code).
+      parts.push(`<p>If you allow sending, ${name} can send email from ${escapeHtml(box)}: its automations' replies, and emails sent from the app while you use it, to any address. You can stop it here at any time.</p>`);
+      parts.push(canSend(m) ? form("send", `Allow sending from ${box}`, { id: m.id }) : connectLink(`Allow sending from ${box}`, { send: m.id }));
+    }
     if (g?.can_send) parts.push(form("nosend", `Stop sending from ${box}`, { id: m.id }));
     if (g) parts.push(form("remove", `Stop using ${box} in ${appName(site)}`, { id: m.id }));
     parts.push(form("disconnect", `Disconnect ${box}`, { id: m.id }));
@@ -1029,10 +1033,16 @@ function headerValue(v: string): string {
 }
 
 /** A plain-text email as Gmail's raw (base64url RFC 822), threaded by In-Reply-To and References. */
+/**
+ * A bare addr-spec with nothing Gmail could read another way: no comments, quotes, groups, routes or
+ * address lists, so the address opt-outs and caps check is the mailbox that receives the email.
+ */
+export const isPlainAddress = (a: string) => a.length <= 254 && /^[a-z0-9.!#$%&*+/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/i.test(a);
+
 export function buildRaw(o: { from: string; to: string | string[]; cc?: string[]; bcc?: string[]; subject: string; body: string; inReplyTo?: string | null; references?: string | null; sendId: string }): string {
   const to = typeof o.to === "string" ? [o.to] : o.to;
   // Every address is checked whole, so none can carry a line break into the headers.
-  if (!to.length || ![...to, ...(o.cc ?? []), ...(o.bcc ?? []), o.from].every((a) => isEmail(a) && !/[,;]/.test(a))) throw err(400, "bad_address", "The email address isn't valid.", "Check the reply's to.");
+  if (!to.length || ![...to, ...(o.cc ?? []), ...(o.bcc ?? []), o.from].every(isPlainAddress)) throw err(400, "bad_address", "The email address isn't valid.", "Check the reply's to.");
   const id = (v: string | null | undefined) => (v ? v.replace(/[\r\n]+/g, " ").trim() : "");
   const lines = [`From: ${o.from}`, `To: ${to.join(", ")}`];
   if (o.cc?.length) lines.push(`Cc: ${o.cc.join(", ")}`);

@@ -878,7 +878,11 @@ describe("Gmail: each person's own mailbox in an app (mailboxes)", () => {
     await connectInApp(t.origin, t.agent);
     const { id } = await conn(t.agent);
     await env.DB.prepare("UPDATE connections SET scopes = ? WHERE id = ?").bind(`openid ${READ} ${SEND}`, id).run();
-    if ((rules as typeof SENDS).mailboxes.send) expect((await post(t.origin, t.agent, { action: "send", id })).headers.get("location")).toContain("gmail=sending");
+    if ((rules as typeof SENDS).mailboxes.send) {
+      // Before allowing it, the page says what sending lets the app do.
+      expect(await (await page(t.origin, t.agent)).text()).toContain(`If you allow sending, crm can send email from ${t.agent}: its automations' replies, and emails sent from the app while you use it, to any address.`);
+      expect((await post(t.origin, t.agent, { action: "send", id })).headers.get("location")).toContain("gmail=sending");
+    }
     await tick();
     arrive({ id: "a1", threadId: "ta1", from: "Zillow <leads@zillow.com>", subject: "Lead for 12 Main St", body: "Hi", internalDate: Date.now() + 1000 });
     await tick();
@@ -893,6 +897,8 @@ describe("Gmail: each person's own mailbox in an app (mailboxes)", () => {
     expect(res.status).toBe(200);
     const r = await res.json<Record<string, unknown>>();
     expect(r).toMatchObject({ status: "sent", mailbox: agent, gmailMessageId: "sent-1", gmailThreadId: "ta1", error: null });
+    // Manual rows carry a name no automation can have, so an automation called "manual" can't skip its Send for real switch.
+    expect(await env.DB.prepare("SELECT automation, once_key FROM outbox WHERE id = ?").bind(r.id).first()).toEqual({ automation: "@manual", once_key: "@manual:k-1" });
     expect(g.sent).toHaveLength(1);
     expect(g.sent[0]!.threadId).toBe("ta1");
     const raw = decoded(0);
@@ -943,6 +949,8 @@ describe("Gmail: each person's own mailbox in an app (mailboxes)", () => {
     expect(await code(agent, { ...ok, conversation: "gmail:lead:nobody" })).toBe("not_found");
     expect(await code(agent, { ...ok, conversation: "lead:1" })).toBe("bad_request");
     expect(await code(agent, { ...ok, to: ["a,b@zillow.com"] })).toBe("bad_address");
+    // Only bare addresses: nothing Gmail could read as another mailbox than the one opt-outs and caps check.
+    for (const a of ["a(b)@zillow.com", "a:b@zillow.com", "a\\b@zillow.com", "a@[127.0.0.1]", "a@zillow"]) expect(await code(agent, { ...ok, to: [a] })).toBe("bad_address");
     expect(await code(agent, { ...ok, to: Array.from({ length: 11 }, (_, i) => `p${i}@example.com`) })).toBe("bad_address");
     expect(await code(agent, { ...ok, to: [] })).toBe("bad_address");
     expect(g.sent).toHaveLength(0);

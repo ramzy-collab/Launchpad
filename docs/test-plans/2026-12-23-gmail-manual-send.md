@@ -63,7 +63,7 @@ Before section 3, send one test lead (subject `QA lead N`) to each agent's mailb
 
 | ID | Steps | Expected |
 |---|---|---|
-| `IS-01` | As Agent 2 (sending allowed for this case: on the Gmail page, **Allow sending from qa-agent2@joinax.com**), use **Send as someone else** with Agent 1's lead key. | Refused: `not_allowed` ("You can only save records with your own email in "agent"."). Nothing new in Agent 1's `outbound`. |
+| `IS-01` | As Agent 2 (sending allowed for this case: on the Gmail page, read the line above the button, which says agent-crm can send from the mailbox "emails sent from the app while you use it, to any address", then choose **Allow sending from qa-agent2@joinax.com**), use **Send as someone else** with Agent 1's lead key. | Refused: `not_allowed` ("You can only save records with your own email in "agent"."). Nothing new in Agent 1's `outbound`. |
 | `IS-02` | As Agent 2, send from Agent 2's own lead. | `dry_run`, `mailbox: "qa-agent2@joinax.com"`, never Agent 1's address. |
 | `IS-03` | As Owner, open the app and send from Agent 1's lead. | Refused: `not_connected` (Owner has no mailbox in this app). Owner can't send from Agent 1's mailbox. |
 | `IS-04` | As Viewer, send from any lead (type a key). | Refused: `not_allowed`. |
@@ -77,7 +77,7 @@ Before section 3, send one test lead (subject `QA lead N`) to each agent's mailb
 | ID | Steps | Expected |
 |---|---|---|
 | `ER-01` | As Agent 1, send with To empty. | `bad_address`. |
-| `ER-02` | Send with To `a,b@example.com`. | `bad_address`. |
+| `ER-02` | Send with To `a,b@example.com`, then `a(b)@example.com`, then `a@[127.0.0.1]`. | `bad_address` each time. |
 | `ER-03` | In the console, send to 11 addresses over to and cc. | `bad_address` ("Send to 1 to 10 addresses in all"). |
 | `ER-04` | Send with an empty subject, then with an empty message. | `bad_request`, naming the missing field. |
 | `ER-05` | As Agent 1, on the Gmail page, choose **Stop sending from qa-agent1@joinax.com**. Back in the app, send. | `send_not_allowed`. Allow sending again afterwards. |
