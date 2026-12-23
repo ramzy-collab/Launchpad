@@ -180,6 +180,15 @@ existing "Connect Claude to AXCRM?" page (`/app-authorize/<label>`):
 
 ### 4.6 Manual sends from the app
 
+**As built (phase 2, Dec 23).** `formelab.gmail.send` only: connecting, allowing or stopping
+sending and disconnecting stay on the Formelab page `formelab.gmail.open()` opens (decision M11),
+so there are no `connect` or `disconnect` calls. Migration `0038_gmail_manual_send.sql` adds
+`outbox.recipients` (JSON to, cc, bcc) and `outbox.gmail_thread_id`; manual rows use
+`automation = 'manual'`. The answer has no `messageId`: Gmail replaces the Message-ID we set, so
+phase 3 reads it back with `messages.get` when it needs it for reply linking. Caps and opt-outs
+are checked as the email goes out, so a send over a limit answers `status: "failed"` with the
+reason in `error`; only too many calls in a day (dry runs included) answers `daily_limit`.
+
 A new runtime endpoint behind the SDK. The sender is **always** the signed-in person's own mailbox
 granted to this app; there is no `from` parameter and any sent is rejected.
 
@@ -372,7 +381,7 @@ synthetic joinax.com test mailboxes, `gmail_live_send` off until you approve a c
 |---|---|---|
 | **0. Setup** (no code) | Decisions M1 to M8 made; create 2 or 3 synthetic joinax.com mailboxes and a test AXCRM app with `agent` and `admin` roles | |
 | **1. Member mailboxes** (built Dec 6, 2026; [test plan](/test-plans/2026-12-06-gmail-member-mailboxes)) | `mailboxes` in `formelab.json` (validated at publish); Gmail page on Formelab's origin with the callback relay (4.5); `formelab.gmail.status()` and `.open()`; members may grant their own mailbox (`setGrant`); `mailboxUse` re-checked at grant, poll, run and send; grants dropped when a member is removed; app owner may drop but not send an agent's uncertain email; reconnect email points app users to the app; new message fields, `mailbox_user`, `match.mailbox`; audits `gmail_grant` (member), `gmail_grant_removed`, `gmail_denied` | 1, 2, 9 (reads), 11, 12 |
-| **2. Manual send SDK** | `formelab.gmail.status / connect / disconnect / send`; runtime endpoints; conversation write check; immediate send through `sendOne`; Message-ID recorded; outbound appended to the conversation; caps; audits | 3, 4, 8, 9, 10 |
+| **2. Manual send SDK** (built Dec 23, 2026; [test plan](/test-plans/2026-12-23-gmail-manual-send)) | `formelab.gmail.status / connect / disconnect / send`; runtime endpoints; conversation write check; immediate send through `sendOne`; Message-ID recorded; outbound appended to the conversation; caps; audits | 3, 4, 8, 9, 10 |
 | **3. Cross-mailbox continuity and assignee sends** | `gmail_rfc_ids`; reply detection by Message-ID; `{{conversation}}`; `reply.from: "assignee:..."` with revalidation before send | 5, 6, 7 |
 | **4. Rollout** | Cowork runs the test plans on staging; controlled live test with two synthetic mailboxes and your approval; production behind the flags, AXCRM agents first | all |
 

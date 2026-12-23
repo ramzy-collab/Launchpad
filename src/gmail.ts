@@ -1029,10 +1029,16 @@ function headerValue(v: string): string {
 }
 
 /** A plain-text email as Gmail's raw (base64url RFC 822), threaded by In-Reply-To and References. */
-export function buildRaw(o: { from: string; to: string; subject: string; body: string; inReplyTo?: string | null; references?: string | null; sendId: string }): string {
-  if (!isEmail(o.to) || !isEmail(o.from)) throw err(400, "bad_address", "The email address isn't valid.", "Check the reply's to.");
+export function buildRaw(o: { from: string; to: string | string[]; cc?: string[]; bcc?: string[]; subject: string; body: string; inReplyTo?: string | null; references?: string | null; sendId: string }): string {
+  const to = typeof o.to === "string" ? [o.to] : o.to;
+  // Every address is checked whole, so none can carry a line break into the headers.
+  if (!to.length || ![...to, ...(o.cc ?? []), ...(o.bcc ?? []), o.from].every((a) => isEmail(a) && !/[,;]/.test(a))) throw err(400, "bad_address", "The email address isn't valid.", "Check the reply's to.");
   const id = (v: string | null | undefined) => (v ? v.replace(/[\r\n]+/g, " ").trim() : "");
-  const lines = [`From: ${o.from}`, `To: ${o.to}`, `Subject: ${headerValue(o.subject)}`];
+  const lines = [`From: ${o.from}`, `To: ${to.join(", ")}`];
+  if (o.cc?.length) lines.push(`Cc: ${o.cc.join(", ")}`);
+  // Gmail sends to Bcc and removes the header from what recipients get.
+  if (o.bcc?.length) lines.push(`Bcc: ${o.bcc.join(", ")}`);
+  lines.push(`Subject: ${headerValue(o.subject)}`);
   if (id(o.inReplyTo)) lines.push(`In-Reply-To: ${id(o.inReplyTo)}`, `References: ${`${id(o.references)} ${id(o.inReplyTo)}`.trim()}`);
   lines.push(`X-Formelab-Send-Id: ${o.sendId}`, "MIME-Version: 1.0", 'Content-Type: text/plain; charset="UTF-8"', "Content-Transfer-Encoding: base64", "");
   const body = b64encode(new TextEncoder().encode(o.body)).replace(/.{76}/g, "$&\r\n");

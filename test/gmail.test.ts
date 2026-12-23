@@ -865,6 +865,104 @@ describe("Gmail: each person's own mailbox in an app (mailboxes)", () => {
     expect(await runs(siteId)).toEqual([{ trigger: "gmail.message", status: "skipped", automation: null, error: `No automation matched: it was a new email (gmail.message) in ${agent}` }]);
   });
 
+  // Phase 2: email people send by hand from the app (formelab.gmail.send), always from their own mailbox.
+  const SENDS = { ...RULES, mailboxes: { roles: ["agent"], send: true } };
+  const send = (origin: string, as: string, m: Record<string, unknown>) => call(`${origin}/_api/gmail/send`, { as, mount: "/", method: "POST", json: m });
+  const liveFor = async (...emails: string[]) => {
+    for (const email of emails) await call(`/_api/admin/features/gmail_live_send/users`, { as: OWNER, method: "POST", json: { email } });
+  };
+  const decoded = (i: number) => atob(g.sent[i]!.raw.replace(/-/g, "+").replace(/_/g, "/"));
+  /** An agent with sending allowed and one lead an automation saved from their mailbox (thread ta1). */
+  async function agentWithLead(rules: object = SENDS) {
+    const t = await team(rules);
+    await connectInApp(t.origin, t.agent);
+    const { id } = await conn(t.agent);
+    await env.DB.prepare("UPDATE connections SET scopes = ? WHERE id = ?").bind(`openid ${READ} ${SEND}`, id).run();
+    if ((rules as typeof SENDS).mailboxes.send) expect((await post(t.origin, t.agent, { action: "send", id })).headers.get("location")).toContain("gmail=sending");
+    await tick();
+    arrive({ id: "a1", threadId: "ta1", from: "Zillow <leads@zillow.com>", subject: "Lead for 12 Main St", body: "Hi", internalDate: Date.now() + 1000 });
+    await tick();
+    return { ...t, cid: id, lead: `gmail:lead:${t.agent}:leads@zillow.com` };
+  }
+
+  it("an agent sends by hand from their own mailbox into their lead's thread, once per key", async () => {
+    const { owner, agent, origin, siteId, lead } = await agentWithLead();
+    await liveFor(owner, agent);
+    const m = { key: "k-1", conversation: lead, to: ["Leads@Zillow.com"], cc: ["partner@example.com"], bcc: ["me@joinax.com"], subject: "Re: Lead for 12 Main St", text: "Hi, it's still available.", threadId: "ta1", from: "someone-else@joinax.com" };
+    const res = await send(origin, agent, m);
+    expect(res.status).toBe(200);
+    const r = await res.json<Record<string, unknown>>();
+    expect(r).toMatchObject({ status: "sent", mailbox: agent, gmailMessageId: "sent-1", gmailThreadId: "ta1", error: null });
+    expect(g.sent).toHaveLength(1);
+    expect(g.sent[0]!.threadId).toBe("ta1");
+    const raw = decoded(0);
+    // "from" in the call is ignored: it's always the person's own mailbox.
+    expect(raw).toContain(`From: ${agent}\r\nTo: leads@zillow.com\r\nCc: partner@example.com\r\nBcc: me@joinax.com\r\n`);
+    expect(raw).toContain("In-Reply-To: <a1@mail.example>");
+    // A retry with the same key returns the first result and sends nothing more.
+    expect(await (await send(origin, agent, { ...m, text: "again" })).json()).toEqual(r);
+    expect(g.sent).toHaveLength(1);
+    // The conversation keeps what was sent from it (never the bcc), and the app's activity says so.
+    const rec = JSON.parse((await env.DB.prepare("SELECT value FROM kv WHERE site_id = ? AND key = ?").bind(siteId, lead).first<{ value: string }>())!.value);
+    expect(rec.outbound).toEqual([expect.objectContaining({ id: r.id, from: agent, by: agent, to: ["leads@zillow.com"], cc: ["partner@example.com"], subject: m.subject, text: m.text, status: "sent" })]);
+    expect(JSON.stringify(rec)).not.toContain("me@joinax.com");
+    const line = await env.DB.prepare("SELECT * FROM audit WHERE action = 'gmail_send' AND site_id = ?").bind(siteId).first();
+    const { describeActivity } = await import("../src/audit");
+    expect(describeActivity(line as never)).toBe(`Sent an email from ${agent} to 3 recipients`);
+  });
+
+  it("drafts instead of sending while live sending is off for either person, and drops a thread from another mailbox", async () => {
+    const { owner, agent, origin, lead } = await agentWithLead();
+    await liveFor(agent); // the app's owner is still off
+    const r = await (await send(origin, agent, { key: "k-2", conversation: lead, to: ["leads@zillow.com"], subject: "Hi", text: "Hello", threadId: "someone-elses-thread" })).json<Record<string, unknown>>();
+    expect(r).toMatchObject({ status: "dry_run", gmailMessageId: null, gmailThreadId: null, sentAt: null });
+    expect(g.sent).toHaveLength(0);
+    await liveFor(owner);
+    expect(await (await send(origin, agent, { key: "k-3", conversation: lead, to: ["leads@zillow.com"], subject: "Hi", text: "Hello", threadId: "someone-elses-thread" })).json()).toMatchObject({ status: "sent", gmailThreadId: "t-new" });
+    expect(g.sent[0]!.threadId).toBeUndefined(); // a new thread, not the one it named
+  });
+
+  it("refuses other people's conversations, roles without mailboxes, bad addresses, and after Stop sending", async () => {
+    const { owner, agent, origin, siteId, lead, setRole } = await agentWithLead();
+    await liveFor(owner, agent);
+    const ok = { key: "k", conversation: lead, to: ["leads@zillow.com"], subject: "Hi", text: "Hello" };
+    const code = async (as: string, m: Record<string, unknown>) => (await (await send(origin, as, m)).json<{ error: { code: string } }>()).error?.code;
+    // Another agent, with their own mailbox allowed to send, still can't write Agent 1's lead.
+    const other = `agent2-${uniq()}@joinax.com`;
+    await setRole(other, "agent");
+    await connectInApp(origin, other);
+    const c2 = await conn(other);
+    await env.DB.prepare("UPDATE connections SET scopes = ? WHERE id = ?").bind(`openid ${READ} ${SEND}`, c2.id).run();
+    await post(origin, other, { action: "send", id: c2.id });
+    expect(await code(other, ok)).toBe("not_allowed");
+    // The app's owner has no mailbox here: they can't send as the agent either.
+    expect(await code(owner, ok)).toBe("not_connected");
+    const viewer = `viewer-${uniq()}@joinax.com`;
+    await setRole(viewer, "viewer");
+    expect(await code(viewer, ok)).toBe("not_allowed");
+    expect(await code(agent, { ...ok, conversation: "gmail:lead:nobody" })).toBe("not_found");
+    expect(await code(agent, { ...ok, conversation: "lead:1" })).toBe("bad_request");
+    expect(await code(agent, { ...ok, to: ["a,b@zillow.com"] })).toBe("bad_address");
+    expect(await code(agent, { ...ok, to: Array.from({ length: 11 }, (_, i) => `p${i}@example.com`) })).toBe("bad_address");
+    expect(await code(agent, { ...ok, to: [] })).toBe("bad_address");
+    expect(g.sent).toHaveLength(0);
+    expect(await env.DB.prepare("SELECT count(*) n FROM audit WHERE action = 'gmail_denied' AND site_id = ? AND detail LIKE '%\"send\"%'").bind(siteId).first("n")).toBeGreaterThanOrEqual(2);
+    // Stopping sending on the Gmail page stops it here too.
+    const { cid } = { cid: (await conn(agent)).id };
+    await post(origin, agent, { action: "nosend", id: cid });
+    expect(await code(agent, { ...ok, key: "k-x" })).toBe("send_not_allowed");
+  });
+
+  it("an app that doesn't let its people send refuses, and only the SDK on the app's own origin may call it", async () => {
+    const { agent, origin, lead } = await agentWithLead(RULES);
+    const res = await send(origin, agent, { key: "k", conversation: lead, to: ["leads@zillow.com"], subject: "Hi", text: "Hello" });
+    expect(res.status).toBe(403);
+    expect((await res.json<{ error: { code: string } }>()).error.code).toBe("send_not_allowed");
+    // Without the SDK's header (another site's form or fetch) it's refused before anything else.
+    expect((await call(`${origin}/_api/gmail/send`, { as: agent, method: "POST", json: {} })).status).toBe(400);
+    expect((await call(`${origin}/_api/gmail/send`, { as: agent, mount: "/", method: "POST", headers: { origin: "https://evil.example" }, json: {} })).status).toBe(403);
+  });
+
   it("hides the page when Gmail is off for the app's owner, and leaves the owner's own sign-in alone", async () => {
     const outsider = `nogmail-${uniq()}@joinax.com`;
     const ns = uniq();

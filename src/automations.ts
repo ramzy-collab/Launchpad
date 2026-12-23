@@ -33,7 +33,7 @@ import {
   siteAutomations,
 } from "./gmail";
 import { aiOrigin, appOrigin, siteOrigin } from "./hosts";
-import { kvSet, kvUpdate } from "./kv";
+import { kvGet, kvSet, kvUpdate } from "./kv";
 import { insert as dbInsert, openDb, select as dbSelect, update as dbUpdate, type AppDb, type Caller } from "./appdata/db";
 import { fromText } from "./appdata/schema";
 import { runAction, type Dropped } from "./appdata/actions";
@@ -41,6 +41,7 @@ import { addOptOut, asksToStop, optedOut } from "./appdata/sending";
 import { importHints, importProgress, runImports } from "./gmailimport";
 import { sendNotification } from "./push";
 import { bumpCounter, bumpToday } from "./secrets";
+import { checkWrite, type Rules, type Who } from "./rules";
 import { getSiteById, rulesOfSite, type SiteRow } from "./sites";
 import { escapeHtml, isEmail, normEmail, randomId } from "./util";
 
@@ -62,6 +63,8 @@ export const CAPS = {
   inboundPerMonth: 30_000,
   sendsPerMailboxDay: 100,
   sendsPerRecipientDay: 3,
+  /** Emails a person sends by hand (formelab.gmail.send) to one address a day (decision M4). */
+  manualPerRecipientDay: 20,
   platformRunsPerDay: 20_000,
   platformSendsPerHour: 200,
 };
@@ -625,6 +628,8 @@ interface OutRow {
   send_id: string;
   status: string;
   checks: number;
+  /** Manual sends only: JSON {to, cc, bcc}. */
+  recipients: string | null;
   created_at: number;
   updated_at: number;
 }
@@ -658,6 +663,14 @@ async function processOutbox(s: Session) {
   }
 }
 
+/** The automation name of emails people send by hand (formelab.gmail.send). */
+export const MANUAL = "manual";
+
+const recipientsOf = (o: Pick<OutRow, "recipients" | "to_email">): { to: string[]; cc: string[]; bcc: string[] } => {
+  const r = o.recipients ? (JSON.parse(o.recipients) as { to?: string[]; cc?: string[]; bcc?: string[] }) : {};
+  return { to: r.to?.length ? r.to : [o.to_email], cc: r.cc ?? [], bcc: r.bcc ?? [] };
+};
+
 async function sendOne(s: Session, o: OutRow) {
   const { env, conn } = s;
   const grant = await env.DB.prepare("SELECT can_send FROM connection_grants WHERE connection_id = ? AND site_id = ?").bind(conn.id, o.site_id).first<Grant>();
@@ -666,10 +679,17 @@ async function sendOne(s: Session, o: OutRow) {
     env.DB.prepare("UPDATE outbox SET status = ?, error = ?, lease_until = NULL, updated_at = ? WHERE id = ?").bind(status, error, now(), o.id).run();
   const site = await getSiteById(env, o.site_id);
   const use = site ? await mailboxUse(env, site, conn.owner_email) : { ok: false, send: false };
-  if (!site || setting?.mode !== "live" || !use.ok || !(await liveAllowed(env, conn, grant, site, use.send))) return fail("cancelled", "Sending isn't allowed for this app now");
-  if (await optedOut(env, o.site_id, o.to_email)) return fail("cancelled", "Opted out");
+  // A person's own email has no Send for real switch: live sending (both switches) decides alone.
+  const manual = o.automation === MANUAL;
+  if (!site || (!manual && setting?.mode !== "live") || !use.ok || !(await liveAllowed(env, conn, grant, site, use.send))) return fail("cancelled", "Sending isn't allowed for this app now");
+  const r = manual ? recipientsOf(o) : { to: [o.to_email], cc: [], bcc: [] };
+  const everyone = [...r.to, ...r.cc, ...r.bcc];
+  for (const a of everyone) if (await optedOut(env, o.site_id, a)) return fail("cancelled", "Opted out");
   if ((await bumpToday(env, `gmail-send:${conn.id}`)) > CAPS.sendsPerMailboxDay) return fail("failed", `This mailbox sent ${CAPS.sendsPerMailboxDay} emails today`);
-  if ((await bumpToday(env, `gmail-rcpt:${conn.id}:${o.to_email}`)) > CAPS.sendsPerRecipientDay) return fail("failed", `${CAPS.sendsPerRecipientDay} emails to this person today already`);
+  const perRecipient = manual ? CAPS.manualPerRecipientDay : CAPS.sendsPerRecipientDay;
+  for (const a of everyone) {
+    if ((await bumpToday(env, `gmail-rcpt:${conn.id}:${manual ? "m:" : ""}${a}`)) > perRecipient) return fail("failed", `${perRecipient} emails to ${manual ? a : "this person"} today already`);
+  }
   const hour = Math.floor(now() / (60 * MIN));
   if ((await bumpCounter(env, `gmail-send-hour:${hour}`, (hour + 2) * 60 * MIN)) > CAPS.platformSendsPerHour) return; // stays pending for the next hour
 
@@ -684,9 +704,9 @@ async function sendOne(s: Session, o: OutRow) {
       o.in_reply_to = h.messageId;
       o.refs = h.references;
     }
-    const raw = buildRaw({ from: conn.account_email, to: o.to_email, subject: o.subject, body: o.body, inReplyTo: o.in_reply_to, references: o.refs, sendId: o.send_id });
+    const raw = buildRaw({ from: conn.account_email, ...r, subject: o.subject, body: o.body, inReplyTo: o.in_reply_to, references: o.refs, sendId: o.send_id });
     const sent = await sendRaw(s, raw, o.thread_id);
-    await env.DB.prepare("UPDATE outbox SET status = 'sent', gmail_message_id = ?, lease_until = NULL, error = NULL, updated_at = ? WHERE id = ?").bind(sent.id, now(), o.id).run();
+    await env.DB.prepare("UPDATE outbox SET status = 'sent', gmail_message_id = ?, gmail_thread_id = ?, lease_until = NULL, error = NULL, updated_at = ? WHERE id = ?").bind(sent.id, sent.threadId ?? null, now(), o.id).run();
     // An email that started a new thread (an action's, with no thread given): replies in it are the
     // app's too, so they reach its gmail.reply automations and opt-out detection.
     if (!o.thread_id && sent.threadId) await env.DB.prepare("INSERT OR IGNORE INTO gmail_threads (site_id, connection_id, thread_id, created_at) VALUES (?, ?, ?, ?)").bind(o.site_id, conn.id, sent.threadId, now()).run();
@@ -704,10 +724,132 @@ async function sendOne(s: Session, o: OutRow) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Manual sends (formelab.gmail.send, spec section 4.6): always from the signed-in person's own
+// mailbox for this app. There is no "from": nobody can send as anyone else, the app's owner included.
+// ---------------------------------------------------------------------------
+
+/** At most this many addresses over to, cc and bcc. */
+export const MANUAL_RECIPIENTS_MAX = 10;
+
+const addresses = (v: unknown, field: string): string[] => {
+  if (v === undefined || v === null) return [];
+  const list = typeof v === "string" ? [v] : v;
+  if (!Array.isArray(list) || !list.every((a) => typeof a === "string")) throw err(400, "bad_address", `${field} must be a list of email addresses.`, `Like ${field}: ["lead@example.com"].`);
+  const out = [...new Set(list.map((a) => normEmail(a)))];
+  const bad = out.find((a) => !isEmail(a) || /[,;]/.test(a));
+  if (bad !== undefined) throw err(400, "bad_address", `${JSON.stringify(bad.slice(0, 100))} isn't an email address.`, "Check the address and try again.");
+  return out;
+};
+
+const text = (v: unknown, field: string, max: number, required = true): string => {
+  if (v === undefined && !required) return "";
+  if (typeof v !== "string" || (required && !v.trim())) throw err(400, "bad_request", `${field} is required.`, `Give ${field} as text.`);
+  if (v.length > max) throw err(400, "bad_request", `${field} is longer than ${max} characters.`, "Make it shorter.");
+  return v;
+};
+
+export interface ManualSendResult {
+  id: string;
+  status: string;
+  mailbox: string;
+  gmailMessageId: string | null;
+  gmailThreadId: string | null;
+  sentAt: number | null;
+  error: string | null;
+}
+
+/** Sends (or, with live sending off, drafts) one email from `user`'s own mailbox granted to this app. Idempotent on `key`. */
+export async function manualSend(env: Env, site: SiteRow, user: User, who: Who, rules: Rules | null, body: unknown): Promise<ManualSendResult> {
+  const b = (body && typeof body === "object" ? body : {}) as Record<string, unknown>;
+  const key = text(b.key, "key", 100);
+  const conversation = text(b.conversation, "conversation", 256);
+  if (!conversation.startsWith("gmail:")) throw err(400, "bad_request", "conversation must be a gmail: record of this app.", "Pass the key of the record an automation saved for this conversation.");
+  const to = addresses(b.to, "to");
+  const cc = addresses(b.cc, "cc");
+  const bcc = addresses(b.bcc, "bcc");
+  const count = to.length + cc.length + bcc.length;
+  if (!to.length || count > MANUAL_RECIPIENTS_MAX) throw err(400, "bad_address", `Send to 1 to ${MANUAL_RECIPIENTS_MAX} addresses in all (to, cc and bcc).`, "Give at least one address in to.");
+  const subject = text(b.subject, "subject", 500);
+  const message = text(b.text, "text", 50_000);
+  const threadIn = b.threadId === undefined ? "" : text(b.threadId, "threadId", 64);
+  const where = `${site.namespace}/${site.mount_path}`;
+  const deny = async (reason: string, e: ApiError) => {
+    await audit(env, user.email, "gmail_denied", where, { siteId: site.id, operation: "send", reason });
+    return e;
+  };
+
+  // 1. This person, in this app, with their own mailbox allowed to send.
+  const use = await mailboxUse(env, site, user.email);
+  if (!use.ok) throw await deny("role", err(403, "not_allowed", "You can't send email from this app.", "The app's access rules (\"mailboxes\" in formelab.json) don't list your role."));
+  if (!use.send) throw await deny("no_grant", err(403, "send_not_allowed", "This app doesn't let its people send from their own mailbox.", 'Its owner can allow it with "send": true under "mailboxes" in formelab.json.'));
+  const conn = await env.DB.prepare(
+    `SELECT c.*, g.can_send AS granted FROM connections c JOIN connection_grants g ON g.connection_id = c.id
+      WHERE c.owner_email = ? AND c.provider = 'gmail' AND g.site_id = ? AND g.can_read = 1 ORDER BY c.status = 'active' DESC, c.created_at LIMIT 1`,
+  )
+    .bind(user.email, site.id)
+    .first<ConnRow & { granted: number }>();
+  if (!conn) throw err(409, "not_connected", "Your Gmail isn't connected to this app.", "Call formelab.gmail.open() so the person can connect it.");
+  if (conn.status !== "active") throw err(409, "needs_reconnect", "Your Gmail needs reconnecting.", "Call formelab.gmail.open() so the person can reconnect it.");
+  if (!conn.granted || !canSend(conn)) throw await deny("no_grant", err(403, "send_not_allowed", "Sending isn't allowed from your mailbox for this app yet.", "Call formelab.gmail.open() so the person can choose Allow sending."));
+
+  // 2. A conversation the person may change under the app's rules (so agents only reach their own leads).
+  const record = await kvGet(env, { siteId: site.id }, conversation).catch(() => null);
+  if (!record) throw await deny("conversation", err(404, "not_found", "That conversation isn't in this app.", "Pass the key of a gmail: record you can see."));
+  if (rules) {
+    try {
+      checkWrite(rules, who, conversation, record.value);
+    } catch (e) {
+      throw await deny("conversation", e as ApiError);
+    }
+  } else if (!who.manages) throw await deny("conversation", err(403, "not_allowed", "You can't send from this app.", "Only its owner can, until it has access rules."));
+
+  // 3. Only a thread Formelab saw in this mailbox for this app; otherwise a new thread.
+  const thread = threadIn && (await env.DB.prepare("SELECT 1 FROM gmail_threads WHERE site_id = ? AND connection_id = ? AND thread_id = ?").bind(site.id, conn.id, threadIn).first()) ? threadIn : null;
+
+  // Dry runs never reach sendOne's caps, so calls are counted too: twice the mailbox's daily sends.
+  if ((await bumpToday(env, `gmail-manual:${conn.id}`)) > 2 * CAPS.sendsPerMailboxDay) throw err(429, "daily_limit", "Too many emails from this mailbox today.", "Try again tomorrow.");
+  const live = await liveOn(env, conn, site);
+  const id = randomId("ob_");
+  const at = now();
+  const inserted = await env.DB.prepare(
+    `INSERT OR IGNORE INTO outbox (id, site_id, connection_id, automation, run_id, once_key, to_email, recipients, subject, body, thread_id, send_id, status, created_at, updated_at)
+     VALUES (?1, ?2, ?3, ?4, '', ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13)`,
+  )
+    .bind(id, site.id, conn.id, MANUAL, `manual:${key}`, to[0], JSON.stringify({ to, cc, bcc }), subject, message, thread, randomId("fs_", 24), live ? "pending" : "dry_run", at)
+    .run();
+  const first = !!inserted.meta.changes;
+  if (first && live) {
+    const o = await env.DB.prepare("SELECT * FROM outbox WHERE id = ?").bind(id).first<OutRow>();
+    await sendOne({ env, conn, token: null, calls: 0 }, o!).catch(() => {}); // a rate limit leaves it pending for the next tick
+  }
+  const row = (await env.DB.prepare("SELECT * FROM outbox WHERE site_id = ? AND connection_id = ? AND once_key = ?").bind(site.id, conn.id, `manual:${key}`).first<OutRow & { gmail_message_id: string | null; gmail_thread_id: string | null; error: string | null }>())!;
+  const result: ManualSendResult = {
+    id: row.id,
+    status: row.status,
+    mailbox: conn.account_email,
+    gmailMessageId: row.gmail_message_id,
+    gmailThreadId: row.gmail_thread_id ?? row.thread_id,
+    sentAt: row.status === "sent" ? row.updated_at : null,
+    error: row.error,
+  };
+  if (first) {
+    await audit(env, user.email, "gmail_send", where, { siteId: site.id, account: conn.account_email, kind: "manual", outbox: row.id, recipients: count, status: row.status });
+    // The conversation keeps what was sent from it, for the app to show (the last 100).
+    const entry = { id: row.id, at, from: conn.account_email, by: user.email, to, cc, subject, text: message.slice(0, 2000), status: row.status, gmailThreadId: result.gmailThreadId };
+    await kvUpdate(env, site.id, conversation, (old) => {
+      const v = old && typeof old === "object" && !Array.isArray(old) ? { ...(old as Record<string, unknown>) } : {};
+      v.outbound = [...(Array.isArray(v.outbound) ? v.outbound : []), entry].slice(-APPEND_MAX);
+      return v;
+    }).catch(() => {}); // a full record keeps the email; the outbox has it
+  }
+  return result;
+}
+
 async function housekeeping(env: Env) {
   const old = now() - 30 * DAY;
   await env.DB.batch([
-    env.DB.prepare("UPDATE outbox SET body = NULL WHERE body IS NOT NULL AND updated_at < ? AND status IN ('dry_run', 'sent', 'failed', 'cancelled')").bind(old),
+    env.DB.prepare("UPDATE outbox SET body = NULL, recipients = NULL WHERE body IS NOT NULL AND updated_at < ? AND status IN ('dry_run', 'sent', 'failed', 'cancelled')").bind(old),
     env.DB.prepare("DELETE FROM automation_runs WHERE updated_at < ? AND status IN ('done', 'skipped', 'dead')").bind(old),
     env.DB.prepare("DELETE FROM gmail_messages WHERE created_at < ?").bind(old),
     env.DB.prepare("DELETE FROM usage_daily WHERE day < ?").bind(new Date(now() - 400 * DAY).toISOString().slice(0, 10)),
