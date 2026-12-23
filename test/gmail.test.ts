@@ -488,7 +488,7 @@ describe("Gmail: sending (with the live flag, against the fake Google)", () => {
     expect(o!.status).toBe("dry_run");
     expect(o!.error).toContain("isn't allowed to send from this mailbox. Choose Allow replies.");
     const page = await (await call("/app/connected/gmail", { as: me })).text();
-    expect(page).toContain("the app can't send yet");
+    expect(page).toContain("the app can&#39;t send yet");
     expect(page).toContain("It can't send replies.");
     expect(page).not.toContain("Reads new mail and may send replies");
   });
@@ -826,6 +826,43 @@ describe("Gmail: each person's own mailbox in an app (mailboxes)", () => {
     expect((await status(origin, agent)).liveSending).toBe(false);
     await call(`/_api/admin/features/gmail_live_send/users`, { as: OWNER, method: "POST", json: { email: owner } });
     expect((await status(origin, agent)).liveSending).toBe(true);
+  });
+
+  it("an agent stops sending on its own, and the owner sees per mailbox who can send", async () => {
+    const { owner, agent, origin, siteId } = await team({ ...RULES, mailboxes: { roles: ["agent"], send: true } });
+    await connectInApp(origin, agent);
+    const { id } = await conn(agent);
+    await env.DB.prepare("UPDATE connections SET scopes = ? WHERE id = ?").bind(`openid ${READ} ${SEND}`, id).run();
+    expect((await post(origin, agent, { action: "send", id })).headers.get("location")).toContain("gmail=sending");
+    const { gmailOverview } = await import("../src/automations");
+    const { getUser } = await import("../src/auth");
+    const people = async () => (await gmailOverview(env, (await getUser(env, owner))!)).apps.find((a) => a.id === siteId)!;
+    // Nothing is live yet: the agent's page doesn't promise sending, and the owner sees a dry run for them.
+    expect(await (await page(origin, agent)).text()).toContain("may send (the app's replies are drafts for now, so nothing is sent)");
+    expect(await people()).toMatchObject({ members: true, memberMailboxes: [{ person: agent, send: false }] });
+    for (const email of [owner, agent]) await call(`/_api/admin/features/gmail_live_send/users`, { as: OWNER, method: "POST", json: { email } });
+    await env.DB.prepare("INSERT INTO automation_settings (site_id, name, mode, updated_at) VALUES (?, 'new_lead', 'live', 0)").bind(siteId).run();
+    expect(await (await page(origin, agent)).text()).toContain("used, may send</p>");
+    expect((await people()).memberMailboxes).toEqual([{ person: agent, send: true }]);
+    // Stop sending keeps reading.
+    expect(await (await page(origin, agent)).text()).toContain(`Stop sending from ${agent}`);
+    expect((await post(origin, agent, { action: "nosend", id })).headers.get("location")).toContain("gmail=not_sending");
+    expect(await env.DB.prepare("SELECT can_read, can_send, background FROM connection_grants WHERE connection_id = ? AND site_id = ?").bind(id, siteId).first()).toEqual({ can_read: 1, can_send: 0, background: 1 });
+    expect(await status(origin, agent)).toMatchObject({ status: "active", canSend: false });
+    expect(await (await page(origin, agent)).text()).not.toContain("Stop sending from");
+    expect((await people()).memberMailboxes).toEqual([{ person: agent, send: false }]);
+    const line = await env.DB.prepare("SELECT * FROM audit WHERE action = 'gmail_grant' AND site_id = ? ORDER BY id DESC").bind(siteId).first();
+    const { describeActivity } = await import("../src/audit");
+    expect(describeActivity(line as never)).toBe(`Stopped this app sending from ${agent} (it still handles new email)`);
+  });
+
+  it("a skipped run names the mailbox the unmatched email arrived in", async () => {
+    const { agent, origin, siteId } = await team();
+    await connectInApp(origin, agent);
+    await tick();
+    arrive({ id: "s1", threadId: "ts1", from: "Google <no-reply@accounts.google.com>", subject: "Security alert", body: "x", internalDate: Date.now() + 1000 });
+    await tick();
+    expect(await runs(siteId)).toEqual([{ trigger: "gmail.message", status: "skipped", automation: null, error: `No automation matched: it was a new email (gmail.message) in ${agent}` }]);
   });
 
   it("hides the page when Gmail is off for the app's owner, and leaves the owner's own sign-in alone", async () => {

@@ -100,6 +100,7 @@ Close every app tab before each "send" step.
 | `AT-04` | As Owner, open the app. | Both records (Owner's role reads all). |
 | `AT-05` | As Owner, open `/connected/gmail` in Formelab. | Recent runs show both `new_lead` runs for agent-crm; Emails shows both draft replies as "Dry run, not sent". The agents' mailboxes are **not** listed under Owner's mailboxes. |
 | `AT-06` | Check the Lead sender's inbox and both agents' Sent folders. | No reply arrived; nothing new in Sent. |
+| `AT-07` | From the Lead sender, send Agent 1 an email whose subject doesn't start with "QA lead". Wait 2 minutes. As Owner, open `/connected/gmail`, Recent runs. | One agent-crm run, skipped: "No automation matched: it was a new email (gmail.message) in qa-agent1@joinax.com". No record is saved, no draft reply. |
 
 ## 6. Nobody can use someone else's mailbox
 
@@ -138,6 +139,11 @@ Close every app tab before each "send" step.
 |---|---|---|
 | `LS-01` | Add only Agent 1 to `gmail_live_send`. Agent 1's Gmail status. | `liveSending` false: the app's owner is still off. |
 | `LS-02` | Add Owner to `gmail_live_send` as well. | `liveSending` true for Agent 1. Republish with `"send": true` under `mailboxes`, then continue only if Ramzy approves a real send; otherwise mark the rest Blocked. |
+| `LS-03` | As Agent 1, on the Gmail page, choose **Allow sending from qa-agent1@joinax.com** (Google asks to send email on your behalf). Reload. | "Sending is allowed." While new_lead is still a dry run, the mailbox reads "used, may send (the app's replies are drafts for now, so nothing is sent)", with a **Stop sending from qa-agent1@joinax.com** button. |
+| `LS-04` | As Owner, on `/connected/gmail`, Automations, choose **Send for real** on agent-crm new_lead. Read the confirmation, then confirm. | The confirmation says replies "go out from the mailbox each email arrived in, for people who allowed sending", not "from your mailbox". Afterwards the line reads "replies for real from qa-agent1@joinax.com", and, if Agent 2 is connected without sending, "dry runs for qa-agent2@joinax.com". Agent 1's Gmail page now reads "used, may send". |
+| `LS-05` | Send a test lead to Agent 1. Wait 2 minutes. | One real reply in the thread, from qa-agent1@joinax.com, with the current reply body. `/connected/gmail` Emails shows it as Sent. |
+| `LS-06` | As Agent 1, choose **Stop sending from qa-agent1@joinax.com**. Reload. Send another test lead. | "The app no longer sends from your mailbox. Its replies are drafts again. It still handles new email." The mailbox reads "used". The lead is saved, and its reply is a dry run, not sent. Owner's Automations line reads "dry runs for qa-agent1@joinax.com". agent-crm's activity shows "Stopped this app sending from qa-agent1@joinax.com (it still handles new email)". |
+| `LS-07` | Put things back: Owner chooses **Back to dry run** on new_lead, and removes both people from `gmail_live_send`. | new_lead reads "replies as a dry run". Agent 1's status shows `liveSending` false. |
 
 ## 10. Phone width, keyboard, screen reader, themes
 

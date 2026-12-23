@@ -518,9 +518,16 @@ export async function gmailPage(c: Context<AppEnv>): Promise<Response> {
           const label = isAction ? x.name.slice(7) : x.name;
           const what = isAction ? "emails" : "replies";
           const canReply = o.mailboxes.some((m) => m.canSend && m.grants.some((g) => g.siteId === a.id && g.send));
-          const replies = x.mode !== "live" ? `${what} as a dry run` : !o.liveSending ? `set to send for real, but sending is turned off, so ${what} stay dry runs` : canReply ? `${what} for real` : `set to send for real, but the app can't send yet (see Apps above), so ${what} stay dry runs`;
-          return `<li><span class="cx-app-txt"><strong>${e(a.title)}: ${e(label)}</strong><span>${x.on === "gmail.reply" ? "On replies" : isAction ? "Action, when someone or a job runs it" : "On new emails"}${x.replies ? `, ${replies}` : ""}${x.paused ? ", paused" : ""}${x.failures ? `, ${x.failures} failed in a row` : ""}</span></span>
-          ${x.replies && o.liveSending ? apiBtn(x.mode === "live" ? "Back to dry run" : "Send for real", "PATCH", path, { focus: "mode", aria: `${x.mode === "live" ? "Back to dry run" : "Send for real"}: ${label} in ${a.title}`, body: { mode: x.mode === "live" ? "dry_run" : "live" }, done: "Saved.", ...(x.mode === "live" ? {} : { confirm: [`Send real emails from ${label}?`, `Its ${what} go out from your mailbox from now on.`, "Send for real"] as [string, string, string] }) }) : ""}
+          // Apps with "mailboxes": each email is answered from the mailbox it arrived in, so judge each one.
+          const people = a.memberMailboxes;
+          const sendsFrom = [...(canReply ? ["your mailbox"] : []), ...people.filter((p) => p.send).map((p) => p.person)];
+          const draftsFor = people.filter((p) => !p.send).map((p) => p.person);
+          const perBox = `${sendsFrom.length ? `${what} for real from ${sendsFrom.join(", ")}` : `set to send for real, but no mailbox can send yet, so ${what} stay dry runs`}${draftsFor.length ? `; dry runs for ${draftsFor.join(", ")} (sending not allowed or turned off for them)` : ""}`;
+          const replies =
+            x.mode !== "live" ? `${what} as a dry run` : !o.liveSending ? `set to send for real, but sending is turned off, so ${what} stay dry runs` : a.members ? perBox : canReply ? `${what} for real` : `set to send for real, but the app can't send yet (see Apps above), so ${what} stay dry runs`;
+          const goesOut = a.members ? `Its ${what} go out from the mailbox each email arrived in, for people who allowed sending, from now on.` : `Its ${what} go out from your mailbox from now on.`;
+          return `<li><span class="cx-app-txt"><strong>${e(a.title)}: ${e(label)}</strong><span>${x.on === "gmail.reply" ? "On replies" : isAction ? "Action, when someone or a job runs it" : "On new emails"}${x.replies ? `, ${e(replies)}` : ""}${x.paused ? ", paused" : ""}${x.failures ? `, ${x.failures} failed in a row` : ""}</span></span>
+          ${x.replies && o.liveSending ? apiBtn(x.mode === "live" ? "Back to dry run" : "Send for real", "PATCH", path, { focus: "mode", aria: `${x.mode === "live" ? "Back to dry run" : "Send for real"}: ${label} in ${a.title}`, body: { mode: x.mode === "live" ? "dry_run" : "live" }, done: "Saved.", ...(x.mode === "live" ? {} : { confirm: [`Send real emails from ${label}?`, goesOut, "Send for real"] as [string, string, string] }) }) : ""}
           ${isAction ? "" : apiBtn(x.paused ? "Resume" : "Pause", "PATCH", path, { focus: "pause", aria: `${x.paused ? "Resume" : "Pause"} ${x.name} in ${a.title}`, body: { paused: !x.paused }, done: x.paused ? "Resumed." : "Paused." })}</li>`;
         })
         .join(""),

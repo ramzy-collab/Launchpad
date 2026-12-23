@@ -383,7 +383,8 @@ export async function setGrant(env: Env, user: User, id: string, siteId: string,
   }
   // A mailbox nobody polled starts again from its current point: nothing from the gap is handled.
   if (!wasPolled && g.read && g.background) await env.DB.prepare("UPDATE connections SET history_id = NULL WHERE id = ?").bind(id).run();
-  await audit(env, user.email, "gmail_grant", `${site.namespace}/${site.mount_path}`, { siteId, account: c.account_email, ...g, ...(site.owner_email === user.email ? {} : { member: true }) });
+  const stoppedSending = !!cur?.can_send && !g.send && !!g.read;
+  await audit(env, user.email, "gmail_grant", `${site.namespace}/${site.mount_path}`, { siteId, account: c.account_email, ...g, ...(stoppedSending ? { stoppedSending } : {}), ...(site.owner_email === user.email ? {} : { member: true }) });
   return { ok: true, read: !!g.read, send: !!g.send, background: !!g.background };
 }
 
@@ -426,7 +427,8 @@ async function appView(env: Env, site: SiteRow, user: User) {
     ? await env.DB.prepare(`SELECT g.* FROM connection_grants g JOIN connections c ON c.id = g.connection_id WHERE g.site_id = ? AND c.owner_email = ?`).bind(site.id, user.email).all<Grant>()
     : { results: [] as Grant[] };
   const liveSending = (await flagOnForOwner(env, "gmail_live_send", user.email)) && (await flagOnForOwner(env, "gmail_live_send", site.owner_email));
-  return { use, available, automations, hash, mailboxes, grants, liveSending };
+  const anyLive = liveSending && !!(await env.DB.prepare("SELECT 1 FROM automation_settings WHERE site_id = ? AND mode = 'live'").bind(site.id).first());
+  return { use, available, automations, hash, mailboxes, grants, liveSending, anyLive };
 }
 
 /** Whether Gmail is on for this app (its owner's flag) and someone is signed in (a public link's guests have no mailbox here). */
@@ -484,6 +486,7 @@ const OUTCOMES: Record<string, string> = {
   send_allowed: "Sending is allowed.",
   using: "Done. The app now uses your mailbox.",
   sending: "Done. The app may now send from your mailbox.",
+  not_sending: "The app no longer sends from your mailbox. Its replies are drafts again. It still handles new email.",
   removed: "The app no longer uses your mailbox.",
   disconnected: "Your Gmail is disconnected.",
   denied: "Nothing changed: Google sign-in was cancelled.",
@@ -597,13 +600,14 @@ export async function appGmailPage(c: Context<AppEnv>): Promise<Response> {
   if (!v.liveSending) parts.push(`<p>Replies are drafts for now and aren't sent.</p>`);
   for (const m of v.mailboxes) {
     const g = v.grants.find((x) => x.connection_id === m.id);
-    parts.push(`<p><b>${escapeHtml(m.account_email)}</b>: ${m.status !== "active" ? "needs reconnecting" : !g ? `not used by ${name}` : g.approved_hash !== v.hash ? "the automations changed" : g.can_send ? "used, may send" : "used"}</p>`);
+    parts.push(`<p><b>${escapeHtml(m.account_email)}</b>: ${m.status !== "active" ? "needs reconnecting" : !g ? `not used by ${name}` : g.approved_hash !== v.hash ? "the automations changed" : g.can_send ? (v.anyLive ? "used, may send" : "used, may send (the app's replies are drafts for now, so nothing is sent)") : "used"}</p>`);
     // Each button names the mailbox it acts on, for screen readers and people with several mailboxes.
     const box = m.account_email;
     if (m.status !== "active") parts.push(connectLink(`Reconnect ${box}`, { reconnect: "1" }));
     else if (!g) parts.push(form("use", `Let ${appName(site)} use ${box}`, { id: m.id, approve: v.hash }));
     else if (g.approved_hash !== v.hash) parts.push(form("use", `Approve the changes for ${box}`, { id: m.id, approve: v.hash }));
     else if (v.use.send && !g.can_send) parts.push(canSend(m) ? form("send", `Allow sending from ${box}`, { id: m.id }) : connectLink(`Allow sending from ${box}`, { send: m.id }));
+    if (g?.can_send) parts.push(form("nosend", `Stop sending from ${box}`, { id: m.id }));
     if (g) parts.push(form("remove", `Stop using ${box} in ${appName(site)}`, { id: m.id }));
     parts.push(form("disconnect", `Disconnect ${box}`, { id: m.id }));
   }
@@ -636,6 +640,9 @@ export async function appGmailAction(c: Context<AppEnv>): Promise<Response> {
       case "send":
         await setGrant(c.env, user, id, site.id, { send: true });
         return c.redirect(pageWith(label, ret, "sending"), 303);
+      case "nosend":
+        await setGrant(c.env, user, id, site.id, { send: false });
+        return c.redirect(pageWith(label, ret, "not_sending"), 303);
       case "remove":
         await setGrant(c.env, user, id, site.id, { read: false, send: false, background: false });
         return c.redirect(pageWith(label, ret, "removed"), 303);
