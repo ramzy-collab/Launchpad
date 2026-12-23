@@ -14,7 +14,7 @@ documentation), **repo** (this repository), **unverified**.
 > - **Gmail only, joinax.com only**: a new Internal project, *Formelab Gmail Internal*, with only the
 >   Gmail API and one web client (staging redirect `https://app.formelab-staging.com/connections/gmail/callback`).
 >   `formelab-511505`, Sheets and WorkOS are untouched. No Google billing, Pub/Sub or service accounts.
-> - **Polling, not push**: one shared Cron every minute (`[env.staging.triggers]`, staging only)
+> - **Polling, not push**: one shared Cron every minute (`[triggers]` and `[env.staging.triggers]`; production's cron does nothing until the Gmail secrets are set and the `gmail` flag is on for someone)
 >   polls each mailbox that an app may use in the background, with Gmail's history cursor
 >   (`history.list`, INBOX, up to 5 pages a tick), and a bounded look back (3 days, 100 messages,
 >   deduplicated) if the cursor expires. Section 5.6 (push first) and the Pub/Sub parts of 3, 4 and 8 are deferred.

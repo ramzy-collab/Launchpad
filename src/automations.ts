@@ -33,7 +33,7 @@ import {
   siteAutomations,
 } from "./gmail";
 import { aiOrigin, appOrigin, siteOrigin } from "./hosts";
-import { kvGet, kvSet } from "./kv";
+import { kvSet, kvUpdate } from "./kv";
 import { insert as dbInsert, openDb, select as dbSelect, update as dbUpdate, type AppDb, type Caller } from "./appdata/db";
 import { fromText } from "./appdata/schema";
 import { runAction, type Dropped } from "./appdata/actions";
@@ -536,21 +536,20 @@ async function execute(s: Session, run: RunRow): Promise<Outcome> {
     const save = a.save;
     await step("save", async () => {
       const key = render(save.key, vars).slice(0, 256);
-      let value: Record<string, unknown> = {};
-      if (save.merge || save.append) {
-        try {
-          const old = (await kvGet(env, { siteId: site.id }, key)).value;
-          if (old && typeof old === "object" && !Array.isArray(old)) value = old as Record<string, unknown>;
-        } catch {
-          /* a new record */
+      const fresh = save.value ? (renderValue(save.value, vars) as Record<string, unknown>) : undefined;
+      const items = Object.entries(save.append ?? {}).map(([f, item]) => [f, renderValue(item, vars)] as const);
+      const build = (old: unknown) => {
+        let value: Record<string, unknown> = save.merge || save.append ? (old && typeof old === "object" && !Array.isArray(old) ? { ...(old as Record<string, unknown>) } : {}) : {};
+        if (fresh) value = save.merge ? { ...value, ...fresh } : { ...fresh };
+        for (const [f, item] of items) {
+          const list = Array.isArray(value[f]) ? (value[f] as unknown[]) : [];
+          value[f] = [...list, item].slice(-APPEND_MAX);
         }
-      }
-      if (save.value) value = save.merge ? { ...value, ...(renderValue(save.value, vars) as object) } : (renderValue(save.value, vars) as Record<string, unknown>);
-      for (const [f, item] of Object.entries(save.append ?? {})) {
-        const list = Array.isArray(value[f]) ? (value[f] as unknown[]) : [];
-        value[f] = [...list, renderValue(item, vars)].slice(-APPEND_MAX);
-      }
-      await kvSet(env, { siteId: site.id }, key, JSON.stringify(value));
+        return value;
+      };
+      // merge and append read the stored record, so they write only if nobody changed it meanwhile (B-5).
+      if (save.merge || save.append) await kvUpdate(env, site.id, key, build);
+      else await kvSet(env, { siteId: site.id }, key, JSON.stringify(build(undefined)));
     });
   }
   // Later messages in this thread are replies to this app.
@@ -728,6 +727,41 @@ async function sendingActions(env: Env, site: SiteRow): Promise<string[]> {
   const rules = await rulesOfSite(env, site);
   const actions = rules && "records" in rules ? (rules.actions ?? {}) : {};
   return Object.keys(actions).filter((n) => actions[n]!.do.some((e) => e.email));
+}
+
+/**
+ * One app's automations and how they are doing, for get_app_status on its AI address (backlog E-7):
+ * mode, paused, dead runs in a row, the last run, and the last day's runs by status. No email content.
+ */
+export async function automationHealth(env: Env, site: SiteRow) {
+  const automations = await automationsOf(env, site);
+  const sending = await sendingActions(env, site);
+  const { results: settings } = await env.DB.prepare("SELECT name, mode, paused, failures FROM automation_settings WHERE site_id = ?").bind(site.id).all<{ name: string; mode: string; paused: number; failures: number }>();
+  const st = (n: string) => settings.find((x) => x.name === n);
+  const since = now() - 24 * 3_600_000;
+  const { results: runs } = await env.DB.prepare("SELECT automation, status, COUNT(*) AS n, MAX(updated_at) AS last FROM automation_runs WHERE site_id = ? AND updated_at >= ? GROUP BY automation, status")
+    .bind(site.id, since)
+    .all<{ automation: string | null; status: string; n: number; last: number }>();
+  const last = await env.DB.prepare("SELECT MAX(updated_at) AS at FROM automation_runs WHERE site_id = ?").bind(site.id).first<{ at: number | null }>();
+  const tally = (list: typeof runs) => list.reduce<Record<string, number>>((o, r) => ({ ...o, [r.status]: (o[r.status] ?? 0) + r.n }), {});
+  const day = (name: string) => tally(runs.filter((r) => r.automation === name));
+  return {
+    liveSending: await flagOnForOwner(env, "gmail_live_send", site.owner_email),
+    lastRunAt: last?.at ?? null,
+    /** Every run in the last 24 hours by status, including emails no automation matched (skipped). */
+    lastDay: tally(runs),
+    automations: [
+      ...Object.entries(automations).map(([name, a]) => ({
+        name,
+        on: a.on as string,
+        mode: st(name)?.mode ?? "dry_run",
+        paused: !!st(name)?.paused,
+        deadRunsInARow: st(name)?.failures ?? 0,
+        lastDay: day(name),
+      })),
+      ...sending.map((name) => ({ name: `action:${name}`, on: "action", mode: st(`action:${name}`)?.mode ?? "dry_run", paused: false, deadRunsInARow: 0, lastDay: {} })),
+    ],
+  };
 }
 
 /** Everything /connected/gmail shows: mailboxes, the owner's apps with automations, grants and settings. */

@@ -1,5 +1,7 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
+import STATUS_FIXTURE from "../docs/test-plans/fixtures/app-status/formelab.json";
+import { parseRules } from "../src/rules";
 import { appAt, awayFromMinuteEdge, call, OWNER, PAGE, publishZip, TIMED, uniq } from "./helpers";
 
 // Each app's own address for AI tools, <app-host>/mcp (spec step 5).
@@ -278,6 +280,54 @@ describe("tables on an app's address for AI tools (App Data)", () => {
     // The change is in the app's audit as made through an AI tool.
     const audit = await env.APPDATA_0!.prepare(`SELECT via, client, actor FROM "a_${store.key}" WHERE op = 'update' ORDER BY id DESC LIMIT 1`).first();
     expect(audit).toMatchObject({ via: "ai", client: "Claude", actor: REP });
+    // leads holds a column made from email, so each AI read shows in the app's activity: tool, count, ids, never values (E-10).
+    const reads = await env.DB.prepare("SELECT actor, detail FROM audit WHERE site_id = ? AND action = 'ai_read' ORDER BY id").bind(id).all<{ actor: string; detail: string }>();
+    expect(reads.results.map((r) => ({ actor: r.actor, ...JSON.parse(r.detail) }))).toEqual([
+      { actor: REP, siteId: id, table: "leads", tool: "search_leads", rows: 1, ids: [row.id], client: "Claude" },
+    ]);
+    expect(reads.results[0]!.detail).not.toContain("Ada");
+  });
+
+  it("records AI reads of tables marked audit_reads, and not of others", async () => {
+    await env.DB.prepare("INSERT INTO feature_flags (name, state, updated_at) VALUES ('app_tables', 'on', 0) ON CONFLICT(name) DO UPDATE SET state = 'on'").run();
+    const rules = {
+      default_role: "rep",
+      tables: {
+        notes: { columns: { body: { type: "text" } }, access: { read: { rep: "all" }, create: { rep: "all" } }, audit_reads: true },
+        tags: { columns: { label: { type: "text" } }, access: { read: { rep: "all" }, create: { rep: "all" } } },
+      },
+      mcp: { generic: true },
+    };
+    const { id, origin } = await app(rules as never);
+    const { token } = await connect(origin, REP);
+    const note = (await tool(origin, token, "create_notes", { values: { body: "secret plan" } })).data.row as { id: string };
+    await tool(origin, token, "create_tags", { values: { label: "x" } });
+    await tool(origin, token, "get_notes", { id: note.id });
+    await tool(origin, token, "search_tags", {});
+    const reads = await env.DB.prepare("SELECT detail FROM audit WHERE site_id = ? AND action = 'ai_read'").bind(id).all<{ detail: string }>();
+    expect(reads.results.map((r) => JSON.parse(r.detail).tool)).toEqual(["get_notes"]);
+    expect(reads.results[0]!.detail).not.toContain("secret plan");
+    // audit_reads must be true or false.
+    const ns = uniq();
+    const bad = await publishZip(OWNER, ns, "x", { "index.html": CODE, "formelab.json": JSON.stringify({ ...rules, tables: { notes: { ...rules.tables.notes, audit_reads: "yes" } } }) });
+    expect(await bad.text()).toContain("audit_reads must be true or false");
+  });
+});
+
+describe("activity for changes an app's page makes to its saved data (E-10)", () => {
+  it("records each change and delete by key, never the value, under the person", async () => {
+    const { id, kv } = await app();
+    expect((await kv(REP, "lead:9", { name: "Cy", assignedTo: REP })).status).toBe(200);
+    const origin = (await env.DB.prepare("SELECT host_label FROM sites WHERE id = ?").bind(id).first<{ host_label: string }>())!.host_label;
+    expect((await call(`https://${origin}.example.app/_api/kv/${encodeURIComponent("lead:9")}`, { as: REP, mount: "/", method: "DELETE" })).status).toBe(200);
+    // Refused writes add nothing.
+    expect((await kv(REP, "lead:10", { name: "Di", assignedTo: REP2 })).status).toBe(403);
+    const rows = await env.DB.prepare("SELECT actor, action, detail FROM audit WHERE site_id = ? AND action LIKE 'app_kv_%' ORDER BY id").bind(id).all<{ actor: string; action: string; detail: string }>();
+    expect(rows.results.map((r) => [r.actor, r.action, JSON.parse(r.detail).key])).toEqual([
+      [REP, "app_kv_set", "lead:9"],
+      [REP, "app_kv_delete", "lead:9"],
+    ]);
+    expect(JSON.stringify(rows.results)).not.toContain("Cy");
   });
 });
 
@@ -356,7 +406,7 @@ describe("actions and named queries on an app's address for AI tools", () => {
     expect((await tools(origin, token)).map((t) => t.name).sort()).toEqual(["count_leads", "get_leads", "search_leads"]);
     const generic = await app({ ...RULES, mcp: { generic: true } } as never);
     const { token: t2 } = await connect(generic.origin, OWNER);
-    expect((await tools(generic.origin, t2)).map((t) => t.name).sort()).toEqual(["archive_everything", "count_leads", "create_leads", "delete_leads", "get_leads", "search_leads", "update_lead_stage", "update_leads"]);
+    expect((await tools(generic.origin, t2)).map((t) => t.name).sort()).toEqual(["archive_everything", "count_leads", "create_leads", "delete_leads", "get_app_status", "get_leads", "search_leads", "update_lead_stage", "update_leads"]);
   });
 });
 
@@ -451,5 +501,78 @@ describe("files on an app's address for AI tools (App Files)", () => {
       [REP, "door.png", "Claude"],
       [REP, "notes.csv", "Claude"],
     ]);
+  });
+});
+
+describe("get_app_status on an app's address for AI tools (backlog E-7)", () => {
+  const EDITOR = "status-editor@example.com";
+  it("tells the owner and editors how the app's Gmail automations are doing, and nobody else", async () => {
+    await call("/_api/admin/whoami", { as: REP });
+    expect((await call("/_api/admin/features/gmail/users", { as: OWNER, method: "POST", json: { email: OWNER } })).status).toBe(200);
+    const ns = uniq();
+    const rules = {
+      ...CRM,
+      automations: { new_lead: { on: "gmail.message", match: { from: "zillow\\.com" }, save: { key: "gmail:lead:{{message.thread_id}}", value: { s: "{{message.subject}}" }, merge: true } } },
+    };
+    const res = await publishZip(OWNER, ns, "crm", { "index.html": CODE, "formelab.json": JSON.stringify(rules) }, { allowed_emails: REP, editors: EDITOR, confirm_public: "true" });
+    expect(res.status, await res.clone().text()).toBe(201);
+    const { site } = await res.json<{ site: { id: string } }>();
+    const origin = await appAt(ns, "crm");
+    const t = Date.now();
+    const box = `owner-box-${uniq()}@joinax.com`;
+    const conn = (id: string, owner: string, account: string, status: string) =>
+      env.DB.prepare("INSERT INTO connections (id, owner_email, provider, account_email, scopes, iv, ciphertext, status, last_poll_at, created_at, updated_at) VALUES (?, ?, 'gmail', ?, 'x', 'x', 'x', ?, ?, ?, ?)")
+        .bind(id, owner, account, status, t, t, t)
+        .run();
+    const cid = `c_${uniq()}`, rid = `c_${uniq()}`;
+    await conn(cid, OWNER, box, "active");
+    await conn(rid, REP, `rep-box-${uniq()}@joinax.com`, "needs_reconnect");
+    for (const c of [cid, rid]) await env.DB.prepare("INSERT INTO connection_grants (connection_id, site_id, can_read, can_send, background, created_at, updated_at) VALUES (?, ?, 1, 0, 1, ?, ?)").bind(c, site.id, t, t).run();
+    await env.DB.prepare("INSERT INTO automation_settings (site_id, name, mode, paused, failures, updated_at) VALUES (?, 'new_lead', 'dry_run', 0, 3, ?)").bind(site.id, t).run();
+    for (const [i, status] of ["done", "done", "dead"].entries()) {
+      await env.DB.prepare("INSERT INTO automation_runs (id, site_id, connection_id, message_id, thread_id, trigger, status, automation, next_at, created_at, updated_at) VALUES (?, ?, ?, ?, 'th', 'gmail.message', ?, 'new_lead', 0, ?, ?)")
+        .bind(`r_${uniq()}`, site.id, cid, `m${i}`, status, t, t)
+        .run();
+    }
+
+    const owner = await connect(origin, OWNER);
+    expect((await tools(origin, owner.token)).map((x) => x.name)).toContain("get_app_status");
+    const s = await tool(origin, owner.token, "get_app_status");
+    expect(s.error).toBe(false);
+    expect(s.data).toMatchObject({
+      app: `${ns}/crm`,
+      features: { gmail: true },
+      gmail: {
+        liveSending: false,
+        lastDay: { done: 2, dead: 1 },
+        automations: [{ name: "new_lead", on: "gmail.message", mode: "dry_run", paused: false, deadRunsInARow: 3, lastDay: { done: 2, dead: 1 } }],
+        // Never approved, so new email doesn't reach the automations: the code says why.
+        mailboxes: [{ mailbox: box, status: "active", working: false, problem: "automations_changed", read: true, background: true }],
+        memberMailboxes: { connected: 1, needReconnect: 1 },
+      },
+    });
+    // Nothing that looks like content or a secret.
+    expect(JSON.stringify(s.data)).not.toMatch(/ciphertext|token|subject|zillow/i);
+
+    // An editor sees the same health, but not the owner's mailbox address.
+    const editor = await connect(origin, EDITOR);
+    const e = await tool(origin, editor.token, "get_app_status");
+    expect(e.error).toBe(false);
+    expect((e.data.gmail as { mailboxes: { mailbox: string }[] }).mailboxes[0]!.mailbox).toBe("the owner's mailbox");
+    expect(JSON.stringify(e.data)).not.toContain(box);
+
+    // A rep gets no such tool, and calling it anyway fails.
+    const rep = await connect(origin, REP);
+    expect((await tools(origin, rep.token)).map((x) => x.name)).not.toContain("get_app_status");
+    const r = await rpc(origin, rep.token, "tools/call", { name: "get_app_status", arguments: {} });
+    expect(JSON.stringify(await r.json())).toMatch(/not found|isError/i);
+  });
+});
+
+describe("the Status test fixture (docs/test-plans/2026-12-23-status-and-activity.md)", () => {
+  it("is valid formelab.json, with a table marked audit_reads", () => {
+    const rules = parseRules(new TextEncoder().encode(JSON.stringify(STATUS_FIXTURE))) as { tables: Record<string, { audit_reads?: boolean }> };
+    expect(rules.tables.notes!.audit_reads).toBe(true);
+    expect(rules.tables.tags!.audit_reads).toBeUndefined();
   });
 });

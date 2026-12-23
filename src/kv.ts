@@ -158,6 +158,41 @@ export async function kvSet(env: Env, scope: KvScope, key: string, rawBody: stri
   return { ok: true };
 }
 
+/** Tries before kvUpdate gives up because others keep changing the same key. */
+export const KV_UPDATE_TRIES = 5;
+
+/**
+ * Read-modify-write of one shared key without losing a concurrent change (backlog B-5): reads the
+ * stored text, computes the new value, and writes it only if the stored text is still the same
+ * (or the key is still absent). If someone else wrote in between, it reads again and retries.
+ * `next` gets the old value (undefined for a new key); it may run more than once, so no side effects.
+ */
+export async function kvUpdate(env: Env, siteId: string, key: string, next: (old: unknown) => unknown | Promise<unknown>) {
+  validateKey(key);
+  for (let i = 0; i < KV_UPDATE_TRIES; i++) {
+    const row = await env.DB.prepare("SELECT value FROM kv WHERE site_id = ?1 AND key = ?2").bind(siteId, key).first<{ value: string }>();
+    const serialized = JSON.stringify(await next(row ? (JSON.parse(row.value) as unknown) : undefined));
+    if (new TextEncoder().encode(serialized).length > KV_MAX_VALUE_BYTES) {
+      throw err(413, "value_too_large", "Values can be at most 64 KB of JSON.", "Split the data across several keys, or store less.");
+    }
+    const res = row
+      ? await env.DB.prepare("UPDATE kv SET value = ?3, updated_at = ?4 WHERE site_id = ?1 AND key = ?2 AND value = ?5").bind(siteId, key, serialized, now(), row.value).run()
+      : await env.DB.prepare(
+          `INSERT INTO kv (site_id, key, value, updated_at)
+             SELECT ?1, ?2, ?3, ?4 WHERE (SELECT COUNT(*) FROM kv WHERE site_id = ?1) < ?5
+           ON CONFLICT(site_id, key) DO NOTHING`,
+        )
+          .bind(siteId, key, serialized, now(), KV_MAX_KEYS)
+          .run();
+    if (res.meta.changes) return { ok: true };
+    // A new key that wasn't written: either someone created it first (retry) or the app is full.
+    if (!row && !(await exists(env, { siteId }, key))) {
+      throw err(409, "too_many_keys", `This app already has ${KV_MAX_KEYS} keys.`, "Delete keys you no longer need, or combine small values into one key.");
+    }
+  }
+  throw err(409, "busy", "This record kept changing while it was being saved.", "Try again in a moment.");
+}
+
 export async function kvDelete(env: Env, scope: KvScope, key: string, owned?: OwnedBy) {
   validateKey(key);
   if (!owned) {

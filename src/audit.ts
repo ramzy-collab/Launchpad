@@ -5,7 +5,7 @@ import type { Env } from "./env";
 import { now } from "./env";
 
 /** The activity rows written on every call apps make (not by people changing things), kept for a year. */
-export const HIGH_VOLUME_ACTIONS = ["proxy", "gemini", "sheets", "notify"] as const;
+export const HIGH_VOLUME_ACTIONS = ["proxy", "gemini", "sheets", "notify", "app_kv_set", "app_kv_delete", "ai_read"] as const;
 const HIGH_VOLUME_KEEP_MS = 365 * 86_400_000;
 
 /** Records an action. `detail` must never contain secret values; `detail.siteId` ties it to an app. */
@@ -187,6 +187,12 @@ export function describeActivity(row: AuditRow): string {
       return `Changed "${d.key}" in the app's data, via ${d.client || "an AI tool"}`;
     case "kv_delete":
       return `Deleted "${d.key}" from the app's data, via ${d.client || "an AI tool"}`;
+    case "app_kv_set":
+      return `Changed "${d.key}" in the app's data, in the app`;
+    case "app_kv_delete":
+      return `Deleted "${d.key}" from the app's data, in the app`;
+    case "ai_read":
+      return `Read ${plural(d.rows, `${d.table} row`)} with ${d.tool}, via ${d.client || "an AI tool"}`;
     case "file_upload":
       return `Added the file "${d.name ?? "a file"}" to ${d.table}.${d.column}${d.via === "ai" ? `, via ${d.client || "an AI tool"}` : ""}`;
     case "file_delete":

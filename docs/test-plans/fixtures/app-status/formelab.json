@@ -1,0 +1,30 @@
+{
+  "default_role": "agent",
+  "records": {
+    "lead": { "prefix": "lead:", "fields": ["name", "agent"], "owner_field": "agent", "read": { "agent": "own" }, "write": { "agent": "own" } }
+  },
+  "tables": {
+    "notes": {
+      "owner_column": "agent",
+      "columns": { "agent": { "type": "email" }, "body": { "type": "text", "max": 500 } },
+      "access": { "read": { "agent": "own" }, "create": { "agent": "own" }, "update": { "agent": "own" } },
+      "audit_reads": true
+    },
+    "tags": {
+      "columns": { "label": { "type": "text", "max": 40 } },
+      "access": { "read": { "agent": "all" }, "create": { "agent": "all" } }
+    }
+  },
+  "automations": {
+    "new_lead": {
+      "on": "gmail.message",
+      "match": { "from": "example\\.net" },
+      "save": { "key": "gmail:lead:{{message.thread_id}}", "value": { "subject": "{{message.subject}}" }, "merge": true }
+    },
+    "lead_reply": {
+      "on": "gmail.reply",
+      "save": { "key": "gmail:lead:{{message.thread_id}}", "append": { "replies": { "text": "{{message.snippet}}" } } }
+    }
+  },
+  "mcp": { "generic": true }
+}
