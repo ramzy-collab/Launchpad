@@ -880,7 +880,7 @@ describe("Gmail: each person's own mailbox in an app (mailboxes)", () => {
     await env.DB.prepare("UPDATE connections SET scopes = ? WHERE id = ?").bind(`openid ${READ} ${SEND}`, id).run();
     if ((rules as typeof SENDS).mailboxes.send) {
       // Before allowing it, the page says what sending lets the app do.
-      expect(await (await page(t.origin, t.agent)).text()).toContain(`If you allow sending, crm can send email from ${t.agent}: its automations' replies, and emails sent from the app while you use it, to any address.`);
+      expect(await (await page(t.origin, t.agent)).text()).toContain(`If you allow sending, crm can send email from ${t.agent}, to any address: its automations' replies; emails sent from the app while you use it.`);
       expect((await post(t.origin, t.agent, { action: "send", id })).headers.get("location")).toContain("gmail=sending");
     }
     await tick();
@@ -950,7 +950,7 @@ describe("Gmail: each person's own mailbox in an app (mailboxes)", () => {
     expect(await code(agent, { ...ok, conversation: "lead:1" })).toBe("bad_request");
     expect(await code(agent, { ...ok, to: ["a,b@zillow.com"] })).toBe("bad_address");
     // Only bare addresses: nothing Gmail could read as another mailbox than the one opt-outs and caps check.
-    for (const a of ["a(b)@zillow.com", "a:b@zillow.com", "a\\b@zillow.com", "a@[127.0.0.1]", "a@zillow"]) expect(await code(agent, { ...ok, to: [a] })).toBe("bad_address");
+    for (const a of ["a(b)@zillow.com", "a:b@zillow.com", "a\\b@zillow.com", "a@[127.0.0.1]", "a@zillow", "=?utf-8?q?a=40b.com?=@zillow.com", "a%b.com@zillow.com", "a..b@zillow.com", ".a@zillow.com"]) expect(await code(agent, { ...ok, to: [a] })).toBe("bad_address");
     expect(await code(agent, { ...ok, to: Array.from({ length: 11 }, (_, i) => `p${i}@example.com`) })).toBe("bad_address");
     expect(await code(agent, { ...ok, to: [] })).toBe("bad_address");
     expect(g.sent).toHaveLength(0);

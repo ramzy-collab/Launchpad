@@ -333,12 +333,17 @@ export async function mailboxUse(env: Env, site: SiteRow, email: string): Promis
  * actions that send email and the jobs that run those actions (scheduled jobs spec, section 5).
  * Apps with neither keep the automations-only digest, so existing approvals stay valid.
  */
-export async function approvalHash(env: Env, site: SiteRow): Promise<string> {
+/** The app's actions that send email, and the scheduled jobs that run them (they can send with nobody in the app). */
+async function emailingOf(env: Env, site: SiteRow) {
   const rules = await rulesOfSite(env, site);
   const has = rules && "records" in rules ? rules : null;
-  const automations = has?.automations ?? {};
   const sending = Object.fromEntries(Object.entries(has?.actions ?? {}).filter(([, a]) => a.do.some((e) => e.email)));
   const jobs = Object.fromEntries(Object.entries(has?.jobs ?? {}).filter(([, j]) => Object.hasOwn(sending, j.action)));
+  return { automations: has?.automations ?? {}, sending, jobs };
+}
+
+export async function approvalHash(env: Env, site: SiteRow): Promise<string> {
+  const { automations, sending, jobs } = await emailingOf(env, site);
   if (!Object.keys(sending).length) return automationsHash(automations);
   return automationsHash({ automations, sending, jobs } as unknown as Automations);
 }
@@ -428,7 +433,8 @@ async function appView(env: Env, site: SiteRow, user: User) {
     : { results: [] as Grant[] };
   const liveSending = (await flagOnForOwner(env, "gmail_live_send", user.email)) && (await flagOnForOwner(env, "gmail_live_send", site.owner_email));
   const anyLive = liveSending && !!(await env.DB.prepare("SELECT 1 FROM automation_settings WHERE site_id = ? AND mode = 'live'").bind(site.id).first());
-  return { use, available, automations, hash, mailboxes, grants, liveSending, anyLive };
+  const { sending, jobs } = await emailingOf(env, site);
+  return { use, available, automations, hash, mailboxes, grants, liveSending, anyLive, sendingActions: Object.keys(sending), jobs: Object.keys(jobs) };
 }
 
 /** Whether Gmail is on for this app (its owner's flag) and someone is signed in (a public link's guests have no mailbox here). */
@@ -608,7 +614,12 @@ export async function appGmailPage(c: Context<AppEnv>): Promise<Response> {
     else if (g.approved_hash !== v.hash) parts.push(form("use", `Approve the changes for ${box}`, { id: m.id, approve: v.hash }));
     else if (v.use.send && !g.can_send) {
       // What "Allow sending" lets the app do, before the person chooses it (manual sends come from the app's own code).
-      parts.push(`<p>If you allow sending, ${name} can send email from ${escapeHtml(box)}: its automations' replies, and emails sent from the app while you use it, to any address. You can stop it here at any time.</p>`);
+      const ways = [
+        Object.keys(v.automations).length ? "its automations' replies" : "",
+        v.sendingActions.length ? `emails from its actions (${v.sendingActions.map(escapeHtml).join(", ")}), run by anyone in the app${v.jobs.length ? ` or on a schedule (${v.jobs.map(escapeHtml).join(", ")}), even while you aren't using it` : ""}` : "",
+        "emails sent from the app while you use it",
+      ].filter(Boolean);
+      parts.push(`<p>If you allow sending, ${name} can send email from ${escapeHtml(box)}, to any address: ${ways.join("; ")}. You can stop it here at any time.</p>`);
       parts.push(canSend(m) ? form("send", `Allow sending from ${box}`, { id: m.id }) : connectLink(`Allow sending from ${box}`, { send: m.id }));
     }
     if (g?.can_send) parts.push(form("nosend", `Stop sending from ${box}`, { id: m.id }));
@@ -1034,10 +1045,10 @@ function headerValue(v: string): string {
 
 /** A plain-text email as Gmail's raw (base64url RFC 822), threaded by In-Reply-To and References. */
 /**
- * A bare addr-spec with nothing Gmail could read another way: no comments, quotes, groups, routes or
- * address lists, so the address opt-outs and caps check is the mailbox that receives the email.
+ * A bare address of the characters real mailboxes use: no comments, quotes, groups, routes, address
+ * lists, encoded words (=?...?=) or % routing, so the address opt-outs and caps check is the mailbox that receives the email.
  */
-export const isPlainAddress = (a: string) => a.length <= 254 && /^[a-z0-9.!#$%&*+/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/i.test(a);
+export const isPlainAddress = (a: string) => a.length <= 254 && /^[a-z0-9_+-]+(?:\.[a-z0-9_+-]+)*@[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/i.test(a);
 
 export function buildRaw(o: { from: string; to: string | string[]; cc?: string[]; bcc?: string[]; subject: string; body: string; inReplyTo?: string | null; references?: string | null; sendId: string }): string {
   const to = typeof o.to === "string" ? [o.to] : o.to;
