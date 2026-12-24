@@ -915,6 +915,17 @@ export async function threadHeaders(s: Session, threadId: string): Promise<{ mes
   return { messageId: id, references: refs ? `${refs} ${id}` : id };
 }
 
+/** Whether `threadId` is a thread in this session's own mailbox (Gmail answers 404, or 400 for a malformed id, when not). */
+export async function threadInMailbox(s: Session, threadId: string): Promise<boolean> {
+  try {
+    await api(s, `/threads/${encodeURIComponent(threadId)}?format=minimal`);
+    return true;
+  } catch (e) {
+    if (e instanceof GmailError && (e.status === 404 || e.status === 400)) return false;
+    throw e;
+  }
+}
+
 /** Sends a raw RFC 822 message (base64url), in `threadId` when given. Returns Gmail's message id. */
 export async function sendRaw(s: Session, raw: string, threadId: string | null): Promise<{ id: string; threadId: string }> {
   return api(s, "/messages/send", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(threadId ? { raw, threadId } : { raw }) });

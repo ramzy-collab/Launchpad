@@ -1052,9 +1052,9 @@ give away someone else's mailbox, the app's owner included.
 - `formelab.gmail.send({ key, conversation, to, cc, bcc, subject, text, threadId })` sends an email the person writes in the app, from **their own** mailbox (there is no `from`: nobody can send as someone else). It needs `"send": true` under `"mailboxes"` and the person's **Allow sending** on the Gmail page.
   - `key`: any id the composer keeps across retries (`crypto.randomUUID()`); sending again with the same key returns the first result and sends nothing more.
   - `conversation`: the key of the `gmail:` record it belongs to, which the person must be allowed to change (so with `"agent": "own"`, agents only email from their own leads). The sent email is added to that record's `outbound` list (the last 100, without `bcc`).
-  - `to`, `cc`, `bcc`: lists of addresses, 1 to 10 in all. `threadId` (the record's `thread`) replies in that thread when it's one from this person's mailbox; otherwise a new thread starts.
+  - `to`, `cc`, `bcc`: lists of addresses, 1 to 10 in all. `threadId` (the record's `thread`) replies in that thread when it's one from this person's mailbox (checked with Gmail, so a lead saved before they disconnected and reconnected the same mailbox keeps its thread); otherwise a new thread starts.
   - It returns `{ id, status, mailbox, gmailMessageId, gmailThreadId, sentAt, error }`. `status` is `sent`, `dry_run` (live sending is off: nothing went out), `uncertain` (it may have gone out: never sent again by itself), `pending` (sent within the hour), `failed` or `cancelled`, with `error` saying why (a daily limit: 100 emails a mailbox, 20 to one address).
-  - Errors (`err.code`): `not_connected` or `needs_reconnect` (call `formelab.gmail.open()`), `send_not_allowed`, `not_allowed` (role or conversation), `not_found` (no such conversation), `bad_address`, `daily_limit`.
+  - Errors (`err.code`): `not_connected` or `needs_reconnect` (call `formelab.gmail.open()`), `send_not_allowed`, `not_allowed` (role or conversation), `not_found` (no such conversation), `bad_address`, `daily_limit`, `gmail_unavailable` (Gmail didn't answer and nothing was sent: try again with the same `key`).
 <!-- /flag:gmail -->
 
 ## 5. Patterns

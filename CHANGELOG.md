@@ -2,6 +2,11 @@
 
 Everything that has changed in Formelab, newest first. Shown in the admin panel under Changelog.
 
+## 2026-12-24
+
+- **Sending by hand keeps a lead's thread after a reconnect (Gmail, staging).** From the manual send test run (LS-01): after an agent disconnected and reconnected the same mailbox, `formelab.gmail.send()` started a new conversation for leads saved before the reconnect, because disconnecting forgets the threads Formelab had seen. A thread that isn't on record is now checked with Gmail, using only the sender's own mailbox, and kept when it's theirs, replying to its latest message; a thread of anyone else's mailbox, or of a different mailbox they connect instead, still starts a new one. Dry runs show the thread a real send would use. If Gmail can't answer, the send is refused with `gmail_unavailable` and nothing is saved, so the same `key` can be tried again.
+- **Test plan:** [Sending by hand from your own mailbox](/test-plans/2026-12-23-gmail-manual-send), now 36 browser test cases to hand to Claude Cowork (new: LS-05, LS-06).
+
 ## 2026-12-23
 
 - **Sending by hand from your own mailbox (Gmail, staging).** Apps with `"send": true` under `"mailboxes"` can let people write an email in the app and send it with `formelab.gmail.send()`, always from their own mailbox: there's no "from", so nobody can send as someone else, the app's owner included. Each email belongs to a conversation (a `gmail:` record) the person may change under the app's access rules, so agents only email from their own leads, replies in that lead's thread when it's from their mailbox, and is added to the record's `outbound` list. A retry with the same `key` sends once. Up to 10 addresses over to, cc and bcc; 100 emails a mailbox a day (shared with automation replies) and 20 to one address. With live sending off for either the person or the app's owner, it's a dry run. The app's activity records each send and each refusal. Not on any AI tool's server.
