@@ -2,6 +2,10 @@
 
 Everything that has changed in Formelab, newest first. Shown in the admin panel under Changelog.
 
+## 2026-12-24
+
+- **Fixes from the Tables staging test run.** On an app's page at phone width, the button to add a Gemini key now wraps instead of making the page scroll sideways. Screen readers now read what a publish would remove, not just the first line of that dialog.
+
 ## 2026-12-23
 
 - **Sending by hand from your own mailbox (Gmail, staging).** Apps with `"send": true` under `"mailboxes"` can let people write an email in the app and send it with `formelab.gmail.send()`, always from their own mailbox: there's no "from", so nobody can send as someone else, the app's owner included. Each email belongs to a conversation (a `gmail:` record) the person may change under the app's access rules, so agents only email from their own leads, replies in that lead's thread when it's from their mailbox, and is added to the record's `outbound` list. A retry with the same `key` sends once. Up to 10 addresses over to, cc and bcc; 100 emails a mailbox a day (shared with automation replies) and 20 to one address. With live sending off for either the person or the app's owner, it's a dry run. The app's activity records each send and each refusal. Not on any AI tool's server.

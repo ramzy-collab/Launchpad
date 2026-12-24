@@ -508,7 +508,7 @@ button.cta { border: 0; cursor: pointer; font: inherit; font-weight: 600; }
 .pe { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ps { font-size: .8125rem; color: var(--fl-ink-soft); }
 .role-label { font-size: .875rem; color: var(--fl-ink-soft); padding: 0 10px; }
-.dash main button.update-btn { min-height: 44px; padding: 0 22px; }
+.dash main button.update-btn { min-height: 44px; padding: 8px 22px; max-width: 100%; white-space: normal; }
 .dash main button.update-btn:disabled { cursor: progress; }
 .progress { display: flex; align-items: center; gap: 12px; margin-top: 16px; padding: 14px 16px; border-radius: var(--fl-radius-md); background: var(--fl-accent-soft); color: var(--fl-ink); font-weight: 500; }
 .spin-s { width: 18px; height: 18px; border: 2.5px solid var(--fl-accent); border-right-color: transparent; border-radius: 50%; animation: sp .8s linear infinite; flex: none; }
