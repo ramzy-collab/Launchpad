@@ -148,6 +148,21 @@ conversation key:
   `sendOne` re-reads the conversation record and cancels the send if `assigned_to` changed
   (`Reassigned before sending`) or `grantUsable` fails.
 
+**As built (Dec 24, 2026).** Migration `0039_gmail_continuity.sql`: `gmail_rfc_ids` also keeps
+the mailbox's `thread_id`, so a reply in a handled thread that carries no headers still finds its
+conversation; outbox gains `conversation`, `send_as` and `send_as_field`. Detection by Message-ID
+happens in the run, after the message is fetched (poll has only thread ids): once an app has any
+linked conversation, every new email it could see gets a run, which turns into `gmail.reply` when
+its `In-Reply-To` or `References` match. `reply.from` accepts exactly `"receiving"` or
+`"assignee:{{record.<field>}}"`, checked at publish; `{{record.<field>}}` is the conversation's
+record after the run's save. An assignee reply never falls back to the receiving mailbox: no
+usable mailbox (granted for sending and the background, automations approved, still in a mailbox
+role) means `needs_review`, and the owner's **Send anyway** refuses it. Just before sending,
+`sendOne` checks the row's mailbox is the assignee's, re-reads the record's field, and cancels with
+`Reassigned before sending`. A `gmail.reply` automation may save to `"key": "{{conversation}}"`.
+Not built: appending sent emails to the record's `messages` (manual sends keep `outbound`, phase 2).
+Deleting a person's account deletes the Message-IDs recorded for their mailboxes.
+
 ### 4.5 Agents stay app users; their Gmail page is out of the app's reach
 
 App members are not Formelab users, never need to become one, and are never asked to sign in to
@@ -385,7 +400,7 @@ synthetic joinax.com test mailboxes, `gmail_live_send` off until you approve a c
 | **0. Setup** (no code) | Decisions M1 to M8 made; create 2 or 3 synthetic joinax.com mailboxes and a test AXCRM app with `agent` and `admin` roles | |
 | **1. Member mailboxes** (built Dec 6, 2026; [test plan](/test-plans/2026-12-06-gmail-member-mailboxes)) | `mailboxes` in `formelab.json` (validated at publish); Gmail page on Formelab's origin with the callback relay (4.5); `formelab.gmail.status()` and `.open()`; members may grant their own mailbox (`setGrant`); `mailboxUse` re-checked at grant, poll, run and send; grants dropped when a member is removed; app owner may drop but not send an agent's uncertain email; reconnect email points app users to the app; new message fields, `mailbox_user`, `match.mailbox`; audits `gmail_grant` (member), `gmail_grant_removed`, `gmail_denied` | 1, 2, 9 (reads), 11, 12 |
 | **2. Manual send SDK** (built Dec 23, 2026; [test plan](/test-plans/2026-12-23-gmail-manual-send)) | `formelab.gmail.status / connect / disconnect / send`; runtime endpoints; conversation write check; immediate send through `sendOne`; Message-ID recorded; outbound appended to the conversation; caps; audits | 3, 4, 8, 9, 10 |
-| **3. Cross-mailbox continuity and assignee sends** | `gmail_rfc_ids`; reply detection by Message-ID; `{{conversation}}`; `reply.from: "assignee:..."` with revalidation before send | 5, 6, 7 |
+| **3. Cross-mailbox continuity and assignee sends** (built Dec 24, 2026; [test plan](/test-plans/2026-12-24-gmail-continuity)) | `gmail_rfc_ids`; reply detection by Message-ID; `{{conversation}}`; `reply.from: "assignee:..."` with revalidation before send | 5, 6, 7 |
 | **4. Rollout** | Cowork runs the test plans on staging; controlled live test with two synthetic mailboxes and your approval; production behind the flags, AXCRM agents first | all |
 
 Test focus per phase (detailed in each phase's plan): two agents connect independently; mail to

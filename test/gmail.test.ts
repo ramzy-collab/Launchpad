@@ -20,6 +20,10 @@ interface Msg {
   body: string;
   internalDate?: number;
   labelIds?: string[];
+  /** Only this mailbox sees it (history, messages.get); every mailbox when left out. */
+  mailbox?: string;
+  inReplyTo?: string;
+  references?: string;
 }
 /** The fake mailbox: what Google answers, and what Formelab asked. */
 const g = {
@@ -56,6 +60,8 @@ const msgJson = (m: Msg) => ({
       { name: "To", value: g.account },
       { name: "Subject", value: m.subject },
       { name: "Message-ID", value: `<${m.id}@mail.example>` },
+      ...(m.inReplyTo ? [{ name: "In-Reply-To", value: m.inReplyTo }] : []),
+      ...(m.references ? [{ name: "References", value: m.references }] : []),
     ],
     parts: [{ mimeType: "text/plain", headers: [{ name: "Content-Type", value: "text/plain; charset=UTF-8" }], body: { data: b64u(m.body) } }],
   },
@@ -82,9 +88,9 @@ function mockGoogle() {
       if (p.get("grant_type") === "authorization_code") {
         if (p.get("code") !== "good" || p.get("client_secret") !== "gmail-secret" || !p.get("code_verifier")) return Response.json({ error: "invalid_grant" }, { status: 400 });
         if (p.get("redirect_uri") !== "https://app.example.com/connections/gmail/callback") return Response.json({ error: "redirect_uri_mismatch" }, { status: 400 });
-        return Response.json({ access_token: "at-1", expires_in: g.expiresIn, refresh_token: "rt-1", scope: g.scope, id_token: idToken({ email: g.account, ...(g.hd ? { hd: g.hd } : {}) }) });
+        return Response.json({ access_token: `at-1:${g.account}`, expires_in: g.expiresIn, refresh_token: `rt-1:${g.account}`, scope: g.scope, id_token: idToken({ email: g.account, ...(g.hd ? { hd: g.hd } : {}) }) });
       }
-      if (p.get("grant_type") === "refresh_token") return g.refreshOk ? Response.json({ access_token: "at-2", expires_in: 3600 }) : Response.json({ error: "invalid_grant" }, { status: 400 });
+      if (p.get("grant_type") === "refresh_token") return g.refreshOk ? Response.json({ access_token: `at-2:${(p.get("refresh_token") ?? "").split(":")[1] ?? ""}`, expires_in: 3600 }) : Response.json({ error: "invalid_grant" }, { status: 400 });
     }
     if (url.href === "https://oauth2.googleapis.com/revoke") {
       g.revoked++;
@@ -92,11 +98,14 @@ function mockGoogle() {
     }
     if (url.hostname === "gmail.googleapis.com") {
       const path = url.pathname.replace("/gmail/v1/users/me", "");
+      // Tokens carry the mailbox they were granted for: a message with a mailbox is seen only there.
+      const holder = (req.headers.get("authorization") ?? "").split(":")[1];
+      const sees = (m: Msg) => !m.mailbox || m.mailbox === holder;
       if (path === "/profile") return Response.json({ emailAddress: g.account, historyId: String(g.historyId) });
       if (path === "/history") {
         if (g.historyGone) return Response.json({ error: { code: 404, errors: [{ reason: "notFound" }] } }, { status: 404 });
         const start = Number(url.searchParams.get("startHistoryId"));
-        const items = g.history.filter((h) => Number(h.id) > start);
+        const items = g.history.filter((h) => Number(h.id) > start && sees(h.message));
         return Response.json({ history: items.map((h) => ({ id: h.id, messagesAdded: [{ message: { id: h.message.id, threadId: h.message.threadId, labelIds: ["INBOX"] } }] })), historyId: String(g.historyId) });
       }
       if (path === "/messages/send") {
@@ -125,10 +134,10 @@ function mockGoogle() {
       const id = decodeURIComponent(path.split("/")[2] ?? "");
       if (url.searchParams.get("format") === "metadata") {
         const s = g.sentSearch.find((x) => x.id === id);
-        return Response.json({ id, payload: { headers: s ? [{ name: "X-Formelab-Send-Id", value: s.sendId }] : [] } });
+        return Response.json({ id, payload: { headers: [...(s ? [{ name: "X-Formelab-Send-Id", value: s.sendId }] : []), { name: "Message-ID", value: `<${id}@gmail.example>` }] } });
       }
       const m = g.messages.get(id);
-      if (!m) return Response.json({ error: { code: 404 } }, { status: 404 });
+      if (!m || !sees(m)) return Response.json({ error: { code: 404 } }, { status: 404 });
       return Response.json(msgJson(m));
     }
     return new Response("unexpected", { status: 599 });
@@ -849,9 +858,11 @@ describe("Gmail: each person's own mailbox in an app (mailboxes)", () => {
     const { getUser } = await import("../src/auth");
     const people = async () => (await gmailOverview(env, (await getUser(env, owner))!)).apps.find((a) => a.id === siteId)!;
     // Nothing is live yet: the agent's page doesn't promise sending, and the owner sees a dry run for them.
-    expect(await (await page(origin, agent)).text()).toContain("may send (the app's replies are drafts for now, so nothing is sent)");
+    expect(await (await page(origin, agent)).text()).toContain("may send (nothing is sent for real yet)");
     expect(await people()).toMatchObject({ members: true, memberMailboxes: [{ person: agent, send: false }] });
     for (const email of [owner, agent]) await call(`/_api/admin/features/gmail_live_send/users`, { as: OWNER, method: "POST", json: { email } });
+    // Live sending on but no automation live: emails sent from the app go out, and the page says so (follow-up 7).
+    expect(await (await page(origin, agent)).text()).toContain("may send (emails sent from the app go out; automation replies are drafts for now)");
     await env.DB.prepare("INSERT INTO automation_settings (site_id, name, mode, updated_at) VALUES (?, 'new_lead', 'live', 0)").bind(siteId).run();
     expect(await (await page(origin, agent)).text()).toContain("used, may send</p>");
     expect((await people()).memberMailboxes).toEqual([{ person: agent, send: true }]);
@@ -1039,6 +1050,140 @@ describe("Gmail: each person's own mailbox in an app (mailboxes)", () => {
     // Without the SDK's header (another site's form or fetch) it's refused before anything else.
     expect((await call(`${origin}/_api/gmail/send`, { as: agent, method: "POST", json: {} })).status).toBe(400);
     expect((await call(`${origin}/_api/gmail/send`, { as: agent, mount: "/", method: "POST", headers: { origin: "https://evil.example" }, json: {} })).status).toBe(403);
+  });
+
+  // Phase 3: conversations that continue across mailboxes, and replies from the assigned person's mailbox.
+  const TEAM_RULES = {
+    records: { lead: { prefix: "gmail:lead:", owner_field: "assigned_to", read: { admin: "all", agent: "own" }, write: { admin: "all", agent: "own" } } },
+    mailboxes: { roles: ["agent"], send: true },
+    automations: {
+      new_lead: {
+        on: "gmail.message",
+        match: { from: "zillow\\.com" },
+        save: { key: "gmail:lead:{{mailbox_user}}:{{message.from_email}}", value: { assigned_to: "{{mailbox_user}}" }, merge: true },
+        reply: { body: "Thanks!", once_per: "{{conversation}}", from: "assignee:{{record.assigned_to}}" },
+      },
+      on_reply: {
+        on: "gmail.reply",
+        save: { key: "{{conversation}}", append: { messages: { mailbox: "{{mailbox}}", gmail_id: "{{message.id}}" } } },
+        reply: { body: "Got it.", once_per: "{{conversation}}:{{message.id}}", from: "assignee:{{record.assigned_to}}" },
+      },
+    },
+  };
+  /** An app with two agents, each with their own mailbox sending live, both automations live. */
+  async function twoAgents() {
+    const t = await team(TEAM_RULES);
+    const a = t.agent;
+    const b = `agent-b-${uniq()}@joinax.com`;
+    await t.setRole(b, "agent");
+    const ids: Record<string, string> = {};
+    for (const who of [a, b]) {
+      await connectInApp(t.origin, who);
+      const { id } = await conn(who);
+      await env.DB.prepare("UPDATE connections SET scopes = ? WHERE id = ?").bind(`openid ${READ} ${SEND}`, id).run();
+      expect((await post(t.origin, who, { action: "send", id })).headers.get("location")).toContain("gmail=sending");
+      ids[who] = id;
+    }
+    await liveFor(t.owner, a, b);
+    for (const n of ["new_lead", "on_reply"]) expect((await call(`/_api/admin/gmail/apps/${t.siteId}/automations/${n}`, { as: t.owner, method: "PATCH", json: { mode: "live" } })).status).toBe(200);
+    await tick();
+    const lead = `gmail:lead:${a}:leads@zillow.com`;
+    const record = async () => (await (await call(`${t.origin}/_api/kv/${encodeURIComponent(lead)}`, { as: t.owner, mount: "/" })).json<{ value: Record<string, unknown> }>()).value;
+    const assign = async (to: string) => expect((await call(`${t.origin}/_api/kv/${encodeURIComponent(lead)}`, { as: t.owner, mount: "/", method: "PUT", body: JSON.stringify({ ...(await record()), assigned_to: to }) })).status).toBe(200);
+    const from = (i: number) => /^From: (.*)$/m.exec(decoded(i))?.[1];
+    return { ...t, a, b, ids, lead, record, assign, from };
+  }
+
+  it("a lead's reply to the newly assigned agent continues the same conversation, by Message-ID", async () => {
+    const t = await twoAgents();
+    // B's Gmail page says what the assignee replies let the app do, before B allowed sending.
+    expect(await (await page(t.origin, t.b)).text()).toContain("replies by email from the mailbox of the person the record is assigned to");
+
+    // The lead writes to A: A's record, and A's reply in A's thread.
+    arrive({ id: "a1", threadId: "ta1", from: "Zillow <leads@zillow.com>", subject: "Lead", body: "Hi", mailbox: t.a });
+    await tick();
+    await tick();
+    expect(await t.record()).toMatchObject({ assigned_to: t.a });
+    expect(g.sent).toHaveLength(1);
+    expect(t.from(0)).toBe(t.a);
+    expect(g.sent[0]!.threadId).toBe("ta1");
+
+    // Reassigned to B, who writes from the app: a new thread in B's mailbox, linked to the same conversation.
+    await t.assign(t.b);
+    const r = await (await send(t.origin, t.b, { key: "b-1", conversation: t.lead, to: ["leads@zillow.com"], subject: "Re: Lead", text: "I'm taking over." })).json<Record<string, unknown>>();
+    expect(r).toMatchObject({ status: "sent", mailbox: t.b });
+    const bSent = `<${String(r.gmailMessageId)}@gmail.example>`;
+    expect(await env.DB.prepare("SELECT conversation FROM gmail_rfc_ids WHERE site_id = ? AND rfc_id = ?").bind(t.siteId, bSent).first("conversation")).toBe(t.lead);
+
+    // The lead answers B, in a thread B's mailbox never had: a reply in A's conversation, not a new lead for B.
+    arrive({ id: "b2", threadId: "tb2", from: "Zillow <leads@zillow.com>", subject: "Re: Lead", body: "Great", mailbox: t.b, inReplyTo: bSent, references: `<a1@mail.example> ${bSent}` });
+    await tick();
+    await tick();
+    const run = await env.DB.prepare("SELECT trigger, automation, status FROM automation_runs WHERE site_id = ? AND message_id = 'b2'").bind(t.siteId).first();
+    expect(run).toEqual({ trigger: "gmail.reply", automation: "on_reply", status: "done" });
+    expect(await t.record()).toMatchObject({ assigned_to: t.b, messages: [{ mailbox: t.b, gmail_id: "b2" }] });
+    expect((await call(`${t.origin}/_api/kv/${encodeURIComponent(`gmail:lead:${t.b}:leads@zillow.com`)}`, { as: t.owner, mount: "/" })).status).toBe(404);
+    // A never saw B's email; B answered from B's mailbox, in B's thread.
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM automation_runs WHERE connection_id = ? AND message_id = 'b2'").bind(t.ids[t.a]).first("n")).toBe(0);
+    expect(t.from(g.sent.length - 1)).toBe(t.b);
+    expect(g.sent.at(-1)!.threadId).toBe("tb2");
+
+    // Matching is exact: an email that only looks related is a new email.
+    arrive({ id: "b3", threadId: "tb3", from: "Zillow <leads@zillow.com>", subject: "Re: Lead", body: "Hi again", mailbox: t.b, inReplyTo: "<not-ours@mail.example>" });
+    await tick();
+    expect(await env.DB.prepare("SELECT trigger FROM automation_runs WHERE site_id = ? AND message_id = 'b3'").bind(t.siteId).first("trigger")).toBe("gmail.message");
+  });
+
+  it("an assignee reply goes from the assigned person's own mailbox only, and is dropped if reassigned before sending", async () => {
+    const t = await twoAgents();
+    arrive({ id: "a1", threadId: "ta1", from: "Zillow <leads@zillow.com>", subject: "Lead", body: "Hi", mailbox: t.a });
+    await tick();
+    await tick();
+    await t.assign(t.b);
+    const sent = g.sent.length;
+
+    // The lead writes again in A's thread: the reply goes from B's mailbox, threaded by its headers (Gmail thread
+    // ids belong to one mailbox), never from A's.
+    arrive({ id: "a2", threadId: "ta1", from: "Zillow <leads@zillow.com>", subject: "Re: Lead", body: "Still there?", mailbox: t.a, inReplyTo: "<sent-1@gmail.example>" });
+    await tick();
+    await tick();
+    const row = await env.DB.prepare("SELECT connection_id, send_as, send_as_field, conversation, thread_id, status FROM outbox WHERE site_id = ? AND automation = 'on_reply'").bind(t.siteId).first();
+    expect(row).toEqual({ connection_id: t.ids[t.b], send_as: t.b, send_as_field: "assigned_to", conversation: t.lead, thread_id: null, status: "sent" });
+    expect(g.sent).toHaveLength(sent + 1);
+    expect(t.from(sent)).toBe(t.b);
+    expect(g.sent[sent]!.threadId).toBeUndefined();
+    expect(decoded(sent)).toContain("In-Reply-To: <a2@mail.example>");
+
+    // Reassigned between scheduling and sending: cancelled, nothing sent.
+    await env.DB.prepare(
+      `INSERT INTO outbox (id, site_id, connection_id, automation, run_id, once_key, to_email, subject, body, send_id, status, created_at, updated_at, conversation, send_as, send_as_field)
+       VALUES ('ob_moved', ?, ?, 'on_reply', '', 'on_reply:moved', 'leads@zillow.com', 'Re: Lead', 'Got it.', 'fs_moved', 'pending', ?, ?, ?, ?, 'assigned_to')`,
+    )
+      .bind(t.siteId, t.ids[t.b], Date.now(), Date.now(), t.lead, t.b)
+      .run();
+    await t.assign(t.a);
+    await tick();
+    expect(await env.DB.prepare("SELECT status, error FROM outbox WHERE id = 'ob_moved'").first()).toEqual({ status: "cancelled", error: "Reassigned before sending" });
+    expect(g.sent).toHaveLength(sent + 1);
+
+    // Assigned to someone with no mailbox here: kept for review, and the app's owner can't send it from another mailbox.
+    const nobody = `nobody-${uniq()}@joinax.com`;
+    await t.assign(nobody);
+    arrive({ id: "a3", threadId: "ta1", from: "Zillow <leads@zillow.com>", subject: "Re: Lead", body: "Hello?", mailbox: t.a });
+    await tick();
+    const held = await env.DB.prepare("SELECT id, connection_id, status, error FROM outbox WHERE site_id = ? AND once_key LIKE '%:a3'").bind(t.siteId).first<{ id: string; connection_id: string; status: string; error: string }>();
+    expect(held).toMatchObject({ connection_id: t.ids[t.a], status: "needs_review", error: `Not sent: ${nobody} has no mailbox this app may send from. It is never sent from another mailbox.` });
+    expect((await call(`/_api/admin/gmail/emails/${held!.id}`, { as: t.owner, method: "POST", json: { action: "send" } })).status).toBe(403);
+    await tick();
+    expect(g.sent).toHaveLength(sent + 1);
+  });
+
+  it("checks reply.from when the app is published", async () => {
+    const bad = { ...TEAM_RULES, automations: { x: { ...TEAM_RULES.automations.new_lead, reply: { body: "Hi", once_per: "{{conversation}}", from: "someone@joinax.com" } } } };
+    const t = await team(TEAM_RULES);
+    const res = await publishZip(t.owner, t.ns, "crm", { "index.html": ICON_PAGE("crm"), "formelab.json": JSON.stringify(bad) });
+    expect(res.status).toBe(400);
+    expect((await res.json<{ error: { message: string } }>()).error.message).toContain('reply.from must be "receiving"');
   });
 
   it("hides the page when Gmail is off for the app's owner, and leaves the owner's own sign-in alone", async () => {

@@ -4,7 +4,7 @@
 // machine. All state is in D1: runs retry with backoff and end "dead" after 3 attempts (the dead
 // letters), so no queue is needed at this scale. Email content is never logged or stored by the
 // platform, except a reply's own body in the outbox (purged 30 days after it settles).
-import { type ActionStep, type Automation, type Automations, automationsHash, isTableSave, render, renderValue, type TableSave } from "./automationspec";
+import { type ActionStep, assigneeField, GMAIL_KEY_PREFIX, type Automation, type Automations, automationsHash, isTableSave, render, renderValue, type TableSave } from "./automationspec";
 import { audit } from "./audit";
 import type { Env, User } from "./env";
 import { now } from "./env";
@@ -28,6 +28,7 @@ import {
   messagesSince,
   recover,
   sendRaw,
+  sentMessageId,
   type Session,
   KEPT_THREADS_MS,
   threadHeaders,
@@ -184,6 +185,51 @@ interface Grant {
 }
 
 const automationsOf = siteAutomations;
+
+/** The RFC Message-IDs in a header (Message-ID, In-Reply-To, References), as <id> tokens. */
+const rfcIds = (v: string | null | undefined): string[] => (v ?? "").match(/<[^<>\s]{1,250}>/g) ?? [];
+
+/** Links an email the app handled or sent to its conversation, so replies to it reach any of the app's mailboxes (spec 4.3). */
+async function linkRfc(env: Env, siteId: string, messageId: string | null | undefined, connectionId: string, threadId: string | null, conversation: string | null) {
+  const id = rfcIds(messageId)[0];
+  if (id) await env.DB.prepare("INSERT OR IGNORE INTO gmail_rfc_ids (site_id, rfc_id, connection_id, thread_id, conversation, created_at) VALUES (?, ?, ?, ?, ?, ?)").bind(siteId, id, connectionId, threadId, conversation, now()).run();
+}
+
+/**
+ * The newest conversation an email answers, found by exact Message-ID (In-Reply-To, then References), or null.
+ * `inThread` (a reply in a thread this mailbox handled) also finds one through that thread, for replies without headers.
+ */
+async function linkedConversation(env: Env, siteId: string, mail: Pick<Mail, "inReplyTo" | "references" | "threadId">, inThread: string | null): Promise<{ conversation: string | null } | null> {
+  const ids = [...new Set([...rfcIds(mail.inReplyTo), ...rfcIds(mail.references).slice(-20)])];
+  const byId = ids.length
+    ? await env.DB.prepare(`SELECT conversation FROM gmail_rfc_ids WHERE site_id = ? AND rfc_id IN (${ids.map(() => "?").join(", ")}) ORDER BY created_at DESC LIMIT 1`)
+        .bind(siteId, ...ids)
+        .first<{ conversation: string | null }>()
+    : null;
+  if (byId?.conversation || !inThread) return byId;
+  return (
+    (await env.DB.prepare("SELECT conversation FROM gmail_rfc_ids WHERE site_id = ? AND connection_id = ? AND thread_id = ? AND conversation IS NOT NULL ORDER BY created_at DESC LIMIT 1")
+      .bind(siteId, inThread, mail.threadId)
+      .first<{ conversation: string | null }>()) ?? byId
+  );
+}
+
+/** The person's mailbox this app may send from in the background (granted, approved, usable), for assignee replies (spec 4.4). */
+async function assigneeMailbox(env: Env, site: SiteRow, email: string): Promise<{ conn: ConnRow; grant: Grant } | null> {
+  const { results } = await env.DB.prepare(
+    `SELECT c.*, g.site_id, g.can_read, g.can_send, g.background, g.approved_hash, g.created_at AS grant_created_at FROM connections c
+       JOIN connection_grants g ON g.connection_id = c.id
+     WHERE c.owner_email = ? AND g.site_id = ? AND g.can_send = 1 AND g.background = 1 AND c.status = 'active' ORDER BY g.created_at`,
+  )
+    .bind(email, site.id)
+    .all<ConnRow & Omit<Grant, "created_at"> & { grant_created_at: number }>();
+  if (!results.length || !(await mailboxUse(env, site, email)).ok) return null;
+  for (const r of results) {
+    const grant: Grant = { site_id: r.site_id, can_read: r.can_read, can_send: r.can_send, background: r.background, approved_hash: r.approved_hash, created_at: r.grant_created_at };
+    if (canSend(r) && (await approved(env, site, grant))) return { conn: r, grant };
+  }
+  return null;
+}
 /** Whether the app's automations (and sending actions) are still the ones the owner approved for this mailbox. */
 const approved = async (env: Env, site: SiteRow, g: Pick<Grant, "approved_hash">) => g.approved_hash === (await approvalHash(env, site));
 
@@ -228,8 +274,9 @@ async function poll(s: Session) {
     for (const { site, automations } of sites) {
       const reply = await env.DB.prepare("SELECT 1 FROM gmail_threads WHERE site_id = ? AND connection_id = ? AND thread_id = ?").bind(site.id, conn.id, m.threadId).first();
       const trigger = reply ? "gmail.reply" : "gmail.message";
-      // Replies in the app's own threads always get a run: they may ask to stop (opt-out, below).
-      if (trigger !== "gmail.reply" && !Object.values(automations).some((a) => a.on === trigger)) continue;
+      // Replies in the app's own threads always get a run: they may ask to stop (opt-out, below). So does a new
+      // thread once the app has conversations: the run reads its headers and may find it answers one (spec 4.3).
+      if (trigger !== "gmail.reply" && !Object.values(automations).some((a) => a.on === trigger) && !(await env.DB.prepare("SELECT 1 FROM gmail_rfc_ids WHERE site_id = ? LIMIT 1").bind(site.id).first())) continue;
       if ((await bumpCounter(env, `gmail-runs:${conn.owner_email}:${month()}`, monthEnd())) > CAPS.runsPerMonth) continue;
       if ((await bumpToday(env, "gmail-runs:platform")) > CAPS.platformRunsPerDay) continue;
       await env.DB.prepare(
@@ -502,6 +549,14 @@ async function execute(s: Session, run: RunRow): Promise<Outcome> {
   if (mail.internalDate < Math.max(grant.created_at, conn.created_at)) return { status: "skipped", note: "Arrived before the app had this mailbox" };
   if (mail.fromEmail === conn.account_email || mail.labelIds.includes("SENT")) return { status: "skipped", note: "Sent from this mailbox" };
 
+  // An email in a thread new to this mailbox that answers one the app handled or sent, whatever mailbox that was,
+  // is a reply in that conversation (exact Message-ID only, spec 4.3).
+  const linked = await linkedConversation(env, site.id, mail, run.trigger === "gmail.reply" ? conn.id : null);
+  if (run.trigger === "gmail.message" && linked) {
+    run.trigger = "gmail.reply";
+    await env.DB.prepare("UPDATE automation_runs SET trigger = 'gmail.reply' WHERE id = ?").bind(run.id).run();
+  }
+
   // A reply asking to stop puts the sender on the app's opt-out list (scheduled jobs spec, decision 6).
   if (run.trigger === "gmail.reply" && isEmail(mail.fromEmail) && asksToStop(`${mail.subject}\n${mail.body}`)) {
     await addOptOut(env, site.id, mail.fromEmail, "Replied asking to stop", "formelab:reply");
@@ -531,6 +586,9 @@ async function execute(s: Session, run: RunRow): Promise<Outcome> {
   };
   await env.DB.prepare("UPDATE automation_runs SET progress = ? WHERE id = ?").bind(JSON.stringify({ automation: name, done: [...done] }), run.id).run();
   const vars = varsOf(a, mail, conn.account_email, conn.owner_email);
+  // {{conversation}}: the record a reply answers, else the record this automation saves (its rendered key).
+  const conversation = linked?.conversation ?? (a.save && !isTableSave(a.save) ? render(a.save.key, vars).slice(0, 256) : null);
+  vars.conversation = conversation ?? "";
 
   if (a.action) {
     const act = a.action;
@@ -543,6 +601,8 @@ async function execute(s: Session, run: RunRow): Promise<Outcome> {
     const save = a.save;
     await step("save", async () => {
       const key = render(save.key, vars).slice(0, 256);
+      // {{conversation}} with none known (a reply in a thread from before phase 3): nothing to save into.
+      if (!key.startsWith(GMAIL_KEY_PREFIX)) return;
       const fresh = save.value ? (renderValue(save.value, vars) as Record<string, unknown>) : undefined;
       const items = Object.entries(save.append ?? {}).map(([f, item]) => [f, renderValue(item, vars)] as const);
       const build = (old: unknown) => {
@@ -559,26 +619,45 @@ async function execute(s: Session, run: RunRow): Promise<Outcome> {
       else await kvSet(env, { siteId: site.id }, key, JSON.stringify(build(undefined)));
     });
   }
-  // Later messages in this thread are replies to this app.
+  // Later messages in this thread are replies to this app, and so is any email answering this one (spec 4.3).
   await step("thread", async () => {
     await env.DB.prepare("INSERT OR IGNORE INTO gmail_threads (site_id, connection_id, thread_id, created_at) VALUES (?, ?, ?, ?)").bind(site.id, conn.id, run.thread_id, now()).run();
+    await linkRfc(env, site.id, mail.messageId, conn.id, run.thread_id, conversation);
   });
   if (a.reply) {
     const r = a.reply;
+    const field = assigneeField(r.from);
+    // The conversation's record as it is now (after this run's save), for {{record.<field>}}.
+    if (conversation) vars.record = ((await kvGet(env, { siteId: site.id }, conversation).catch(() => null))?.value as Record<string, unknown> | undefined) ?? {};
     await step("reply", async () => {
       const to = normEmail(r.to ? render(r.to, vars) : mail.replyToEmail);
       if (!isEmail(to) || to === conn.account_email) return;
       const subject = r.subject ? render(r.subject, vars) : /^re:/i.test(mail.subject) ? mail.subject : `Re: ${mail.subject}`;
-      // A live automation that can't send right now still drafts the reply, and says why it wasn't sent.
-      const blocked = setting(name)?.mode === "live" ? await whyNotLive(env, conn, grant, site, (await mailboxUse(env, site, conn.owner_email)).send) : "dry_run";
-      const live = blocked === null;
+      // "assignee:{{record.<field>}}": only that person's own mailbox for this app, never another one (spec 4.4).
+      const sendAs = field ? normEmail(String((vars.record as Record<string, unknown> | undefined)?.[field] ?? "")) : null;
+      // Asked for an assignee: their mailbox or none. The receiving mailbox only when it is theirs, never as a fallback.
+      const from = !field ? { conn, grant } : sendAs === conn.owner_email ? { conn, grant } : isEmail(sendAs ?? "") ? await assigneeMailbox(env, site, sendAs!) : null;
+      let status: string;
+      let error: string | null = null;
+      if (!from) {
+        status = "needs_review";
+        error = `Not sent: ${sendAs || "nobody"} has no mailbox this app may send from. It is never sent from another mailbox.`;
+      } else {
+        // A live automation that can't send right now still drafts the reply, and says why it wasn't sent.
+        const blocked = setting(name)?.mode === "live" ? await whyNotLive(env, from.conn, from.grant, site, (await mailboxUse(env, site, from.conn.owner_email)).send) : "dry_run";
+        status = blocked === null ? "pending" : "dry_run";
+        error = blocked === null || blocked === "dry_run" ? null : blocked;
+      }
+      if (from && to === from.conn.account_email) return;
       const at = now();
-      // once_per makes the reply idempotent: a retry or a second message in the thread adds nothing.
+      // once_per makes the reply idempotent: a retry or a second message in the thread adds nothing. Gmail thread
+      // ids belong to one mailbox: from another mailbox the reply threads by its headers alone.
+      const same = !from || from.conn.id === conn.id;
       await env.DB.prepare(
-        `INSERT OR IGNORE INTO outbox (id, site_id, connection_id, automation, run_id, once_key, to_email, subject, body, thread_id, in_reply_to, refs, send_id, status, created_at, updated_at, error)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?15, ?16)`,
+        `INSERT OR IGNORE INTO outbox (id, site_id, connection_id, automation, run_id, once_key, to_email, subject, body, thread_id, in_reply_to, refs, send_id, status, created_at, updated_at, error, conversation, send_as, send_as_field)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?15, ?16, ?17, ?18, ?19)`,
       )
-        .bind(randomId("ob_"), site.id, conn.id, name, run.id, `${name}:${render(r.once_per, vars)}`.slice(0, 300), to, subject.slice(0, 500), render(r.body, vars), mail.threadId, mail.messageId || null, mail.references || null, randomId("fs_", 24), live ? "pending" : "dry_run", at, live || blocked === "dry_run" ? null : blocked)
+        .bind(randomId("ob_"), site.id, from?.conn.id ?? conn.id, name, run.id, `${name}:${render(r.once_per, vars)}`.slice(0, 300), to, subject.slice(0, 500), render(r.body, vars), same ? mail.threadId : null, mail.messageId || null, mail.references || null, randomId("fs_", 24), status, at, error, conversation, field ? sendAs : null, field)
         .run();
     });
   }
@@ -632,6 +711,11 @@ interface OutRow {
   checks: number;
   /** Manual sends only: JSON {to, cc, bcc}. */
   recipients: string | null;
+  /** The conversation's record key, when known. */
+  conversation: string | null;
+  /** Assignee replies: the person it goes out as, and the record field checked again before sending. */
+  send_as: string | null;
+  send_as_field: string | null;
   created_at: number;
   updated_at: number;
 }
@@ -655,6 +739,7 @@ async function processOutbox(s: Session) {
     const id = await findSent(s, o.to_email, o.created_at, o.send_id);
     if (id) {
       await env.DB.prepare("UPDATE outbox SET status = 'sent', gmail_message_id = ?, checks = checks + 1, error = NULL, updated_at = ? WHERE id = ? AND status = 'uncertain'").bind(id, now(), o.id).run();
+      await linkRfc(env, o.site_id, await sentMessageId(s, id).catch(() => null), conn.id, o.thread_id, o.conversation);
     } else if (now() - o.updated_at >= UNCERTAIN_REVIEW_AFTER) {
       await env.DB.prepare("UPDATE outbox SET status = 'needs_review', checks = checks + 1, error = 'Not found in Sent. Choose whether to send it.', updated_at = ? WHERE id = ? AND status = 'uncertain'")
         .bind(now(), o.id)
@@ -684,6 +769,16 @@ async function sendOne(s: Session, o: OutRow) {
   // A person's own email has no Send for real switch: live sending (both switches) decides alone.
   const manual = o.automation === MANUAL;
   if (!site || (!manual && setting?.mode !== "live") || !use.ok || !(await liveAllowed(env, conn, grant, site, use.send))) return fail("cancelled", "Sending isn't allowed for this app now");
+  if (o.send_as_field) {
+    // Assignee replies (spec 4.4): only from that person's mailbox, still granted in the background with today's
+    // automations approved, and only while the conversation is still assigned to them.
+    if (o.send_as !== conn.owner_email) return fail("cancelled", "Not the assigned person's mailbox");
+    const full = await env.DB.prepare("SELECT * FROM connection_grants WHERE connection_id = ? AND site_id = ?").bind(conn.id, o.site_id).first<Grant>();
+    if (!full?.background || !(await approved(env, site, full))) return fail("cancelled", "The assigned person's mailbox can't send for this app now");
+    const rec = o.conversation ? await kvGet(env, { siteId: o.site_id }, o.conversation).catch(() => null) : null;
+    const now_ = rec?.value && typeof rec.value === "object" ? normEmail(String((rec.value as Record<string, unknown>)[o.send_as_field] ?? "")) : "";
+    if (now_ !== o.send_as) return fail("cancelled", "Reassigned before sending");
+  }
   const r = manual ? recipientsOf(o) : { to: [o.to_email], cc: [], bcc: [] };
   const everyone = [...r.to, ...r.cc, ...r.bcc];
   // What opt-outs and caps check must be exactly the mailbox Gmail delivers to.
@@ -714,6 +809,8 @@ async function sendOne(s: Session, o: OutRow) {
     // An email that started a new thread (an action's, with no thread given): replies in it are the
     // app's too, so they reach its gmail.reply automations and opt-out detection.
     if (!o.thread_id && sent.threadId) await env.DB.prepare("INSERT OR IGNORE INTO gmail_threads (site_id, connection_id, thread_id, created_at) VALUES (?, ?, ?, ?)").bind(o.site_id, conn.id, sent.threadId, now()).run();
+    // Gmail replaced our Message-ID: read the real one, so a reply to it reaches any of the app's mailboxes (spec 4.3).
+    await linkRfc(env, o.site_id, await sentMessageId(s, sent.id).catch(() => null), conn.id, sent.threadId ?? o.thread_id, o.conversation);
     await usage(env, conn.owner_email, o.site_id, { emails: 1 });
   } catch (e) {
     if (!(e instanceof GmailError) || e.status === 0 || e.status >= 500) {
@@ -817,10 +914,10 @@ export async function manualSend(env: Env, site: SiteRow, user: User, who: Who, 
   const id = randomId("ob_");
   const at = now();
   const inserted = await env.DB.prepare(
-    `INSERT OR IGNORE INTO outbox (id, site_id, connection_id, automation, run_id, once_key, to_email, recipients, subject, body, thread_id, send_id, status, created_at, updated_at)
-     VALUES (?1, ?2, ?3, ?4, '', ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13)`,
+    `INSERT OR IGNORE INTO outbox (id, site_id, connection_id, automation, run_id, once_key, to_email, recipients, subject, body, thread_id, send_id, status, created_at, updated_at, conversation)
+     VALUES (?1, ?2, ?3, ?4, '', ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13, ?14)`,
   )
-    .bind(id, site.id, conn.id, MANUAL, `${MANUAL}:${key}`, to[0], JSON.stringify({ to, cc, bcc }), subject, message, thread, randomId("fs_", 24), live ? "pending" : "dry_run", at)
+    .bind(id, site.id, conn.id, MANUAL, `${MANUAL}:${key}`, to[0], JSON.stringify({ to, cc, bcc }), subject, message, thread, randomId("fs_", 24), live ? "pending" : "dry_run", at, conversation)
     .run();
   const first = !!inserted.meta.changes;
   if (first && live) {
@@ -1126,15 +1223,17 @@ export async function listOutbox(env: Env, user: User) {
 /** An email that may or may not have gone out (needs_review): the owner sends it anyway or drops it. */
 export async function resolveEmail(env: Env, user: User, id: string, action: unknown) {
   const o = await env.DB.prepare(
-    "SELECT o.status, o.site_id, c.owner_email AS sender FROM outbox o JOIN sites s ON s.id = o.site_id LEFT JOIN connections c ON c.id = o.connection_id WHERE o.id = ? AND s.owner_email = ?",
+    "SELECT o.status, o.site_id, o.send_as, c.owner_email AS sender FROM outbox o JOIN sites s ON s.id = o.site_id LEFT JOIN connections c ON c.id = o.connection_id WHERE o.id = ? AND s.owner_email = ?",
   )
     .bind(id, user.email)
-    .first<{ status: string; sender: string | null }>();
+    .first<{ status: string; send_as: string | null; sender: string | null }>();
   if (!o) throw err(404, "not_found", "That email isn't in your apps' outbox.", "Open Connected apps → Gmail to see your emails.");
   if (action !== "send" && action !== "cancel") throw err(400, "bad_request", 'action must be "send" or "cancel".', "Send {\"action\": \"cancel\"}.");
   if (o.status !== "needs_review" && !(action === "cancel" && o.status === "pending")) throw err(409, "not_waiting", "That email isn't waiting for you.", "Only emails marked Check needed can be sent or dropped.");
   // From someone else's mailbox (an app member's), the app's owner may only drop it, never send it.
   if (action === "send" && o.sender !== user.email) throw err(403, "not_allowed", "That email would go out from someone else's mailbox.", "Choose Don't send. Only the mailbox's owner can send it.");
+  // An assignee reply never goes out from another mailbox than the assigned person's (spec 4.4).
+  if (action === "send" && o.send_as && o.send_as !== o.sender) throw err(403, "not_allowed", `That email was meant to go out from ${o.send_as}'s mailbox, which can't send for this app.`, "Choose Don't send.");
   if (action === "send" && !(await flagOnForOwner(env, "gmail_live_send", user.email))) throw err(409, "live_send_off", "Sending real emails isn't turned on for your account.", "Choose Don't send instead.");
   await env.DB.prepare("UPDATE outbox SET status = ?, error = NULL, updated_at = ? WHERE id = ? AND status = ?")
     .bind(action === "send" ? "pending" : "cancelled", now(), id, o.status)

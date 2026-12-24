@@ -30,7 +30,8 @@ export interface Automation {
   save?: KvSave | TableSave;
   /** Run one of the app's actions (src/appdata/actions.ts) as "system", with inputs filled from the email. */
   action?: ActionStep;
-  reply?: { body: string; subject?: string; to?: string; once_per: string };
+  /** from: "receiving" (default, the mailbox the email arrived in) or "assignee:{{record.<field>}}". */
+  reply?: { body: string; subject?: string; to?: string; once_per: string; from?: string };
   notify?: { title: string; body?: string; url?: string };
 }
 export type Automations = Record<string, Automation>;
@@ -132,7 +133,9 @@ export function parseAutomations(v: unknown): Automations {
       } else {
         onlyKeys(s, `${w}.save`, ["key", "value", "merge", "append"]);
         template(s.key, `${w}.save.key`);
-        if (!(s.key as string).startsWith(GMAIL_KEY_PREFIX)) throw bad(`${w}.save.key must start with "${GMAIL_KEY_PREFIX}": records made from email are kept apart (AI tools can't read them).`);
+        // A reply may save to the conversation it answers, always a gmail: record (an automation's key or a manual send's).
+        const intoConversation = a.on === "gmail.reply" && /^\{\{\s*conversation\s*\}\}$/.test(s.key as string);
+        if (!intoConversation && !(s.key as string).startsWith(GMAIL_KEY_PREFIX)) throw bad(`${w}.save.key must start with "${GMAIL_KEY_PREFIX}": records made from email are kept apart (AI tools can't read them).`);
         if (s.value !== undefined) valueTemplate(s.value, `${w}.save.value`);
         if (s.merge !== undefined && typeof s.merge !== "boolean") throw bad(`${w}.save.merge must be true or false.`);
         if (s.append !== undefined) {
@@ -159,7 +162,9 @@ export function parseAutomations(v: unknown): Automations {
     if (a.reply !== undefined) {
       const r = a.reply;
       if (!isObject(r)) throw bad(`${w}.reply must be an object, like {"body": "Hi {{name}}...", "once_per": "{{message.thread_id}}"}.`);
-      onlyKeys(r, `${w}.reply`, ["body", "subject", "to", "once_per"]);
+      onlyKeys(r, `${w}.reply`, ["body", "subject", "to", "once_per", "from"]);
+      if (r.from !== undefined && r.from !== "receiving" && !assigneeField(r.from))
+        throw bad(`${w}.reply.from must be "receiving" (the mailbox the email arrived in) or "assignee:{{record.<field>}}" (the mailbox of the person named in that field of the conversation's record).`);
       template(r.body, `${w}.reply.body`);
       template(r.subject, `${w}.reply.subject`, false);
       template(r.to, `${w}.reply.to`, false);
@@ -178,6 +183,11 @@ export function parseAutomations(v: unknown): Automations {
 }
 
 /** Fills {{name}} and {{message.subject}} placeholders; unknown names become "". */
+/** The record field a reply's "from": "assignee:{{record.<field>}}" names, or null. */
+export function assigneeField(from: unknown): string | null {
+  return typeof from === "string" ? (/^assignee:\{\{\s*record\.([a-z][a-z0-9_]{0,63})\s*\}\}$/i.exec(from)?.[1] ?? null) : null;
+}
+
 export function render(t: string, vars: Record<string, unknown>): string {
   return t.replace(/\{\{\s*([a-z][a-z0-9_]*(?:\.[a-z0-9_]+)?)\s*\}\}/gi, (_, path: string) => {
     let v: unknown = vars;

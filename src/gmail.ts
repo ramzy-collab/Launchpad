@@ -20,7 +20,7 @@ import { safeReturn } from "./login";
 import { notFoundPage, plainPage } from "./serve";
 import { decryptSecret, encryptSecret } from "./secrets";
 import { cookieHeader, readCookie } from "./session";
-import { automationsHash, type Automations } from "./automationspec";
+import { assigneeField, automationsHash, type Automations } from "./automationspec";
 import { getNamespace, getSiteByHostLabel, getSiteById, rulesOfSite, type SiteRow } from "./sites";
 import { cancelImport, describeImport, IMPORT, importGoing, importHints, isoDay, listImports, setImportPaused, startCheck, startImport, undoImport } from "./gmailimport";
 import { b64decode, b64encode, b64url, base32, escapeHtml, isEmail, normEmail, randomBytes, randomId, sha256Hex } from "./util";
@@ -312,7 +312,10 @@ export async function disconnectMailbox(env: Env, user: User, id: string): Promi
 
 /** On account deletion: every mailbox revoked and forgotten. */
 export async function disconnectAll(env: Env, email: string) {
-  for (const c of await listMailboxes(env, email)) await disconnectMailbox(env, { email, name: null, isAdmin: false, active: true }, c.id).catch(() => {});
+  for (const c of await listMailboxes(env, email)) {
+    await disconnectMailbox(env, { email, name: null, isAdmin: false, active: true }, c.id).catch(() => {});
+    await env.DB.prepare("DELETE FROM gmail_rfc_ids WHERE connection_id = ?").bind(c.id).run();
+  }
   // A deleted account keeps nothing for a reconnect that can't come.
   const prefix = keptThreads(email, "");
   await env.DB.prepare("DELETE FROM gmail_threads WHERE substr(connection_id, 1, ?) = ?").bind(prefix.length, prefix).run();
@@ -612,14 +615,18 @@ export async function appGmailPage(c: Context<AppEnv>): Promise<Response> {
       .map(([k, x]) => `<input type="hidden" name="${k}" value="${escapeHtml(x)}">`)
       .join("")}<button>${escapeHtml(label)}</button></form>`;
   const what = Object.entries(v.automations).map(([n, a]) => {
-    const steps = [a.save ? "saves a record" : "", a.reply ? "replies by email" : "", a.notify ? "sends a notification" : ""].filter(Boolean).join(", ");
+    const steps = [a.save ? "saves a record" : "", a.reply ? (assigneeField(a.reply.from) ? "replies by email from the mailbox of the person the record is assigned to" : "replies by email") : "", a.notify ? "sends a notification" : ""].filter(Boolean).join(", ");
     return `<li><b>${escapeHtml(n)}</b>: on ${a.on === "gmail.reply" ? "replies" : "new email"}${steps ? `, ${steps}` : ""}</li>`;
   });
   for (const n of v.sendingActions) what.push(`<li><b>${escapeHtml(n)}</b>: an action that sends email, run by anyone in the app</li>`);
   for (const n of v.jobs) what.push(`<li><b>${escapeHtml(n)}</b>: a scheduled job that runs an action that sends email, with nobody in the app</li>`);
   // Every way the app can send from a mailbox, shown before any button that lets it (Allow sending, or approving changes while sending is allowed).
   const ways = [
-    Object.keys(v.automations).length ? "its automations' replies" : "",
+    Object.keys(v.automations).length
+      ? Object.values(v.automations).some((a) => assigneeField(a.reply?.from))
+        ? "its automations' replies, including replies to email that reached someone else's mailbox when the record is assigned to you"
+        : "its automations' replies"
+      : "",
     v.sendingActions.length ? `emails from its actions (${v.sendingActions.map(escapeHtml).join(", ")}), run by anyone in the app${v.jobs.length ? ` or on a schedule (${v.jobs.map(escapeHtml).join(", ")}), even while you aren't using it` : ""}` : "",
     "emails sent from the app while you use it",
   ].filter(Boolean);
@@ -627,10 +634,16 @@ export async function appGmailPage(c: Context<AppEnv>): Promise<Response> {
   const parts: string[] = [];
   if (notice) parts.push(`<p role="status"><b>${escapeHtml(notice)}</b></p>`);
   if (what.length) parts.push(`<p>When you let ${name} use your mailbox, it handles new email like this:</p><ul>${what.join("")}</ul>`);
-  if (!v.liveSending) parts.push(`<p>Replies are drafts for now and aren't sent.</p>`);
+  if (!v.liveSending) parts.push(`<p>Nothing is sent for real yet: replies and emails sent from the app are drafts.</p>`);
   for (const m of v.mailboxes) {
     const g = v.grants.find((x) => x.connection_id === m.id);
-    parts.push(`<p><b>${escapeHtml(m.account_email)}</b>: ${m.status !== "active" ? "needs reconnecting" : !g ? `not used by ${name}` : g.approved_hash !== v.hash ? "the automations changed" : g.can_send ? (v.anyLive ? "used, may send" : "used, may send (the app's replies are drafts for now, so nothing is sent)") : "used"}</p>`);
+    parts.push(`<p><b>${escapeHtml(m.account_email)}</b>: ${m.status !== "active" ? "needs reconnecting" : !g ? `not used by ${name}` : g.approved_hash !== v.hash ? "the automations changed" : g.can_send
+              ? v.anyLive
+                ? "used, may send"
+                : v.liveSending
+                  ? "used, may send (emails sent from the app go out; automation replies are drafts for now)"
+                  : "used, may send (nothing is sent for real yet)"
+              : "used"}</p>`);
     // Each button names the mailbox it acts on, for screen readers and people with several mailboxes.
     const box = m.account_email;
     if (m.status !== "active") parts.push(connectLink(`Reconnect ${box}`, { reconnect: "1" }));
@@ -928,6 +941,12 @@ export async function threadHeaders(s: Session, threadId: string): Promise<{ mes
   if (!id) return { messageId: null, references: null };
   const refs = header("references");
   return { messageId: id, references: refs ? `${refs} ${id}` : id };
+}
+
+/** The Message-ID Gmail gave an email it sent (it replaces ours), or null. */
+export async function sentMessageId(s: Session, id: string): Promise<string | null> {
+  const m = await api<{ payload?: Part }>(s, `/messages/${encodeURIComponent(id)}?format=metadata&metadataHeaders=Message-ID`);
+  return header(m.payload, "message-id").trim() || null;
 }
 
 /** Sends a raw RFC 822 message (base64url), in `threadId` when given. Returns Gmail's message id. */
