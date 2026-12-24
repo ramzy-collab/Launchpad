@@ -103,6 +103,8 @@ Before section 3, send one test lead (subject `QA lead N`) to each agent's mailb
 | `LS-01` | Add Agent 1 and Owner to `gmail_live_send`. As Agent 1, under the lead from section 2, send to `you+lead1@gmail.com`. | `status: "sent"`, a `gmailMessageId`, `gmailThreadId` equal to the lead's `thread`. The Lead sender gets one email from `qa-agent1@joinax.com`, in the same conversation as the lead they sent. |
 | `LS-02` | Choose **Send** again on the same form (same key). | The same result; the Lead sender gets nothing more. |
 | `LS-03` | The Lead sender replies to that email. Wait 2 minutes. As Owner, open `/connected/gmail`, Recent runs. | The reply arrives as a `gmail.reply` run for agent-crm in qa-agent1's mailbox. |
+| `LS-05` | Still live. As Agent 1, on the Gmail page, **Disconnect qa-agent1@joinax.com**, then **Connect Gmail** with the same account and **Allow sending** again. In the app, under the lead from LS-01 (saved before the reconnect), choose **New email** and send to `you+lead1@gmail.com`. | `status: "sent"`, `gmailThreadId` equal to the lead's `thread`; the Lead sender gets it in the same conversation as LS-01. (Before the Dec 24 fix it started a new conversation.) |
+| `LS-06` | Still as Agent 1, in **Send as someone else**, type Agent 1's lead key and To `you+lead1@gmail.com`, and send. That box passes no thread. | A new conversation (`gmailThreadId` not the lead's `thread`). |
 | `LS-04` | Put things back: remove Agent 1 and Owner from `gmail_live_send`. | Agent 1's Gmail status shows `liveSending` false. |
 
 ## 8. Regression checks

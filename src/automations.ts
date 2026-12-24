@@ -29,6 +29,7 @@ import {
   recover,
   sendRaw,
   type Session,
+  KEPT_THREADS_MS,
   threadHeaders,
   approvalHash,
   siteAutomations,
@@ -855,6 +856,7 @@ async function housekeeping(env: Env) {
     env.DB.prepare("UPDATE outbox SET body = NULL, recipients = NULL WHERE body IS NOT NULL AND updated_at < ? AND status IN ('dry_run', 'sent', 'failed', 'cancelled')").bind(old),
     env.DB.prepare("DELETE FROM automation_runs WHERE updated_at < ? AND status IN ('done', 'skipped', 'dead')").bind(old),
     env.DB.prepare("DELETE FROM gmail_messages WHERE created_at < ?").bind(old),
+    env.DB.prepare("DELETE FROM gmail_threads WHERE connection_id LIKE 'gone:%' AND created_at < ?").bind(now() - KEPT_THREADS_MS),
     env.DB.prepare("DELETE FROM usage_daily WHERE day < ?").bind(new Date(now() - 400 * DAY).toISOString().slice(0, 10)),
   ]);
 }
