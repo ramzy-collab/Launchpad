@@ -378,11 +378,11 @@ const ACCESS_DIALOGS = `<dialog id="dlg-rules" class="howto-dialog" aria-labelle
     <div class="dialog-actions"><button type="button" class="secondary" data-close>Cancel</button><button type="button" data-public-go>Publish anyway</button></div>
   </div>
 </dialog>
-<dialog id="dlg-schema" class="howto-dialog confirm" aria-labelledby="dlg-schema-title" aria-describedby="dlg-schema-text">
+<dialog id="dlg-schema" class="howto-dialog confirm" aria-labelledby="dlg-schema-title" aria-describedby="dlg-schema-text dlg-schema-lost">
   <div class="howto">
     <h2 id="dlg-schema-title">This publish removes data</h2>
     <p id="dlg-schema-text">The new formelab.json no longer has:</p>
-    <ul data-schema-lost></ul>
+    <ul id="dlg-schema-lost" data-schema-lost></ul>
     <p>Removed data is kept for 30 days. Publishing the old formelab.json again within that time brings it back.</p>
     <div class="dialog-actions"><button type="button" class="secondary" data-close>Cancel</button><button type="button" data-schema-go>Remove and publish</button></div>
   </div>

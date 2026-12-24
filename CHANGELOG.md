@@ -6,6 +6,7 @@ Everything that has changed in Formelab, newest first. Shown in the admin panel 
 
 - **Sending by hand keeps a lead's thread after a reconnect (Gmail, staging).** From the manual send test run (LS-01): after an agent disconnected and reconnected the same mailbox, `formelab.gmail.send()` started a new conversation for leads saved before the reconnect, because disconnecting forgot which threads each app had handled. Now a disconnect keeps those thread ids (never content) for 90 days, and the same person reconnecting the same Google account gets them back: sends from old leads reply in their thread, and replies in old threads start the app's reply automations again. A different account, or a thread the app never handled, even one in the person's own mailbox, still starts a new conversation. Deleting the person's account forgets the kept threads at once.
 - **Test plan:** [Sending by hand from your own mailbox](/test-plans/2026-12-23-gmail-manual-send), now 36 browser test cases to hand to Claude Cowork (new: LS-05, LS-06).
+- **Fixes from the Tables staging test run.** On an app's page at phone width, the button to add a Gemini key now wraps instead of making the page scroll sideways. Screen readers now read what a publish would remove, not just the first line of that dialog.
 
 ## 2026-12-23
 

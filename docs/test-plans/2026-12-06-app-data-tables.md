@@ -34,9 +34,9 @@ Ramzy prepares these before Cowork starts.
 
 > **Where to test:** locally with `npx wrangler d1 migrations apply launchpad --env dev --local`, then
 > `npx wrangler dev --env dev --var DEV_USER:<email>`, which has its own local tables database
-> (`APPDATA_0`). Restart with another `DEV_USER` to act as another person. Or on staging once
-> `formelab-staging-appdata-0` exists and is bound as `APPDATA_0` in `[env.staging]`, with migration
-> `0035_app_data.sql` applied. Never production.
+> (`APPDATA_0`). Restart with another `DEV_USER` to act as another person. Or on staging
+> (`formelab-staging.com`, see `docs/staging.md`), where the tables database is already bound and
+> migrated, so there's nothing to set up there. Never production.
 
 ### Accounts
 
@@ -151,7 +151,7 @@ Owner to `qa/table-test` unless it says Editor.
 | `CH-06` | As Owner, remove the `score` column and the whole `notes` table, and publish. | A dialog: "This publish removes data", listing "the column leads.score and its values" and "the table notes and its N rows", saying it's kept 30 days, with **Cancel** (focused first) and **Remove and publish**. |
 | `CH-07` | Press **Cancel**. Reload Table test, Select leads. | Nothing published: rows still have `score`. |
 | `CH-08` | Upload again and press **Remove and publish**. Select leads, then Select notes. | Published. Leads no longer have `score`. Notes: `Error bad_request: This app has no table called "notes"...` |
-| `CH-09` | Publish the original fixture `formelab.json` again. Select leads and notes. | No question. `score` values and the notes are back as they were. |
+| `CH-09` | Publish the original fixture `formelab.json` again. In the dialog, press **Remove and publish**. Select leads and notes. | The dialog lists only "the column leads.budget and its values" (added in `CH-01`, not in the original file). After publishing, leads have no `budget`, and `score` values and the notes are back as they were. |
 | `CH-10` | Ask Claude (Formelab connector) to publish a version of Table test without the `score` column. | Claude reports that publish answered `confirm_schema`, says what would be removed, and asks before publishing again. Answer no: nothing changes. |
 
 ## 8. AI tools on the app's address
