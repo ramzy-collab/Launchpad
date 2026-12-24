@@ -259,7 +259,10 @@ async function finishSignIn(c: Context<AppEnv>): Promise<{ outcome: string; id?:
       .bind(id, user.email, account, scopes.join(" "), enc.iv, enc.ciphertext, at, at)
       .run();
     // The same person's same Google account again: its apps' threads from before the disconnect come back.
-    await env.DB.prepare("UPDATE gmail_threads SET connection_id = ? WHERE connection_id = ?").bind(id, keptThreads(user.email, account)).run();
+    await env.DB.batch([
+      env.DB.prepare("UPDATE gmail_threads SET connection_id = ? WHERE connection_id = ?").bind(id, keptThreads(user.email, account)),
+      env.DB.prepare("UPDATE gmail_rfc_ids SET connection_id = ? WHERE connection_id = ?").bind(id, keptThreads(user.email, account)),
+    ]);
   }
   await audit(env, user.email, sendFor ? "gmail_send_allowed" : "service_connect", null, { service: "Gmail", account });
   return { outcome: sendFor ? "send_allowed" : existing ? "reconnected" : "connected", id, carry };
@@ -303,6 +306,9 @@ export async function disconnectMailbox(env: Env, user: User, id: string): Promi
     // An earlier disconnect's kept threads give way to this one's.
     env.DB.prepare("DELETE FROM gmail_threads WHERE connection_id = ?").bind(keptThreads(c.owner_email, c.account_email)),
     env.DB.prepare("UPDATE gmail_threads SET connection_id = ?, created_at = ? WHERE connection_id = ?").bind(keptThreads(c.owner_email, c.account_email), at, id),
+    // Its emails' Message-IDs too (they keep linking replies to their conversations until they expire with the threads).
+    env.DB.prepare("DELETE FROM gmail_rfc_ids WHERE connection_id = ?").bind(keptThreads(c.owner_email, c.account_email)),
+    env.DB.prepare("UPDATE gmail_rfc_ids SET connection_id = ?, created_at = ? WHERE connection_id = ?").bind(keptThreads(c.owner_email, c.account_email), at, id),
     env.DB.prepare("DELETE FROM connection_grants WHERE connection_id = ?").bind(id),
     env.DB.prepare("DELETE FROM connections WHERE id = ?").bind(id),
   ]);
@@ -314,11 +320,14 @@ export async function disconnectMailbox(env: Env, user: User, id: string): Promi
 export async function disconnectAll(env: Env, email: string) {
   for (const c of await listMailboxes(env, email)) {
     await disconnectMailbox(env, { email, name: null, isAdmin: false, active: true }, c.id).catch(() => {});
-    await env.DB.prepare("DELETE FROM gmail_rfc_ids WHERE connection_id = ?").bind(c.id).run();
+    await env.DB.prepare("DELETE FROM gmail_rfc_ids WHERE connection_id = ?").bind(c.id).run(); // if the disconnect failed
   }
   // A deleted account keeps nothing for a reconnect that can't come.
   const prefix = keptThreads(email, "");
-  await env.DB.prepare("DELETE FROM gmail_threads WHERE substr(connection_id, 1, ?) = ?").bind(prefix.length, prefix).run();
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM gmail_threads WHERE substr(connection_id, 1, ?) = ?").bind(prefix.length, prefix),
+    env.DB.prepare("DELETE FROM gmail_rfc_ids WHERE substr(connection_id, 1, ?) = ?").bind(prefix.length, prefix),
+  ]);
 }
 
 /** The app's automations from its formelab.json ({} when none). */

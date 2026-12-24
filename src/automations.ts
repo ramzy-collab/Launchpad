@@ -4,7 +4,7 @@
 // machine. All state is in D1: runs retry with backoff and end "dead" after 3 attempts (the dead
 // letters), so no queue is needed at this scale. Email content is never logged or stored by the
 // platform, except a reply's own body in the outbox (purged 30 days after it settles).
-import { type ActionStep, assigneeField, GMAIL_KEY_PREFIX, type Automation, type Automations, automationsHash, isTableSave, render, renderValue, type TableSave } from "./automationspec";
+import { type ActionStep, assigneeField, GMAIL_KEY_PREFIX, INTO_CONVERSATION, type Automation, type Automations, automationsHash, isTableSave, render, renderValue, type TableSave } from "./automationspec";
 import { audit } from "./audit";
 import type { Env, User } from "./env";
 import { now } from "./env";
@@ -190,28 +190,39 @@ const automationsOf = siteAutomations;
 const rfcIds = (v: string | null | undefined): string[] => (v ?? "").match(/<[^<>\s]{1,250}>/g) ?? [];
 
 /** Links an email the app handled or sent to its conversation, so replies to it reach any of the app's mailboxes (spec 4.3). */
-async function linkRfc(env: Env, siteId: string, messageId: string | null | undefined, connectionId: string, threadId: string | null, conversation: string | null) {
+/** The email addresses in header text (From, To, Cc, Reply-To), lowercase. */
+const addressesIn = (...v: (string | null | undefined)[]): string[] => [...new Set(v.join(" ").toLowerCase().match(/[^\s<>,;:"'()]+@[^\s<>,;:"'()]+/g) ?? [])];
+
+/** `participants`: the addresses the email was from or to. Only they can reply into its conversation from another thread. */
+async function linkRfc(env: Env, siteId: string, messageId: string | null | undefined, connectionId: string, threadId: string | null, conversation: string | null, participants: string[]) {
   const id = rfcIds(messageId)[0];
-  if (id) await env.DB.prepare("INSERT OR IGNORE INTO gmail_rfc_ids (site_id, rfc_id, connection_id, thread_id, conversation, created_at) VALUES (?, ?, ?, ?, ?, ?)").bind(siteId, id, connectionId, threadId, conversation, now()).run();
+  if (id)
+    await env.DB.prepare("INSERT OR IGNORE INTO gmail_rfc_ids (site_id, rfc_id, connection_id, thread_id, conversation, participants, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .bind(siteId, id, connectionId, threadId, conversation, JSON.stringify(participants.slice(0, 20)), now())
+      .run();
 }
 
 /**
  * The newest conversation an email answers, found by exact Message-ID (In-Reply-To, then References), or null.
  * `inThread` (a reply in a thread this mailbox handled) also finds one through that thread, for replies without headers.
  */
-async function linkedConversation(env: Env, siteId: string, mail: Pick<Mail, "inReplyTo" | "references" | "threadId">, inThread: string | null): Promise<{ conversation: string | null } | null> {
+async function linkedConversation(env: Env, siteId: string, mail: Pick<Mail, "inReplyTo" | "references" | "threadId" | "fromEmail">, inThread: string | null): Promise<{ conversation: string | null; participants: string[] } | null> {
   const ids = [...new Set([...rfcIds(mail.inReplyTo), ...rfcIds(mail.references).slice(-20)])];
-  const byId = ids.length
-    ? await env.DB.prepare(`SELECT conversation FROM gmail_rfc_ids WHERE site_id = ? AND rfc_id IN (${ids.map(() => "?").join(", ")}) ORDER BY created_at DESC LIMIT 1`)
+  // Headers can be copied by anyone who saw a Message-ID: an email links by them only from someone the answered email was from or to.
+  const { results } = ids.length
+    ? await env.DB.prepare(`SELECT conversation, participants FROM gmail_rfc_ids WHERE site_id = ? AND rfc_id IN (${ids.map(() => "?").join(", ")}) ORDER BY created_at DESC`)
         .bind(siteId, ...ids)
-        .first<{ conversation: string | null }>()
-    : null;
+        .all<{ conversation: string | null; participants: string }>()
+    : { results: [] };
+  const from = normEmail(mail.fromEmail);
+  const hit = results.map((r) => ({ conversation: r.conversation, participants: JSON.parse(r.participants) as string[] })).find((r) => r.participants.includes(from));
+  const byId = hit ?? null;
   if (byId?.conversation || !inThread) return byId;
-  return (
-    (await env.DB.prepare("SELECT conversation FROM gmail_rfc_ids WHERE site_id = ? AND connection_id = ? AND thread_id = ? AND conversation IS NOT NULL ORDER BY created_at DESC LIMIT 1")
-      .bind(siteId, inThread, mail.threadId)
-      .first<{ conversation: string | null }>()) ?? byId
-  );
+  // Gmail already put it in a thread this mailbox handled (as before phase 3): that thread's conversation.
+  const t = await env.DB.prepare("SELECT conversation, participants FROM gmail_rfc_ids WHERE site_id = ? AND connection_id = ? AND thread_id = ? AND conversation IS NOT NULL ORDER BY created_at DESC LIMIT 1")
+    .bind(siteId, inThread, mail.threadId)
+    .first<{ conversation: string | null; participants: string }>();
+  return t ? { conversation: t.conversation, participants: JSON.parse(t.participants) as string[] } : byId;
 }
 
 /** The person's mailbox this app may send from in the background (granted, approved, usable), for assignee replies (spec 4.4). */
@@ -587,8 +598,10 @@ async function execute(s: Session, run: RunRow): Promise<Outcome> {
   await env.DB.prepare("UPDATE automation_runs SET progress = ? WHERE id = ?").bind(JSON.stringify({ automation: name, done: [...done] }), run.id).run();
   const vars = varsOf(a, mail, conn.account_email, conn.owner_email);
   // {{conversation}}: the record a reply answers, else the record this automation saves (its rendered key).
-  const conversation = linked?.conversation ?? (a.save && !isTableSave(a.save) ? render(a.save.key, vars).slice(0, 256) : null);
+  // A save into {{conversation}} uses only a real link, never anything rendered from the email.
+  const conversation = linked?.conversation ?? (a.save && !isTableSave(a.save) && !INTO_CONVERSATION.test(a.save.key) ? render(a.save.key, vars).slice(0, 256) : null);
   vars.conversation = conversation ?? "";
+  vars.record = {};
 
   if (a.action) {
     const act = a.action;
@@ -600,7 +613,7 @@ async function execute(s: Session, run: RunRow): Promise<Outcome> {
   } else if (a.save) {
     const save = a.save;
     await step("save", async () => {
-      const key = render(save.key, vars).slice(0, 256);
+      const key = INTO_CONVERSATION.test(save.key) ? (conversation ?? "") : render(save.key, vars).slice(0, 256);
       // {{conversation}} with none known (a reply in a thread from before phase 3): nothing to save into.
       if (!key.startsWith(GMAIL_KEY_PREFIX)) return;
       const fresh = save.value ? (renderValue(save.value, vars) as Record<string, unknown>) : undefined;
@@ -622,7 +635,7 @@ async function execute(s: Session, run: RunRow): Promise<Outcome> {
   // Later messages in this thread are replies to this app, and so is any email answering this one (spec 4.3).
   await step("thread", async () => {
     await env.DB.prepare("INSERT OR IGNORE INTO gmail_threads (site_id, connection_id, thread_id, created_at) VALUES (?, ?, ?, ?)").bind(site.id, conn.id, run.thread_id, now()).run();
-    await linkRfc(env, site.id, mail.messageId, conn.id, run.thread_id, conversation);
+    await linkRfc(env, site.id, mail.messageId, conn.id, run.thread_id, conversation, addressesIn(mail.fromEmail, mail.replyToEmail, mail.to, mail.cc));
   });
   if (a.reply) {
     const r = a.reply;
@@ -630,7 +643,9 @@ async function execute(s: Session, run: RunRow): Promise<Outcome> {
     // The conversation's record as it is now (after this run's save), for {{record.<field>}}.
     if (conversation) vars.record = ((await kvGet(env, { siteId: site.id }, conversation).catch(() => null))?.value as Record<string, unknown> | undefined) ?? {};
     await step("reply", async () => {
-      const to = normEmail(r.to ? render(r.to, vars) : mail.replyToEmail);
+      // In a linked conversation, a Reply-To naming someone who wasn't part of it isn't followed: the sender gets the reply.
+      const replyTo = linked && !linked.participants.includes(normEmail(mail.replyToEmail)) ? mail.fromEmail : mail.replyToEmail;
+      const to = normEmail(r.to ? render(r.to, vars) : replyTo);
       if (!isEmail(to) || to === conn.account_email) return;
       const subject = r.subject ? render(r.subject, vars) : /^re:/i.test(mail.subject) ? mail.subject : `Re: ${mail.subject}`;
       // "assignee:{{record.<field>}}": only that person's own mailbox for this app, never another one (spec 4.4).
@@ -739,7 +754,7 @@ async function processOutbox(s: Session) {
     const id = await findSent(s, o.to_email, o.created_at, o.send_id);
     if (id) {
       await env.DB.prepare("UPDATE outbox SET status = 'sent', gmail_message_id = ?, checks = checks + 1, error = NULL, updated_at = ? WHERE id = ? AND status = 'uncertain'").bind(id, now(), o.id).run();
-      await linkRfc(env, o.site_id, await sentMessageId(s, id).catch(() => null), conn.id, o.thread_id, o.conversation);
+      await linkRfc(env, o.site_id, await sentMessageId(s, id).catch(() => null), conn.id, o.thread_id, o.conversation, (({ to, cc, bcc }) => [...to, ...cc, ...bcc])(recipientsOf(o)));
     } else if (now() - o.updated_at >= UNCERTAIN_REVIEW_AFTER) {
       await env.DB.prepare("UPDATE outbox SET status = 'needs_review', checks = checks + 1, error = 'Not found in Sent. Choose whether to send it.', updated_at = ? WHERE id = ? AND status = 'uncertain'")
         .bind(now(), o.id)
@@ -810,7 +825,7 @@ async function sendOne(s: Session, o: OutRow) {
     // app's too, so they reach its gmail.reply automations and opt-out detection.
     if (!o.thread_id && sent.threadId) await env.DB.prepare("INSERT OR IGNORE INTO gmail_threads (site_id, connection_id, thread_id, created_at) VALUES (?, ?, ?, ?)").bind(o.site_id, conn.id, sent.threadId, now()).run();
     // Gmail replaced our Message-ID: read the real one, so a reply to it reaches any of the app's mailboxes (spec 4.3).
-    await linkRfc(env, o.site_id, await sentMessageId(s, sent.id).catch(() => null), conn.id, sent.threadId ?? o.thread_id, o.conversation);
+    await linkRfc(env, o.site_id, await sentMessageId(s, sent.id).catch(() => null), conn.id, sent.threadId ?? o.thread_id, o.conversation, everyone);
     await usage(env, conn.owner_email, o.site_id, { emails: 1 });
   } catch (e) {
     if (!(e instanceof GmailError) || e.status === 0 || e.status >= 500) {
@@ -954,6 +969,7 @@ async function housekeeping(env: Env) {
     env.DB.prepare("DELETE FROM automation_runs WHERE updated_at < ? AND status IN ('done', 'skipped', 'dead')").bind(old),
     env.DB.prepare("DELETE FROM gmail_messages WHERE created_at < ?").bind(old),
     env.DB.prepare("DELETE FROM gmail_threads WHERE connection_id LIKE 'gone:%' AND created_at < ?").bind(now() - KEPT_THREADS_MS),
+    env.DB.prepare("DELETE FROM gmail_rfc_ids WHERE connection_id LIKE 'gone:%' AND created_at < ?").bind(now() - KEPT_THREADS_MS),
     env.DB.prepare("DELETE FROM usage_daily WHERE day < ?").bind(new Date(now() - 400 * DAY).toISOString().slice(0, 10)),
   ]);
 }

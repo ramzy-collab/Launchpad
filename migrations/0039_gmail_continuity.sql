@@ -7,6 +7,7 @@ CREATE TABLE gmail_rfc_ids (
   connection_id TEXT NOT NULL,
   thread_id     TEXT,                          -- that mailbox's Gmail thread, for replies without headers
   conversation  TEXT,
+  participants  TEXT NOT NULL DEFAULT '[]',   -- JSON addresses the email was from or to: only they can reply into it
   created_at    INTEGER NOT NULL,
   PRIMARY KEY (site_id, rfc_id)
 );

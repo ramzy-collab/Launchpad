@@ -9,6 +9,10 @@ export const TRIGGERS = ["gmail.message", "gmail.reply"] as const;
 export type Trigger = (typeof TRIGGERS)[number];
 /** Gmail-derived records live under this key prefix, which MCP never reads or writes (src/kv.ts). */
 export const GMAIL_KEY_PREFIX = "gmail:";
+/** Placeholders Formelab fills, which an email's extracted values can never stand in for. */
+const RESERVED_VARS = ["message", "mailbox", "mailbox_user", "conversation", "record"];
+/** A gmail.reply automation's save into the conversation it answers. */
+export const INTO_CONVERSATION = /^\{\{\s*conversation\s*\}\}$/;
 export const MAX_AUTOMATIONS = 10;
 const MAX_PATTERN = 500;
 const MAX_TEMPLATE = 4000;
@@ -106,7 +110,7 @@ export function parseAutomations(v: unknown): Automations {
     if (a.extract !== undefined) {
       if (!isObject(a.extract)) throw bad(`${w}.extract must be an object of names and patterns, like {"name": "Name:\\\\s*(.+)"}.`);
       for (const [k, x] of Object.entries(a.extract)) {
-        if (!VAR_RE.test(k) || k === "message" || k === "mailbox" || k === "mailbox_user") throw bad(`${w}.extract name ${JSON.stringify(k).slice(0, 40)} must be lowercase letters, digits or "_", and not "message", "mailbox" or "mailbox_user".`);
+        if (!VAR_RE.test(k) || RESERVED_VARS.includes(k)) throw bad(`${w}.extract name ${JSON.stringify(k).slice(0, 40)} must be lowercase letters, digits or "_", and not ${RESERVED_VARS.map((x) => `"${x}"`).join(", ")}.`);
         const spec = typeof x === "string" ? { in: "body", pattern: x } : x;
         if (!isObject(spec)) throw bad(`${w}.extract.${k} must be a pattern, or {"in": "subject", "pattern": "..."}.`);
         onlyKeys(spec, `${w}.extract.${k}`, ["in", "pattern"]);
@@ -134,7 +138,7 @@ export function parseAutomations(v: unknown): Automations {
         onlyKeys(s, `${w}.save`, ["key", "value", "merge", "append"]);
         template(s.key, `${w}.save.key`);
         // A reply may save to the conversation it answers, always a gmail: record (an automation's key or a manual send's).
-        const intoConversation = a.on === "gmail.reply" && /^\{\{\s*conversation\s*\}\}$/.test(s.key as string);
+        const intoConversation = a.on === "gmail.reply" && INTO_CONVERSATION.test(s.key as string);
         if (!intoConversation && !(s.key as string).startsWith(GMAIL_KEY_PREFIX)) throw bad(`${w}.save.key must start with "${GMAIL_KEY_PREFIX}": records made from email are kept apart (AI tools can't read them).`);
         if (s.value !== undefined) valueTemplate(s.value, `${w}.save.value`);
         if (s.merge !== undefined && typeof s.merge !== "boolean") throw bad(`${w}.save.merge must be true or false.`);

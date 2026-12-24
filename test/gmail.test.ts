@@ -24,6 +24,7 @@ interface Msg {
   mailbox?: string;
   inReplyTo?: string;
   references?: string;
+  replyTo?: string;
 }
 /** The fake mailbox: what Google answers, and what Formelab asked. */
 const g = {
@@ -62,6 +63,7 @@ const msgJson = (m: Msg) => ({
       { name: "Message-ID", value: `<${m.id}@mail.example>` },
       ...(m.inReplyTo ? [{ name: "In-Reply-To", value: m.inReplyTo }] : []),
       ...(m.references ? [{ name: "References", value: m.references }] : []),
+      ...(m.replyTo ? [{ name: "Reply-To", value: m.replyTo }] : []),
     ],
     parts: [{ mimeType: "text/plain", headers: [{ name: "Content-Type", value: "text/plain; charset=UTF-8" }], body: { data: b64u(m.body) } }],
   },
@@ -1128,6 +1130,18 @@ describe("Gmail: each person's own mailbox in an app (mailboxes)", () => {
     expect(t.from(g.sent.length - 1)).toBe(t.b);
     expect(g.sent.at(-1)!.threadId).toBe("tb2");
 
+    // Someone who copied the Message-ID but wasn't part of that email can't reply into the conversation.
+    arrive({ id: "x1", threadId: "tx1", from: "Mallory <mallory@zillow.com>", subject: "Re: Lead", body: "Me too", mailbox: t.b, inReplyTo: bSent });
+    await tick();
+    expect(await env.DB.prepare("SELECT trigger FROM automation_runs WHERE site_id = ? AND message_id = 'x1'").bind(t.siteId).first("trigger")).toBe("gmail.message");
+    expect(((await t.record()).messages as unknown[]).length).toBe(1);
+
+    // The lead's own reply naming a stranger in Reply-To: the reply goes to the lead.
+    arrive({ id: "b4", threadId: "tb4", from: "Zillow <leads@zillow.com>", subject: "Re: Lead", body: "Write here", mailbox: t.b, inReplyTo: bSent, replyTo: "mallory@example.com" });
+    await tick();
+    await tick();
+    expect(await env.DB.prepare("SELECT to_email FROM outbox WHERE site_id = ? AND once_key LIKE '%:b4'").bind(t.siteId).first("to_email")).toBe("leads@zillow.com");
+
     // Matching is exact: an email that only looks related is a new email.
     arrive({ id: "b3", threadId: "tb3", from: "Zillow <leads@zillow.com>", subject: "Re: Lead", body: "Hi again", mailbox: t.b, inReplyTo: "<not-ours@mail.example>" });
     await tick();
@@ -1176,6 +1190,13 @@ describe("Gmail: each person's own mailbox in an app (mailboxes)", () => {
     expect((await call(`/_api/admin/gmail/emails/${held!.id}`, { as: t.owner, method: "POST", json: { action: "send" } })).status).toBe(403);
     await tick();
     expect(g.sent).toHaveLength(sent + 1);
+
+    // Disconnecting keeps the mailbox's Message-IDs only under its kept key (90 days); deleting the account erases them.
+    expect((await post(t.origin, t.b, { action: "disconnect", id: t.ids[t.b]! })).headers.get("location")).toContain("gmail=disconnected");
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM gmail_rfc_ids WHERE connection_id = ?").bind(t.ids[t.b]).first("n")).toBe(0);
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM gmail_rfc_ids WHERE connection_id = ?").bind(`gone:${t.b}:${t.b}`).first("n")).toBeGreaterThan(0);
+    expect((await call(`/_api/admin/users/${encodeURIComponent(t.b)}`, { as: OWNER, method: "DELETE" })).status).toBe(200);
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM gmail_rfc_ids WHERE connection_id LIKE ?").bind(`gone:${t.b}:%`).first("n")).toBe(0);
   });
 
   it("checks reply.from when the app is published", async () => {
@@ -1184,6 +1205,13 @@ describe("Gmail: each person's own mailbox in an app (mailboxes)", () => {
     const res = await publishZip(t.owner, t.ns, "crm", { "index.html": ICON_PAGE("crm"), "formelab.json": JSON.stringify(bad) });
     expect(res.status).toBe(400);
     expect((await res.json<{ error: { message: string } }>()).error.message).toContain('reply.from must be "receiving"');
+    // An email's extracted values can't stand in for {{conversation}} or {{record}}.
+    for (const name of ["conversation", "record"]) {
+      const sneaky = { ...TEAM_RULES, automations: { ...TEAM_RULES.automations, on_reply: { ...TEAM_RULES.automations.on_reply, extract: { [name]: { in: "body", pattern: "key: (\\S+)" } } } } };
+      const r = await publishZip(t.owner, t.ns, "crm", { "index.html": ICON_PAGE("crm"), "formelab.json": JSON.stringify(sneaky) });
+      expect(r.status).toBe(400);
+      expect((await r.json<{ error: { message: string } }>()).error.message).toContain(`not "message", "mailbox", "mailbox_user", "conversation", "record"`);
+    }
   });
 
   it("hides the page when Gmail is off for the app's owner, and leaves the owner's own sign-in alone", async () => {

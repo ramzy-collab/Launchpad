@@ -161,7 +161,7 @@ role) means `needs_review`, and the owner's **Send anyway** refuses it. Just bef
 `sendOne` checks the row's mailbox is the assignee's, re-reads the record's field, and cancels with
 `Reassigned before sending`. A `gmail.reply` automation may save to `"key": "{{conversation}}"`.
 Not built: appending sent emails to the record's `messages` (manual sends keep `outbound`, phase 2).
-Deleting a person's account deletes the Message-IDs recorded for their mailboxes.
+A link by headers needs the sender to be one of the addresses the answered email was from or to (`participants`), so a copied Message-ID links nothing; in a linked conversation, a Reply-To outside them isn't followed. A save into `{{conversation}}` uses only a real link, and `conversation` and `record` can't be extract names. On disconnect, a mailbox's Message-IDs are kept with its threads under `gone:<owner>:<account>` for 90 days and come back on reconnect; deleting a person's account deletes them.
 
 ### 4.5 Agents stay app users; their Gmail page is out of the app's reach
 
