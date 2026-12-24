@@ -29,7 +29,7 @@ import {
   recover,
   sendRaw,
   type Session,
-  threadInMailbox,
+  KEPT_THREADS_MS,
   threadHeaders,
   approvalHash,
   siteAutomations,
@@ -808,20 +808,8 @@ export async function manualSend(env: Env, site: SiteRow, user: User, who: Who, 
     }
   } else if (!who.manages) throw await deny("conversation", err(403, "not_allowed", "You can't send from this app.", "Only its owner can, until it has access rules."));
 
-  // 3. Only a thread of the sender's own mailbox; otherwise a new thread. One Formelab saw for this app is on record; any
-  // other (a lead saved before a disconnect and reconnect, which forget the record) is asked of Gmail with the sender's own
-  // token, never anyone else's. A retry of a key already taken needs neither: its first answer stands.
-  const taken = await env.DB.prepare("SELECT 1 FROM outbox WHERE site_id = ? AND connection_id = ? AND once_key = ?").bind(site.id, conn.id, `${MANUAL}:${key}`).first();
-  let thread: string | null = null;
-  if (threadIn && !taken) {
-    if (await env.DB.prepare("SELECT 1 FROM gmail_threads WHERE site_id = ? AND connection_id = ? AND thread_id = ?").bind(site.id, conn.id, threadIn).first()) thread = threadIn;
-    else {
-      const mine = await threadInMailbox({ env, conn, token: null, calls: 0 }, threadIn).catch(() => {
-        throw err(503, "gmail_unavailable", "Gmail didn't answer, so nothing was sent.", "Try again in a minute with the same key.");
-      });
-      if (mine) thread = threadIn;
-    }
-  }
+  // 3. Only a thread Formelab saw in this mailbox for this app; otherwise a new thread.
+  const thread = threadIn && (await env.DB.prepare("SELECT 1 FROM gmail_threads WHERE site_id = ? AND connection_id = ? AND thread_id = ?").bind(site.id, conn.id, threadIn).first()) ? threadIn : null;
 
   // Dry runs never reach sendOne's caps, so calls are counted too: twice the mailbox's daily sends.
   if ((await bumpToday(env, `gmail-manual:${conn.id}`)) > 2 * CAPS.sendsPerMailboxDay) throw err(429, "daily_limit", "Too many emails from this mailbox today.", "Try again tomorrow.");
@@ -868,6 +856,7 @@ async function housekeeping(env: Env) {
     env.DB.prepare("UPDATE outbox SET body = NULL, recipients = NULL WHERE body IS NOT NULL AND updated_at < ? AND status IN ('dry_run', 'sent', 'failed', 'cancelled')").bind(old),
     env.DB.prepare("DELETE FROM automation_runs WHERE updated_at < ? AND status IN ('done', 'skipped', 'dead')").bind(old),
     env.DB.prepare("DELETE FROM gmail_messages WHERE created_at < ?").bind(old),
+    env.DB.prepare("DELETE FROM gmail_threads WHERE connection_id LIKE 'gone:%' AND created_at < ?").bind(now() - KEPT_THREADS_MS),
     env.DB.prepare("DELETE FROM usage_daily WHERE day < ?").bind(new Date(now() - 400 * DAY).toISOString().slice(0, 10)),
   ]);
 }

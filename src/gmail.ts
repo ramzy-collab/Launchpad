@@ -258,6 +258,8 @@ async function finishSignIn(c: Context<AppEnv>): Promise<{ outcome: string; id?:
     )
       .bind(id, user.email, account, scopes.join(" "), enc.iv, enc.ciphertext, at, at)
       .run();
+    // The same person's same Google account again: its apps' threads from before the disconnect come back.
+    await env.DB.prepare("UPDATE gmail_threads SET connection_id = ? WHERE connection_id = ?").bind(id, keptThreads(user.email, account)).run();
   }
   await audit(env, user.email, sendFor ? "gmail_send_allowed" : "service_connect", null, { service: "Gmail", account });
   return { outcome: sendFor ? "send_allowed" : existing ? "reconnected" : "connected", id, carry };
@@ -277,7 +279,15 @@ export async function gmailRelay(c: Context<AppEnv>, next: () => Promise<void>) 
   return c.redirect(`${aiOrigin(c.env, c.req.url)}/app-gmail/callback${new URL(c.req.url).search}`, 302);
 }
 
-/** Disconnect: revoke at Google, cancel what was waiting to go out, forget the mailbox. */
+/**
+ * The threads apps handled in a mailbox are kept this long after a disconnect, under this key, so the same
+ * person reconnecting the same Google account gets them back (formelab.gmail.send keeps a lead's thread,
+ * replies in it start reply automations). Thread ids only, never content; nothing else uses them.
+ */
+export const KEPT_THREADS_MS = 90 * 86_400_000;
+const keptThreads = (owner: string, account: string) => `gone:${owner}:${account}`;
+
+/** Disconnect: revoke at Google, cancel what was waiting to go out, forget the mailbox (its apps' thread ids are kept, see KEPT_THREADS_MS). */
 export async function disconnectMailbox(env: Env, user: User, id: string): Promise<{ ok: true }> {
   const c = await ownConnection(env, user, id);
   try {
@@ -290,7 +300,9 @@ export async function disconnectMailbox(env: Env, user: User, id: string): Promi
     env.DB.prepare("UPDATE outbox SET status = 'cancelled', error = 'Mailbox disconnected', updated_at = ? WHERE connection_id = ? AND status IN ('pending', 'uncertain', 'needs_review')").bind(at, id),
     env.DB.prepare("UPDATE automation_runs SET status = 'skipped', error = 'Mailbox disconnected', updated_at = ? WHERE connection_id = ? AND status IN ('pending', 'running', 'failed')").bind(at, id),
     env.DB.prepare("DELETE FROM gmail_messages WHERE connection_id = ?").bind(id),
-    env.DB.prepare("DELETE FROM gmail_threads WHERE connection_id = ?").bind(id),
+    // An earlier disconnect's kept threads give way to this one's.
+    env.DB.prepare("DELETE FROM gmail_threads WHERE connection_id = ?").bind(keptThreads(c.owner_email, c.account_email)),
+    env.DB.prepare("UPDATE gmail_threads SET connection_id = ?, created_at = ? WHERE connection_id = ?").bind(keptThreads(c.owner_email, c.account_email), at, id),
     env.DB.prepare("DELETE FROM connection_grants WHERE connection_id = ?").bind(id),
     env.DB.prepare("DELETE FROM connections WHERE id = ?").bind(id),
   ]);
@@ -301,6 +313,9 @@ export async function disconnectMailbox(env: Env, user: User, id: string): Promi
 /** On account deletion: every mailbox revoked and forgotten. */
 export async function disconnectAll(env: Env, email: string) {
   for (const c of await listMailboxes(env, email)) await disconnectMailbox(env, { email, name: null, isAdmin: false, active: true }, c.id).catch(() => {});
+  // A deleted account keeps nothing for a reconnect that can't come.
+  const prefix = keptThreads(email, "");
+  await env.DB.prepare("DELETE FROM gmail_threads WHERE substr(connection_id, 1, ?) = ?").bind(prefix.length, prefix).run();
 }
 
 /** The app's automations from its formelab.json ({} when none). */
@@ -913,17 +928,6 @@ export async function threadHeaders(s: Session, threadId: string): Promise<{ mes
   if (!id) return { messageId: null, references: null };
   const refs = header("references");
   return { messageId: id, references: refs ? `${refs} ${id}` : id };
-}
-
-/** Whether `threadId` is a thread in this session's own mailbox (Gmail answers 404, or 400 for a malformed id, when not). */
-export async function threadInMailbox(s: Session, threadId: string): Promise<boolean> {
-  try {
-    await api(s, `/threads/${encodeURIComponent(threadId)}?format=minimal`);
-    return true;
-  } catch (e) {
-    if (e instanceof GmailError && (e.status === 404 || e.status === 400)) return false;
-    throw e;
-  }
 }
 
 /** Sends a raw RFC 822 message (base64url), in `threadId` when given. Returns Gmail's message id. */

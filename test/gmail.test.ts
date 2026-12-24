@@ -20,8 +20,6 @@ interface Msg {
   body: string;
   internalDate?: number;
   labelIds?: string[];
-  /** Only this mailbox's token sees the thread (threads.get); any token when left out. */
-  mailbox?: string;
 }
 /** The fake mailbox: what Google answers, and what Formelab asked. */
 const g = {
@@ -41,8 +39,6 @@ const g = {
   revoked: 0,
   /** Older mail, there before the app had the mailbox: only an import finds it (threads.list). */
   past: [] as Msg[],
-  /** When set, threads.get fails with this status. */
-  threadsStatus: 0,
   threadPageSize: 100,
 };
 
@@ -86,9 +82,9 @@ function mockGoogle() {
       if (p.get("grant_type") === "authorization_code") {
         if (p.get("code") !== "good" || p.get("client_secret") !== "gmail-secret" || !p.get("code_verifier")) return Response.json({ error: "invalid_grant" }, { status: 400 });
         if (p.get("redirect_uri") !== "https://app.example.com/connections/gmail/callback") return Response.json({ error: "redirect_uri_mismatch" }, { status: 400 });
-        return Response.json({ access_token: `at-1:${g.account}`, expires_in: g.expiresIn, refresh_token: `rt-1:${g.account}`, scope: g.scope, id_token: idToken({ email: g.account, ...(g.hd ? { hd: g.hd } : {}) }) });
+        return Response.json({ access_token: "at-1", expires_in: g.expiresIn, refresh_token: "rt-1", scope: g.scope, id_token: idToken({ email: g.account, ...(g.hd ? { hd: g.hd } : {}) }) });
       }
-      if (p.get("grant_type") === "refresh_token") return g.refreshOk ? Response.json({ access_token: `at-2:${(p.get("refresh_token") ?? "").split(":")[1] ?? ""}`, expires_in: 3600 }) : Response.json({ error: "invalid_grant" }, { status: 400 });
+      if (p.get("grant_type") === "refresh_token") return g.refreshOk ? Response.json({ access_token: "at-2", expires_in: 3600 }) : Response.json({ error: "invalid_grant" }, { status: 400 });
     }
     if (url.href === "https://oauth2.googleapis.com/revoke") {
       g.revoked++;
@@ -122,9 +118,7 @@ function mockGoogle() {
       }
       if (path.startsWith("/threads/")) {
         const tid = decodeURIComponent(path.split("/")[2] ?? "");
-        if (g.threadsStatus) return new Response("{}", { status: g.threadsStatus });
-        const holder = (req.headers.get("authorization") ?? "").split(":")[1];
-        const msgs = [...g.past, ...g.messages.values()].filter((m) => m.threadId === tid && (!m.mailbox || m.mailbox === holder));
+        const msgs = [...g.past, ...g.messages.values()].filter((m) => m.threadId === tid);
         if (!msgs.length) return Response.json({ error: { code: 404 } }, { status: 404 });
         return Response.json({ id: tid, messages: msgs.map(msgJson) });
       }
@@ -186,7 +180,6 @@ async function setup() {
   g.historyGone = false;
   g.messages.clear();
   g.past = [];
-  g.threadsStatus = 0;
   g.threadPageSize = 100;
   g.sent = [];
   g.sentSearch = [];
@@ -631,7 +624,7 @@ describe("Gmail: each person's own mailbox in an app (mailboxes)", () => {
   /** An app owned by `owner` (Gmail on for them) with an agent added in the app. Neither is a Formelab user of the other. */
   async function team(rules: object = RULES, flags: string[] = []) {
     await env.DB.prepare("UPDATE connections SET status = 'parked'").run();
-    Object.assign(g, { history: [], historyGone: false, sent: [], sentSearch: [], sendStatus: 200, calls: [], scope: `openid ${READ}`, hd: "joinax.com", refreshOk: true, threadsStatus: 0 });
+    Object.assign(g, { history: [], historyGone: false, sent: [], sentSearch: [], sendStatus: 200, calls: [], scope: `openid ${READ}`, hd: "joinax.com", refreshOk: true });
     g.messages.clear();
     const owner = `boss-${uniq()}@joinax.com`;
     const agent = `agent-${uniq()}@joinax.com`;
@@ -935,58 +928,57 @@ describe("Gmail: each person's own mailbox in an app (mailboxes)", () => {
     expect(describeActivity(line as never)).toBe(`Sent an email from ${agent} to 3 recipients`);
   });
 
-  it("keeps an old lead's thread after a disconnect and reconnect, but never a thread of someone else's or another mailbox", async () => {
-    const { owner, agent, origin, lead, cid } = await agentWithLead();
-    g.messages.get("a1")!.mailbox = agent; // ta1 is a thread of the agent's own mailbox only
-    g.past.push({ id: "b1", threadId: "tb1", from: "x@zillow.com", subject: "Theirs", body: "", mailbox: "someone-else@joinax.com" });
+  it("keeps an app's threads through a disconnect and reconnect of the same mailbox, and never a thread the app didn't handle", async () => {
+    const { owner, agent, origin, siteId, lead, cid } = await agentWithLead();
+    // tb1 is in the agent's own mailbox too, but the app never handled it.
+    g.messages.set("b1", { id: "b1", threadId: "tb1", from: "friend@example.com", subject: "Private", body: "" });
+    const threads = (connection: string) => env.DB.prepare("SELECT thread_id FROM gmail_threads WHERE site_id = ? AND connection_id = ? ORDER BY thread_id").bind(siteId, connection).all().then((r) => r.results.map((x) => x.thread_id));
     const reconnect = async (account = agent) => {
       await connectInApp(origin, agent, account);
-      const { id } = await conn(agent);
+      const { id } = await env.DB.prepare("SELECT id FROM connections WHERE owner_email = ? AND account_email = ?").bind(agent, account).first<{ id: string }>() as { id: string };
       await env.DB.prepare("UPDATE connections SET scopes = ? WHERE id = ?").bind(`openid ${READ} ${SEND}`, id).run();
       expect((await post(origin, agent, { action: "send", id })).headers.get("location")).toContain("gmail=sending");
       return id;
     };
     const mail = (key: string, threadId: string) => send(origin, agent, { key, conversation: lead, to: ["leads@zillow.com"], subject: "Re: Lead", text: "Hi", threadId });
 
-    // Disconnecting forgets the threads Formelab saw; reconnecting makes a new connection with none on record.
+    // Disconnect, then the same Google account again: a new connection, with the app's threads back on record.
     expect((await post(origin, agent, { action: "disconnect", id: cid })).headers.get("location")).toContain("gmail=disconnected");
-    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM gmail_threads WHERE connection_id = ?").bind(cid).first("n")).toBe(0);
+    expect(await threads(cid)).toEqual([]);
     const again = await reconnect();
     expect(again).not.toBe(cid);
+    expect(await threads(again)).toEqual(["ta1"]);
 
-    // Same mailbox: Gmail, asked with the agent's own token, has the thread. A dry run reports the thread a send would use.
+    // A dry run reports the thread a send would use; the send replies to the lead's latest message.
     expect(await (await mail("r-1", "ta1")).json()).toMatchObject({ status: "dry_run", gmailThreadId: "ta1" });
     await liveFor(owner, agent);
     const first = await (await mail("r-2", "ta1")).json<Record<string, unknown>>();
     expect(first).toMatchObject({ status: "sent", gmailThreadId: "ta1", error: null });
     expect(g.sent.at(-1)!.threadId).toBe("ta1");
     expect(decoded(g.sent.length - 1)).toContain("In-Reply-To: <a1@mail.example>");
-
-    // The same key still sends once, and asks Gmail nothing more.
+    // The same key still sends once.
     const sent = g.sent.length;
-    const lookups = g.calls.filter((x) => x.includes("/threads/ta1")).length;
     expect(await (await mail("r-2", "ta1")).json()).toEqual(first);
     expect(g.sent).toHaveLength(sent);
-    expect(g.calls.filter((x) => x.includes("/threads/ta1")).length).toBe(lookups);
 
-    // A thread of someone else's mailbox isn't the agent's: a new thread.
+    // A thread of the agent's own mailbox the app never handled: a new thread, so an app can't write into private conversations.
     expect(await (await mail("r-3", "tb1")).json()).toMatchObject({ status: "sent", gmailThreadId: "t-new" });
     expect(g.sent.at(-1)!.threadId).toBeUndefined();
+    expect(g.calls.some((x) => x.includes("/threads/tb1"))).toBe(false);
 
-    // Reconnecting with a different mailbox doesn't reuse the old mailbox's threads.
+    // A different Google account doesn't get the old mailbox's threads.
     expect((await post(origin, agent, { action: "disconnect", id: again })).headers.get("location")).toContain("gmail=disconnected");
     const other = agent.replace("@", "-b@");
-    await reconnect(other);
+    const b = await reconnect(other);
+    expect(await threads(b)).toEqual([]);
     expect(await (await mail("r-4", "ta1")).json()).toMatchObject({ status: "sent", mailbox: other, gmailThreadId: "t-new" });
     expect(g.sent.at(-1)!.threadId).toBeUndefined();
 
-    // When Gmail can't say, nothing is saved or sent: the same key can be tried again.
-    g.threadsStatus = 500;
-    const down = await mail("r-5", "tx");
-    expect(down.status).toBe(503);
-    expect((await down.json<{ error: { code: string } }>()).error.code).toBe("gmail_unavailable");
-    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM outbox WHERE once_key = '@manual:r-5'").first("n")).toBe(0);
-    g.past = [];
+    // Deleting the person's account forgets the kept threads too.
+    const kept = `gone:${agent}:${agent}`;
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM gmail_threads WHERE connection_id = ?").bind(kept).first("n")).toBeGreaterThan(0);
+    expect((await call(`/_api/admin/users/${encodeURIComponent(agent)}`, { as: OWNER, method: "DELETE" })).status).toBe(200);
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM gmail_threads WHERE connection_id LIKE ?").bind(`gone:${agent}:%`).first("n")).toBe(0);
   });
 
   it("drafts instead of sending while live sending is off for either person, and drops a thread from another mailbox", async () => {
