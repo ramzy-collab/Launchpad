@@ -333,12 +333,17 @@ export async function mailboxUse(env: Env, site: SiteRow, email: string): Promis
  * actions that send email and the jobs that run those actions (scheduled jobs spec, section 5).
  * Apps with neither keep the automations-only digest, so existing approvals stay valid.
  */
-export async function approvalHash(env: Env, site: SiteRow): Promise<string> {
+/** The app's actions that send email, and the scheduled jobs that run them (they can send with nobody in the app). */
+async function emailingOf(env: Env, site: SiteRow) {
   const rules = await rulesOfSite(env, site);
   const has = rules && "records" in rules ? rules : null;
-  const automations = has?.automations ?? {};
   const sending = Object.fromEntries(Object.entries(has?.actions ?? {}).filter(([, a]) => a.do.some((e) => e.email)));
   const jobs = Object.fromEntries(Object.entries(has?.jobs ?? {}).filter(([, j]) => Object.hasOwn(sending, j.action)));
+  return { automations: has?.automations ?? {}, sending, jobs };
+}
+
+export async function approvalHash(env: Env, site: SiteRow): Promise<string> {
+  const { automations, sending, jobs } = await emailingOf(env, site);
   if (!Object.keys(sending).length) return automationsHash(automations);
   return automationsHash({ automations, sending, jobs } as unknown as Automations);
 }
@@ -428,7 +433,8 @@ async function appView(env: Env, site: SiteRow, user: User) {
     : { results: [] as Grant[] };
   const liveSending = (await flagOnForOwner(env, "gmail_live_send", user.email)) && (await flagOnForOwner(env, "gmail_live_send", site.owner_email));
   const anyLive = liveSending && !!(await env.DB.prepare("SELECT 1 FROM automation_settings WHERE site_id = ? AND mode = 'live'").bind(site.id).first());
-  return { use, available, automations, hash, mailboxes, grants, liveSending, anyLive };
+  const { sending, jobs } = await emailingOf(env, site);
+  return { use, available, automations, hash, mailboxes, grants, liveSending, anyLive, sendingActions: Object.keys(sending), jobs: Object.keys(jobs) };
 }
 
 /** Whether Gmail is on for this app (its owner's flag) and someone is signed in (a public link's guests have no mailbox here). */
@@ -594,6 +600,15 @@ export async function appGmailPage(c: Context<AppEnv>): Promise<Response> {
     const steps = [a.save ? "saves a record" : "", a.reply ? "replies by email" : "", a.notify ? "sends a notification" : ""].filter(Boolean).join(", ");
     return `<li><b>${escapeHtml(n)}</b>: on ${a.on === "gmail.reply" ? "replies" : "new email"}${steps ? `, ${steps}` : ""}</li>`;
   });
+  for (const n of v.sendingActions) what.push(`<li><b>${escapeHtml(n)}</b>: an action that sends email, run by anyone in the app</li>`);
+  for (const n of v.jobs) what.push(`<li><b>${escapeHtml(n)}</b>: a scheduled job that runs an action that sends email, with nobody in the app</li>`);
+  // Every way the app can send from a mailbox, shown before any button that lets it (Allow sending, or approving changes while sending is allowed).
+  const ways = [
+    Object.keys(v.automations).length ? "its automations' replies" : "",
+    v.sendingActions.length ? `emails from its actions (${v.sendingActions.map(escapeHtml).join(", ")}), run by anyone in the app${v.jobs.length ? ` or on a schedule (${v.jobs.map(escapeHtml).join(", ")}), even while you aren't using it` : ""}` : "",
+    "emails sent from the app while you use it",
+  ].filter(Boolean);
+  const sendingNote = (box: string, lead: string) => `<p>${lead} ${name} can send email from ${escapeHtml(box)}, to any address: ${ways.join("; ")}. You can stop it here at any time.</p>`;
   const parts: string[] = [];
   if (notice) parts.push(`<p role="status"><b>${escapeHtml(notice)}</b></p>`);
   if (what.length) parts.push(`<p>When you let ${name} use your mailbox, it handles new email like this:</p><ul>${what.join("")}</ul>`);
@@ -605,8 +620,13 @@ export async function appGmailPage(c: Context<AppEnv>): Promise<Response> {
     const box = m.account_email;
     if (m.status !== "active") parts.push(connectLink(`Reconnect ${box}`, { reconnect: "1" }));
     else if (!g) parts.push(form("use", `Let ${appName(site)} use ${box}`, { id: m.id, approve: v.hash }));
-    else if (g.approved_hash !== v.hash) parts.push(form("use", `Approve the changes for ${box}`, { id: m.id, approve: v.hash }));
-    else if (v.use.send && !g.can_send) parts.push(canSend(m) ? form("send", `Allow sending from ${box}`, { id: m.id }) : connectLink(`Allow sending from ${box}`, { send: m.id }));
+    else if (g.approved_hash !== v.hash) {
+      if (g.can_send && v.use.send) parts.push(sendingNote(box, "Sending is allowed, so once you approve,"));
+      parts.push(form("use", `Approve the changes for ${box}`, { id: m.id, approve: v.hash }));
+    } else if (v.use.send && !g.can_send) {
+      parts.push(sendingNote(box, "If you allow sending,"));
+      parts.push(canSend(m) ? form("send", `Allow sending from ${box}`, { id: m.id }) : connectLink(`Allow sending from ${box}`, { send: m.id }));
+    }
     if (g?.can_send) parts.push(form("nosend", `Stop sending from ${box}`, { id: m.id }));
     if (g) parts.push(form("remove", `Stop using ${box} in ${appName(site)}`, { id: m.id }));
     parts.push(form("disconnect", `Disconnect ${box}`, { id: m.id }));
@@ -700,8 +720,11 @@ export async function appGmailCallback(c: Context<AppEnv>): Promise<Response> {
   let outcome = r.outcome;
   if (r.id && (outcome === "connected" || outcome === "reconnected" || outcome === "send_allowed")) {
     try {
-      const body = outcome === "send_allowed" ? { send: true } : { read: true, background: true, ...(r.carry.approve ? { approve: r.carry.approve } : {}) };
-      await setGrant(c.env, c.get("user"), r.id, site.id, body);
+      // A reconnect keeps the app's existing grant as it was: changed automations are approved only
+      // with the page's own Approve button, after it shows what they (and sending) allow.
+      const had = await c.env.DB.prepare("SELECT 1 FROM connection_grants WHERE connection_id = ? AND site_id = ?").bind(r.id, site.id).first();
+      if (outcome === "send_allowed") await setGrant(c.env, c.get("user"), r.id, site.id, { send: true });
+      else if (!had) await setGrant(c.env, c.get("user"), r.id, site.id, { read: true, background: true, ...(r.carry.approve ? { approve: r.carry.approve } : {}) });
     } catch (e) {
       outcome = e instanceof Error && "code" in e && (e as { code: unknown }).code === "automations_changed" ? "automations_changed" : outcome;
     }
@@ -1029,10 +1052,22 @@ function headerValue(v: string): string {
 }
 
 /** A plain-text email as Gmail's raw (base64url RFC 822), threaded by In-Reply-To and References. */
-export function buildRaw(o: { from: string; to: string; subject: string; body: string; inReplyTo?: string | null; references?: string | null; sendId: string }): string {
-  if (!isEmail(o.to) || !isEmail(o.from)) throw err(400, "bad_address", "The email address isn't valid.", "Check the reply's to.");
+/**
+ * A bare address of the characters real mailboxes use: no comments, quotes, groups, routes, address
+ * lists, encoded words (=?...?=) or % routing, so the address opt-outs and caps check is the mailbox that receives the email.
+ */
+export const isPlainAddress = (a: string) => a.length <= 254 && /^[a-z0-9_+-]+(?:\.[a-z0-9_+-]+)*@[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/i.test(a);
+
+export function buildRaw(o: { from: string; to: string | string[]; cc?: string[]; bcc?: string[]; subject: string; body: string; inReplyTo?: string | null; references?: string | null; sendId: string }): string {
+  const to = typeof o.to === "string" ? [o.to] : o.to;
+  // Every address is checked whole, so none can carry a line break into the headers.
+  if (!to.length || ![...to, ...(o.cc ?? []), ...(o.bcc ?? []), o.from].every(isPlainAddress)) throw err(400, "bad_address", "The email address isn't valid.", "Check the reply's to.");
   const id = (v: string | null | undefined) => (v ? v.replace(/[\r\n]+/g, " ").trim() : "");
-  const lines = [`From: ${o.from}`, `To: ${o.to}`, `Subject: ${headerValue(o.subject)}`];
+  const lines = [`From: ${o.from}`, `To: ${to.join(", ")}`];
+  if (o.cc?.length) lines.push(`Cc: ${o.cc.join(", ")}`);
+  // Gmail sends to Bcc and removes the header from what recipients get.
+  if (o.bcc?.length) lines.push(`Bcc: ${o.bcc.join(", ")}`);
+  lines.push(`Subject: ${headerValue(o.subject)}`);
   if (id(o.inReplyTo)) lines.push(`In-Reply-To: ${id(o.inReplyTo)}`, `References: ${`${id(o.references)} ${id(o.inReplyTo)}`.trim()}`);
   lines.push(`X-Formelab-Send-Id: ${o.sendId}`, "MIME-Version: 1.0", 'Content-Type: text/plain; charset="UTF-8"', "Content-Transfer-Encoding: base64", "");
   const body = b64encode(new TextEncoder().encode(o.body)).replace(/.{76}/g, "$&\r\n");

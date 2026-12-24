@@ -289,9 +289,12 @@ export function describeActivity(row: AuditRow): string {
       const what = [d.read || d.background ? "use" : "", d.send ? "send from" : ""].filter(Boolean).join(" and ");
       return `Let this app ${what || "use"} ${box}`;
     }
+    case "gmail_send":
+      return `${d.status === "dry_run" ? "Drafted (live sending is off)" : d.status === "sent" ? "Sent" : `Tried to send (${d.status})`} an email from ${d.account ?? "their mailbox"} to ${plural(d.recipients, "recipient")}`;
     case "gmail_grant_removed":
       return `Stopped this app using ${d.account ?? "a mailbox"}${d.email && d.email !== d.account ? ` (the mailbox of ${d.email})` : ""}, because its person was removed from the app`;
     case "gmail_denied":
+      if (d.operation === "send") return `Was refused sending an email from this app (${d.reason === "conversation" ? "a conversation they can't change" : d.reason === "role" ? "their role can't use a mailbox here" : "sending isn't allowed from their mailbox"})`;
       return `Was refused when giving this app ${d.account ?? "a mailbox"}`;
     case "gmail_import_start":
       return `Started importing past email from ${d.account ?? "a mailbox"}`;

@@ -172,6 +172,7 @@
     // The signed-in person's own Gmail ("mailboxes"); open() goes to Formelab's page for it.
     gmail: {
       status: function () { return call("GET", "gmail"); },
+      send: function (m) { return call("POST", "gmail/send", m); },
       open: function (r) { location.assign("/_platform/gmail?return=" + enc(r || location.pathname + location.search)); }
     },
     // Form answers: anyone who can open the app sends them; only its owner and editors list them.

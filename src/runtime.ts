@@ -13,6 +13,7 @@ import { deleteResponse, listResponses, submitResponse } from "./responses";
 import { parseJsonArray } from "./util";
 import { checkSource, checkWrite, mayRead, rulesMissing, type Rules, type Who } from "./rules";
 import { rulesOfSite } from "./sites";
+import { manualSend } from "./automations";
 import { listGrants, runAction, runQuery, type Run } from "./appdata/actions";
 import { fileInfo, filesAvailable, filesOff, fileNotFound, serveFile, uploadFile } from "./appdata/files";
 import { count as dbCount, DB_PER_MINUTE, get as dbGet, history as dbHistory, openDb, select as dbSelect, write as dbWrite, type AppDb, type Caller } from "./appdata/db";
@@ -334,6 +335,13 @@ export function runtimeApi() {
     }
     await next();
   };
+  // Email from the signed-in person's own mailbox (formelab.gmail.send). Not on any AI tool's server.
+  api.post("/gmail/send", async (c) => {
+    const site = c.get("site");
+    if (!(await flagOnForOwner(c.env, "gmail", site.owner_email))) throw notFound("Gmail");
+    const body = await c.req.json().catch(() => null);
+    return c.json(await manualSend(c.env, site, c.get("user"), who(c), await rulesOf(c), body));
+  });
   api.use("/responses", responsesGate);
   api.use("/responses/*", responsesGate);
   api.post("/responses", async (c) => {
