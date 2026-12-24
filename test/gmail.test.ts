@@ -928,6 +928,59 @@ describe("Gmail: each person's own mailbox in an app (mailboxes)", () => {
     expect(describeActivity(line as never)).toBe(`Sent an email from ${agent} to 3 recipients`);
   });
 
+  it("keeps an app's threads through a disconnect and reconnect of the same mailbox, and never a thread the app didn't handle", async () => {
+    const { owner, agent, origin, siteId, lead, cid } = await agentWithLead();
+    // tb1 is in the agent's own mailbox too, but the app never handled it.
+    g.messages.set("b1", { id: "b1", threadId: "tb1", from: "friend@example.com", subject: "Private", body: "" });
+    const threads = (connection: string) => env.DB.prepare("SELECT thread_id FROM gmail_threads WHERE site_id = ? AND connection_id = ? ORDER BY thread_id").bind(siteId, connection).all().then((r) => r.results.map((x) => x.thread_id));
+    const reconnect = async (account = agent) => {
+      await connectInApp(origin, agent, account);
+      const { id } = await env.DB.prepare("SELECT id FROM connections WHERE owner_email = ? AND account_email = ?").bind(agent, account).first<{ id: string }>() as { id: string };
+      await env.DB.prepare("UPDATE connections SET scopes = ? WHERE id = ?").bind(`openid ${READ} ${SEND}`, id).run();
+      expect((await post(origin, agent, { action: "send", id })).headers.get("location")).toContain("gmail=sending");
+      return id;
+    };
+    const mail = (key: string, threadId: string) => send(origin, agent, { key, conversation: lead, to: ["leads@zillow.com"], subject: "Re: Lead", text: "Hi", threadId });
+
+    // Disconnect, then the same Google account again: a new connection, with the app's threads back on record.
+    expect((await post(origin, agent, { action: "disconnect", id: cid })).headers.get("location")).toContain("gmail=disconnected");
+    expect(await threads(cid)).toEqual([]);
+    const again = await reconnect();
+    expect(again).not.toBe(cid);
+    expect(await threads(again)).toEqual(["ta1"]);
+
+    // A dry run reports the thread a send would use; the send replies to the lead's latest message.
+    expect(await (await mail("r-1", "ta1")).json()).toMatchObject({ status: "dry_run", gmailThreadId: "ta1" });
+    await liveFor(owner, agent);
+    const first = await (await mail("r-2", "ta1")).json<Record<string, unknown>>();
+    expect(first).toMatchObject({ status: "sent", gmailThreadId: "ta1", error: null });
+    expect(g.sent.at(-1)!.threadId).toBe("ta1");
+    expect(decoded(g.sent.length - 1)).toContain("In-Reply-To: <a1@mail.example>");
+    // The same key still sends once.
+    const sent = g.sent.length;
+    expect(await (await mail("r-2", "ta1")).json()).toEqual(first);
+    expect(g.sent).toHaveLength(sent);
+
+    // A thread of the agent's own mailbox the app never handled: a new thread, so an app can't write into private conversations.
+    expect(await (await mail("r-3", "tb1")).json()).toMatchObject({ status: "sent", gmailThreadId: "t-new" });
+    expect(g.sent.at(-1)!.threadId).toBeUndefined();
+    expect(g.calls.some((x) => x.includes("/threads/tb1"))).toBe(false);
+
+    // A different Google account doesn't get the old mailbox's threads.
+    expect((await post(origin, agent, { action: "disconnect", id: again })).headers.get("location")).toContain("gmail=disconnected");
+    const other = agent.replace("@", "-b@");
+    const b = await reconnect(other);
+    expect(await threads(b)).toEqual([]);
+    expect(await (await mail("r-4", "ta1")).json()).toMatchObject({ status: "sent", mailbox: other, gmailThreadId: "t-new" });
+    expect(g.sent.at(-1)!.threadId).toBeUndefined();
+
+    // Deleting the person's account forgets the kept threads too.
+    const kept = `gone:${agent}:${agent}`;
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM gmail_threads WHERE connection_id = ?").bind(kept).first("n")).toBeGreaterThan(0);
+    expect((await call(`/_api/admin/users/${encodeURIComponent(agent)}`, { as: OWNER, method: "DELETE" })).status).toBe(200);
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM gmail_threads WHERE connection_id LIKE ?").bind(`gone:${agent}:%`).first("n")).toBe(0);
+  });
+
   it("drafts instead of sending while live sending is off for either person, and drops a thread from another mailbox", async () => {
     const { owner, agent, origin, lead } = await agentWithLead();
     await liveFor(agent); // the app's owner is still off
