@@ -1,5 +1,7 @@
 # Formelab
 
+<!-- Test comment for the plan-first rule. Safe to delete. -->
+
 A small, personal app host on Cloudflare. You (and a few people you invite) publish self-contained
 web apps and get a live URL for each:
 
