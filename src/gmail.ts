@@ -20,7 +20,7 @@ import { safeReturn } from "./login";
 import { notFoundPage, plainPage } from "./serve";
 import { decryptSecret, encryptSecret } from "./secrets";
 import { cookieHeader, readCookie } from "./session";
-import { automationsHash, type Automations } from "./automationspec";
+import { assigneeField, automationsHash, type Automations } from "./automationspec";
 import { getNamespace, getSiteByHostLabel, getSiteById, rulesOfSite, type SiteRow } from "./sites";
 import { cancelImport, describeImport, IMPORT, importGoing, importHints, isoDay, listImports, setImportPaused, startCheck, startImport, undoImport } from "./gmailimport";
 import { b64decode, b64encode, b64url, base32, escapeHtml, isEmail, normEmail, randomBytes, randomId, sha256Hex } from "./util";
@@ -259,7 +259,10 @@ async function finishSignIn(c: Context<AppEnv>): Promise<{ outcome: string; id?:
       .bind(id, user.email, account, scopes.join(" "), enc.iv, enc.ciphertext, at, at)
       .run();
     // The same person's same Google account again: its apps' threads from before the disconnect come back.
-    await env.DB.prepare("UPDATE gmail_threads SET connection_id = ? WHERE connection_id = ?").bind(id, keptThreads(user.email, account)).run();
+    await env.DB.batch([
+      env.DB.prepare("UPDATE gmail_threads SET connection_id = ? WHERE connection_id = ?").bind(id, keptThreads(user.email, account)),
+      env.DB.prepare("UPDATE gmail_rfc_ids SET connection_id = ? WHERE connection_id = ?").bind(id, keptThreads(user.email, account)),
+    ]);
   }
   await audit(env, user.email, sendFor ? "gmail_send_allowed" : "service_connect", null, { service: "Gmail", account });
   return { outcome: sendFor ? "send_allowed" : existing ? "reconnected" : "connected", id, carry };
@@ -303,6 +306,9 @@ export async function disconnectMailbox(env: Env, user: User, id: string): Promi
     // An earlier disconnect's kept threads give way to this one's.
     env.DB.prepare("DELETE FROM gmail_threads WHERE connection_id = ?").bind(keptThreads(c.owner_email, c.account_email)),
     env.DB.prepare("UPDATE gmail_threads SET connection_id = ?, created_at = ? WHERE connection_id = ?").bind(keptThreads(c.owner_email, c.account_email), at, id),
+    // Its emails' Message-IDs too (they keep linking replies to their conversations until they expire with the threads).
+    env.DB.prepare("DELETE FROM gmail_rfc_ids WHERE connection_id = ?").bind(keptThreads(c.owner_email, c.account_email)),
+    env.DB.prepare("UPDATE gmail_rfc_ids SET connection_id = ?, created_at = ? WHERE connection_id = ?").bind(keptThreads(c.owner_email, c.account_email), at, id),
     env.DB.prepare("DELETE FROM connection_grants WHERE connection_id = ?").bind(id),
     env.DB.prepare("DELETE FROM connections WHERE id = ?").bind(id),
   ]);
@@ -312,10 +318,16 @@ export async function disconnectMailbox(env: Env, user: User, id: string): Promi
 
 /** On account deletion: every mailbox revoked and forgotten. */
 export async function disconnectAll(env: Env, email: string) {
-  for (const c of await listMailboxes(env, email)) await disconnectMailbox(env, { email, name: null, isAdmin: false, active: true }, c.id).catch(() => {});
+  for (const c of await listMailboxes(env, email)) {
+    await disconnectMailbox(env, { email, name: null, isAdmin: false, active: true }, c.id).catch(() => {});
+    await env.DB.prepare("DELETE FROM gmail_rfc_ids WHERE connection_id = ?").bind(c.id).run(); // if the disconnect failed
+  }
   // A deleted account keeps nothing for a reconnect that can't come.
   const prefix = keptThreads(email, "");
-  await env.DB.prepare("DELETE FROM gmail_threads WHERE substr(connection_id, 1, ?) = ?").bind(prefix.length, prefix).run();
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM gmail_threads WHERE substr(connection_id, 1, ?) = ?").bind(prefix.length, prefix),
+    env.DB.prepare("DELETE FROM gmail_rfc_ids WHERE substr(connection_id, 1, ?) = ?").bind(prefix.length, prefix),
+  ]);
 }
 
 /** The app's automations from its formelab.json ({} when none). */
@@ -612,14 +624,18 @@ export async function appGmailPage(c: Context<AppEnv>): Promise<Response> {
       .map(([k, x]) => `<input type="hidden" name="${k}" value="${escapeHtml(x)}">`)
       .join("")}<button>${escapeHtml(label)}</button></form>`;
   const what = Object.entries(v.automations).map(([n, a]) => {
-    const steps = [a.save ? "saves a record" : "", a.reply ? "replies by email" : "", a.notify ? "sends a notification" : ""].filter(Boolean).join(", ");
+    const steps = [a.save ? "saves a record" : "", a.reply ? (assigneeField(a.reply.from) ? "replies by email from the mailbox of the person the record is assigned to" : "replies by email") : "", a.notify ? "sends a notification" : ""].filter(Boolean).join(", ");
     return `<li><b>${escapeHtml(n)}</b>: on ${a.on === "gmail.reply" ? "replies" : "new email"}${steps ? `, ${steps}` : ""}</li>`;
   });
   for (const n of v.sendingActions) what.push(`<li><b>${escapeHtml(n)}</b>: an action that sends email, run by anyone in the app</li>`);
   for (const n of v.jobs) what.push(`<li><b>${escapeHtml(n)}</b>: a scheduled job that runs an action that sends email, with nobody in the app</li>`);
   // Every way the app can send from a mailbox, shown before any button that lets it (Allow sending, or approving changes while sending is allowed).
   const ways = [
-    Object.keys(v.automations).length ? "its automations' replies" : "",
+    Object.keys(v.automations).length
+      ? Object.values(v.automations).some((a) => assigneeField(a.reply?.from))
+        ? "its automations' replies, including replies to email that reached someone else's mailbox when the record is assigned to you"
+        : "its automations' replies"
+      : "",
     v.sendingActions.length ? `emails from its actions (${v.sendingActions.map(escapeHtml).join(", ")}), run by anyone in the app${v.jobs.length ? ` or on a schedule (${v.jobs.map(escapeHtml).join(", ")}), even while you aren't using it` : ""}` : "",
     "emails sent from the app while you use it",
   ].filter(Boolean);
@@ -627,10 +643,16 @@ export async function appGmailPage(c: Context<AppEnv>): Promise<Response> {
   const parts: string[] = [];
   if (notice) parts.push(`<p role="status"><b>${escapeHtml(notice)}</b></p>`);
   if (what.length) parts.push(`<p>When you let ${name} use your mailbox, it handles new email like this:</p><ul>${what.join("")}</ul>`);
-  if (!v.liveSending) parts.push(`<p>Replies are drafts for now and aren't sent.</p>`);
+  if (!v.liveSending) parts.push(`<p>Nothing is sent for real yet: replies and emails sent from the app are drafts.</p>`);
   for (const m of v.mailboxes) {
     const g = v.grants.find((x) => x.connection_id === m.id);
-    parts.push(`<p><b>${escapeHtml(m.account_email)}</b>: ${m.status !== "active" ? "needs reconnecting" : !g ? `not used by ${name}` : g.approved_hash !== v.hash ? "the automations changed" : g.can_send ? (v.anyLive ? "used, may send" : "used, may send (the app's replies are drafts for now, so nothing is sent)") : "used"}</p>`);
+    parts.push(`<p><b>${escapeHtml(m.account_email)}</b>: ${m.status !== "active" ? "needs reconnecting" : !g ? `not used by ${name}` : g.approved_hash !== v.hash ? "the automations changed" : g.can_send
+              ? v.anyLive
+                ? "used, may send"
+                : v.liveSending
+                  ? "used, may send (emails sent from the app go out; automation replies are drafts for now)"
+                  : "used, may send (nothing is sent for real yet)"
+              : "used"}</p>`);
     // Each button names the mailbox it acts on, for screen readers and people with several mailboxes.
     const box = m.account_email;
     if (m.status !== "active") parts.push(connectLink(`Reconnect ${box}`, { reconnect: "1" }));
@@ -882,6 +904,8 @@ export interface Mail {
   inReplyTo: string;
   references: string;
   cc: string;
+  /** Google checked the sender: DMARC passed, or SPF or DKIM passed for the From address's domain. */
+  senderVerified: boolean;
   snippet: string;
   body: string;
 }
@@ -928,6 +952,12 @@ export async function threadHeaders(s: Session, threadId: string): Promise<{ mes
   if (!id) return { messageId: null, references: null };
   const refs = header("references");
   return { messageId: id, references: refs ? `${refs} ${id}` : id };
+}
+
+/** The Message-ID Gmail gave an email it sent (it replaces ours), or null. */
+export async function sentMessageId(s: Session, id: string): Promise<string | null> {
+  const m = await api<{ payload?: Part }>(s, `/messages/${encodeURIComponent(id)}?format=metadata&metadataHeaders=Message-ID`);
+  return header(m.payload, "message-id").trim() || null;
 }
 
 /** Sends a raw RFC 822 message (base64url), in `threadId` when given. Returns Gmail's message id. */
@@ -982,10 +1012,17 @@ export function decodeHeader(v: string): string {
 }
 
 /** "Ada Lovelace <ada@example.com>" → name and lowercase email (the first address). */
-export function parseAddress(v: string): { name: string; email: string } {
-  const m = /^\s*"?([^"<]*?)"?\s*<([^>]+)>/.exec(v);
-  const email = normEmail(m ? m[2]! : (/[^\s,;<>"]+@[^\s,;<>"]+/.exec(v)?.[0] ?? ""));
-  return { name: (m?.[1] ?? "").trim(), email: isEmail(email) ? email : "" };
+/**
+ * The address of a raw (not yet decoded) header: the last <...> outside quoted text and comments, which a
+ * display name can fill with anything. `single` is false when the header holds more than one address.
+ */
+export function parseAddress(v: string): { name: string; email: string; single: boolean } {
+  const blank = (x: string) => " ".repeat(x.length); // keeps positions lined up with v
+  const bare = v.replace(/"(?:\\.|[^"\\])*"/g, blank).replace(/\((?:\\.|[^()\\])*\)/g, blank);
+  const i = bare.lastIndexOf("<"), j = i < 0 ? -1 : bare.indexOf(">", i);
+  const email = normEmail(j > i ? bare.slice(i + 1, j) : (/[^\s,;<>"]+@[^\s,;<>"]+/.exec(bare)?.[0] ?? ""));
+  const name = decodeHeader(i >= 0 ? v.slice(0, i) : "").trim().replace(/^"(.*)"$/s, "$1").replace(/\\(.)/g, "$1").trim();
+  return { name, email: isEmail(email) ? email : "", single: (bare.match(/@/g) ?? []).length <= 1 && !/[<>]/.test(bare.slice(0, Math.max(i, 0))) };
 }
 
 const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
@@ -1025,11 +1062,33 @@ function findPart(p: Part | undefined, type: string): Part | undefined {
   return undefined;
 }
 
+/**
+ * Whether Google's own check of the sender passed for the From address: the topmost Authentication-Results
+ * (the one Google added on receipt, from mx.google.com) shows dmarc=pass, or dkim=pass or spf=pass for the
+ * From domain or a parent of it. Anything else, including no such header, is unverified.
+ */
+export function senderVerified(p: Part | undefined, fromEmail: string): boolean {
+  const top = p?.headers?.find((x) => x.name.toLowerCase() === "authentication-results")?.value ?? "";
+  // One result per ";" part, read only at its start: quoted text and comments, which the sender's own values can fill, are dropped first.
+  const parts = top.replace(/"(?:\\.|[^"\\])*"/g, "").replace(/\([^()]*\)/g, "").split(";").map((x) => x.trim());
+  if (parts.shift()?.toLowerCase() !== "mx.google.com") return false;
+  const domain = fromEmail.split("@")[1]?.toLowerCase() ?? "";
+  if (!domain) return false;
+  const of = (method: string) => parts.filter((x) => new RegExp(`^${method}=`, "i").test(x));
+  const passed = (x: string) => /^[a-z]+=pass(?:\s|$)/i.test(x);
+  const prop = (x: string, name: string) => new RegExp(`(?:^|\\s)${name}=(?:[^\\s@]*@)?([^\\s]+)`, "i").exec(x)?.[1]?.toLowerCase();
+  const aligned = (d: string | undefined) => !!d && (domain === d || domain.endsWith(`.${d}`));
+  const dmarc = of("dmarc");
+  if (dmarc.length) return dmarc.some((x) => passed(x) && prop(x, "header\\.from") === domain);
+  return of("dkim").some((x) => passed(x) && aligned(prop(x, "header\\.(?:i|d)"))) || of("spf").some((x) => passed(x) && aligned(prop(x, "smtp\\.mailfrom")));
+}
+
 export function parseMessage(m: { id: string; threadId: string; internalDate?: string; labelIds?: string[]; snippet?: string; payload?: Part }): Mail {
   const p = m.payload;
   const h = (n: string) => decodeHeader(header(p, n));
-  const from = parseAddress(h("from"));
-  const replyTo = parseAddress(h("reply-to"));
+  // Addresses from the raw headers: only display names are decoded, so an encoded name can't hold an address.
+  const from = parseAddress(header(p, "from"));
+  const replyTo = parseAddress(header(p, "reply-to"));
   const plain = findPart(p, "text/plain");
   const html = plain ? undefined : findPart(p, "text/html");
   const part = plain ?? html;
@@ -1055,6 +1114,7 @@ export function parseMessage(m: { id: string; threadId: string; internalDate?: s
     inReplyTo: header(p, "in-reply-to").trim(),
     references: header(p, "references").trim(),
     cc: h("cc"),
+    senderVerified: from.single && senderVerified(p, from.email),
     snippet: normalizeText(m.snippet ?? ""),
     body: normalizeText(body),
   };
