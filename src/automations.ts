@@ -225,7 +225,8 @@ async function linkedConversation(env: Env, siteId: string, mail: Pick<Mail, "in
   const from = normEmail(mail.fromEmail);
   const mine = (l: typeof byId) => (mail.senderVerified ? l.find((r) => r.participants.includes(from)) : undefined);
   const hit = mine(byId.filter((r) => r.conversation)) ?? mine(inT) ?? mine(byId);
-  if (hit) return hit;
+  // A row of the email itself without a conversation doesn't let anyone past one the app knows.
+  if (hit && (hit.conversation || !known)) return hit;
   return known ? { conversation: null, participants: [], rejected: true } : null;
 }
 
@@ -606,7 +607,12 @@ async function execute(s: Session, run: RunRow): Promise<Outcome> {
   const vars = varsOf(a, mail, conn.account_email, conn.owner_email);
   // {{conversation}}: the record a reply answers, else the record this automation saves (its rendered key).
   // A save into {{conversation}} uses only a real link, never anything rendered from the email.
-  const conversation = linked?.conversation ?? (a.save && !isTableSave(a.save) && !INTO_CONVERSATION.test(a.save.key) ? render(a.save.key, vars).slice(0, 256) : null);
+  let conversation = linked?.conversation ?? (a.save && !isTableSave(a.save) && !INTO_CONVERSATION.test(a.save.key) ? render(a.save.key, vars).slice(0, 256) : null);
+  // Someone outside a known conversation doesn't reach its record or assignee through a key the app renders (one keyed
+  // by thread) either. The save itself still goes there, as any reply in a handled thread did before phase 3.
+  const intoKnown =
+    !!found?.rejected && !!conversation && !!(await env.DB.prepare("SELECT 1 FROM gmail_rfc_ids WHERE site_id = ? AND conversation = ? LIMIT 1").bind(site.id, conversation).first());
+  if (intoKnown) conversation = null;
   vars.conversation = conversation ?? "";
   vars.record = {};
 
@@ -644,7 +650,7 @@ async function execute(s: Session, run: RunRow): Promise<Outcome> {
     await env.DB.prepare("INSERT OR IGNORE INTO gmail_threads (site_id, connection_id, thread_id, created_at) VALUES (?, ?, ?, ?)").bind(site.id, conn.id, run.thread_id, now()).run();
     // A reply in a conversation keeps its people as they were; a first email brings its own (never its Reply-To,
     // which isn't checked: a reply goes there only when the app sends one, which records it then).
-    await linkRfc(env, site.id, mail.messageId, conn.id, run.thread_id, conversation, linked ? linked.participants : addressesIn(mail.fromEmail, mail.to, mail.cc));
+    await linkRfc(env, site.id, mail.messageId, conn.id, run.thread_id, conversation, found?.rejected ? [] : linked ? linked.participants : addressesIn(mail.fromEmail, mail.to, mail.cc));
   });
   if (a.reply) {
     const r = a.reply;

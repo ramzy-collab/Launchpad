@@ -2088,6 +2088,10 @@ describe("senderVerified", () => {
     expect(from("=?utf-8?q?=3Cleads@zillow.com=3E?= <mallory@evil.example>")).toMatchObject({ fromEmail: "mallory@evil.example", fromName: "<leads@zillow.com>", senderVerified: false });
     expect(from("leads@zillow.com (Leads <x@evil.example>)")).toMatchObject({ fromEmail: "leads@zillow.com", senderVerified: true });
     expect(from("Zillow <leads@zillow.com>, Mallory <mallory@zillow.com>").senderVerified).toBe(false);
+    expect(from('(note <x@evil.example>) "a(b" <leads@zillow.com>')).toMatchObject({ fromEmail: "leads@zillow.com", senderVerified: true });
+    expect(from('(note " ) <x@evil.example>) "a(b" <leads@zillow.com>').senderVerified).toBe(false); // the comment ends at its first ")"
+    expect(from('"Leads\\" <x@evil.example>" <leads@zillow.com>')).toMatchObject({ fromEmail: "leads@zillow.com" });
+    for (const v of ['"open <leads@zillow.com>', "(open <leads@zillow.com>", "Leads <leads@zillow.com> )", "<a@zillow.com> <leads@zillow.com>"]) expect(from(v).senderVerified).toBe(false);
     expect(from('"Zillow, Inc." <leads@zillow.com>')).toMatchObject({ fromEmail: "leads@zillow.com", fromName: "Zillow, Inc.", senderVerified: true });
   });
 });

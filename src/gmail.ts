@@ -1014,15 +1014,29 @@ export function decodeHeader(v: string): string {
 /** "Ada Lovelace <ada@example.com>" → name and lowercase email (the first address). */
 /**
  * The address of a raw (not yet decoded) header: the last <...> outside quoted text and comments, which a
- * display name can fill with anything. `single` is false when the header holds more than one address.
+ * display name can fill with anything. `single` is false when the header holds more than one address, or its
+ * quotes, comments or angle brackets don't balance.
  */
 export function parseAddress(v: string): { name: string; email: string; single: boolean } {
-  const blank = (x: string) => " ".repeat(x.length); // keeps positions lined up with v
-  const bare = v.replace(/"(?:\\.|[^"\\])*"/g, blank).replace(/\((?:\\.|[^()\\])*\)/g, blank);
+  // One pass, so quotes inside comments and parentheses inside quotes stay literal; quoted and comment text is blanked.
+  let bare = "", quote = false, depth = 0, ok = true;
+  for (let k = 0; k < v.length; k++) {
+    const c = v[k]!;
+    if ((quote || depth) && c === "\\") { bare += "  "; k++; continue; }
+    if (quote) { bare += " "; if (c === '"') quote = false; continue; }
+    if (c === '"' && !depth) { quote = true; bare += " "; continue; }
+    if (c === "(") { depth++; bare += " "; continue; }
+    if (depth) { bare += " "; if (c === ")") depth--; continue; }
+    if (c === ")") ok = false;
+    bare += c;
+  }
+  if (quote || depth) ok = false;
   const i = bare.lastIndexOf("<"), j = i < 0 ? -1 : bare.indexOf(">", i);
   const email = normEmail(j > i ? bare.slice(i + 1, j) : (/[^\s,;<>"]+@[^\s,;<>"]+/.exec(bare)?.[0] ?? ""));
   const name = decodeHeader(i >= 0 ? v.slice(0, i) : "").trim().replace(/^"(.*)"$/s, "$1").replace(/\\(.)/g, "$1").trim();
-  return { name, email: isEmail(email) ? email : "", single: (bare.match(/@/g) ?? []).length <= 1 && !/[<>]/.test(bare.slice(0, Math.max(i, 0))) };
+  const brackets = (bare.match(/</g) ?? []).length + (bare.match(/>/g) ?? []).length;
+  const single = ok && (bare.match(/@/g) ?? []).length <= 1 && (brackets === 0 || (brackets === 2 && j > i && !bare.slice(j + 1).trim()));
+  return { name, email: isEmail(email) ? email : "", single };
 }
 
 const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
