@@ -1146,6 +1146,15 @@ describe("Gmail: each person's own mailbox in an app (mailboxes)", () => {
     await tick();
     expect((await env.DB.prepare("SELECT trigger FROM automation_runs WHERE site_id = ? AND message_id IN ('f1', 'f2', 'f3')").bind(t.siteId).all()).results).toEqual([{ trigger: "gmail.message" }, { trigger: "gmail.message" }, { trigger: "gmail.message" }]);
 
+    // A new email with a forged From whose key (by sender) names the lead's conversation: no record, no assignee.
+    const before = g.sent.length;
+    arrive({ id: "f4", threadId: "tf4", from: "Zillow <leads@zillow.com>", replyTo: "mallory@example.com", subject: "Lead", body: "Forged", mailbox: t.a, auth: "" });
+    await tick();
+    await tick();
+    expect(await env.DB.prepare("SELECT to_email, status FROM outbox WHERE site_id = ? AND automation = 'new_lead' ORDER BY rowid DESC LIMIT 1").bind(t.siteId).first()).toEqual({ to_email: "leads@zillow.com", status: "needs_review" });
+    expect(await env.DB.prepare("SELECT participants FROM gmail_rfc_ids WHERE site_id = ? AND rfc_id = '<f4@mail.example>'").bind(t.siteId).first("participants")).toBe("[]");
+    expect(g.sent.length).toBe(before);
+
     // A stranger Gmail filed into the thread B handled: a reply in the thread, but not in the conversation.
     arrive({ id: "x2", threadId: "tb2", from: "Mallory <mallory@zillow.com>", subject: "Re: Lead", body: "Hi", mailbox: t.b });
     await tick();

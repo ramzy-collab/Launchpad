@@ -608,11 +608,19 @@ async function execute(s: Session, run: RunRow): Promise<Outcome> {
   // {{conversation}}: the record a reply answers, else the record this automation saves (its rendered key).
   // A save into {{conversation}} uses only a real link, never anything rendered from the email.
   let conversation = linked?.conversation ?? (a.save && !isTableSave(a.save) && !INTO_CONVERSATION.test(a.save.key) ? render(a.save.key, vars).slice(0, 256) : null);
-  // Someone outside a known conversation doesn't reach its record or assignee through a key the app renders (one keyed
-  // by thread) either. The save itself still goes there, as any reply in a handled thread did before phase 3.
-  const intoKnown =
-    !!found?.rejected && !!conversation && !!(await env.DB.prepare("SELECT 1 FROM gmail_rfc_ids WHERE site_id = ? AND conversation = ? LIMIT 1").bind(site.id, conversation).first());
-  if (intoKnown) conversation = null;
+  // A key the app renders (by sender, by thread) can name a conversation the app knows: it's that conversation only
+  // for one of its people Google verified. Anyone else gets no conversation, record or assignee, adds no one to it and
+  // has no Reply-To followed; the save itself still goes where the key says, as before phase 3.
+  let guest = !!found?.rejected;
+  let people = linked?.participants;
+  if (!linked?.conversation && conversation) {
+    const { results } = await env.DB.prepare("SELECT participants FROM gmail_rfc_ids WHERE site_id = ? AND conversation = ? ORDER BY created_at DESC LIMIT 20").bind(site.id, conversation).all<{ participants: string }>();
+    if (results.length) {
+      const known = [...new Set(results.flatMap((r) => JSON.parse(r.participants) as string[]))];
+      if (mail.senderVerified && known.includes(normEmail(mail.fromEmail))) people = known;
+      else (conversation = null), (guest = true);
+    }
+  }
   vars.conversation = conversation ?? "";
   vars.record = {};
 
@@ -650,7 +658,7 @@ async function execute(s: Session, run: RunRow): Promise<Outcome> {
     await env.DB.prepare("INSERT OR IGNORE INTO gmail_threads (site_id, connection_id, thread_id, created_at) VALUES (?, ?, ?, ?)").bind(site.id, conn.id, run.thread_id, now()).run();
     // A reply in a conversation keeps its people as they were; a first email brings its own (never its Reply-To,
     // which isn't checked: a reply goes there only when the app sends one, which records it then).
-    await linkRfc(env, site.id, mail.messageId, conn.id, run.thread_id, conversation, found?.rejected ? [] : linked ? linked.participants : addressesIn(mail.fromEmail, mail.to, mail.cc));
+    await linkRfc(env, site.id, mail.messageId, conn.id, run.thread_id, conversation, guest ? [] : (people ?? addressesIn(mail.fromEmail, mail.to, mail.cc)));
   });
   if (a.reply) {
     const r = a.reply;
@@ -659,7 +667,7 @@ async function execute(s: Session, run: RunRow): Promise<Outcome> {
     if (conversation) vars.record = ((await kvGet(env, { siteId: site.id }, conversation).catch(() => null))?.value as Record<string, unknown> | undefined) ?? {};
     await step("reply", async () => {
       // In a linked conversation, a Reply-To naming someone who wasn't part of it isn't followed: the sender gets the reply.
-      const replyTo = found?.rejected || (linked && !linked.participants.includes(normEmail(mail.replyToEmail))) ? mail.fromEmail : mail.replyToEmail;
+      const replyTo = guest || (people && !people.includes(normEmail(mail.replyToEmail))) ? mail.fromEmail : mail.replyToEmail;
       const to = normEmail(r.to ? render(r.to, vars) : replyTo);
       if (!isEmail(to) || to === conn.account_email) return;
       const subject = r.subject ? render(r.subject, vars) : /^re:/i.test(mail.subject) ? mail.subject : `Re: ${mail.subject}`;
