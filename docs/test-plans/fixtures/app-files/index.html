@@ -90,8 +90,8 @@
       if (kind === "csv") return ok(new File(["name,stage\nTest Lead,new\n"], "leads.csv", { type: "text/csv" }));
       if (kind === "pdf") return ok(new File([pdf(60)], "plan.pdf", { type: "application/pdf" }));
       if (kind === "bigpdf") return ok(new File([pdf(2 * 1024 * 1024)], "big-plan.pdf", { type: "application/pdf" }));
-      if (kind === "fakepng") return ok(new File(["<html><script>alert(1)</script></html>"], "fake.png", { type: "image/png" }));
-      if (kind === "svg") return ok(new File(['<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'], "drawing.svg", { type: "image/svg+xml" }));
+      if (kind === "fakepng") return ok(new File(["<html><script>alert(1)<\/script></html>"], "fake.png", { type: "image/png" }));
+      if (kind === "svg") return ok(new File(['<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)<\/script></svg>'], "drawing.svg", { type: "image/svg+xml" }));
       if (kind === "html") return ok(new File(["<html><body>Hi</body></html>"], "page.html", { type: "text/html" }));
       if (kind === "empty") return ok(new File([], "empty.png", { type: "image/png" }));
       ok(null);

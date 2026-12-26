@@ -3,7 +3,7 @@
 import { homeHead, topNav } from "./dashboard/home";
 import { htmlResponse } from "./dashboard/layout";
 
-const UPDATED = "November 29, 2026";
+const UPDATED = "December 26, 2026";
 const CONTACT = "hello@formelab.ai";
 
 const BODY = `
