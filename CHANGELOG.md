@@ -2,6 +2,10 @@
 
 Everything that has changed in Formelab, newest first. Shown in the admin panel under Changelog.
 
+## 2026-12-26
+
+- **Fixes from the App Files staging test run.** On an app's Files tab, long table and column names now wrap instead of making a phone screen scroll sideways, and the tab has the same padding as the others. The privacy page's "Last updated" date now matches its latest changes. The App Files test app's page script no longer stops partway.
+
 ## 2026-12-24
 
 - **Sending by hand keeps a lead's thread after a reconnect (Gmail, staging).** From the manual send test run (LS-01): after an agent disconnected and reconnected the same mailbox, `formelab.gmail.send()` started a new conversation for leads saved before the reconnect, because disconnecting forgot which threads each app had handled. Now a disconnect keeps those thread ids (never content) for 90 days, and the same person reconnecting the same Google account gets them back: sends from old leads reply in their thread, and replies in old threads start the app's reply automations again. A different account, or a thread the app never handled, even one in the person's own mailbox, still starts a new conversation. Deleting the person's account forgets the kept threads at once.

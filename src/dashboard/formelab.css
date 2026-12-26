@@ -437,7 +437,7 @@ button.cta { border: 0; cursor: pointer; font: inherit; font-weight: 600; }
 .dash main .tabbar button[aria-selected="true"] { color: var(--fl-ink); border-bottom-color: var(--fl-accent); }
 .dash section.panel { margin-top: 0; padding: 0; }
 .dash section.panel[hidden] { display: none; }
-.dash section#panel-update, .dash section#panel-activity, .dash section#panel-connected { padding: clamp(20px, 3vw, 28px); }
+.dash section#panel-files, .dash section#panel-update, .dash section#panel-activity, .dash section#panel-connected { padding: clamp(20px, 3vw, 28px); }
 .block { padding: clamp(20px, 3vw, 28px); }
 .block + .block { border-top: 1px solid var(--fl-line); }
 .block-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
@@ -994,6 +994,8 @@ table.tp-cases td.res { width: 10rem; }
 .cx-app-txt a { font-weight: 600; color: var(--fl-ink); text-decoration: none; word-break: normal; }
 .cx-app-txt a:hover { color: var(--fl-accent); }
 .cx-app-txt span { font-size: .8rem; color: var(--fl-ink-soft); }
+/* Table and column names can be 40 characters each, with nowhere to break. */
+#panel-files .cx-app-txt strong { overflow-wrap: anywhere; }
 .cx-num { font-size: .85rem; color: var(--fl-ink-soft); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .cx-code { background: var(--fl-surface-2); border-radius: var(--fl-radius-sm); padding: 12px; overflow-x: auto; white-space: pre; word-break: normal; font-size: .8rem; line-height: 1.55; }
 .cx-facts { margin: 0; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 16px; font-size: .9rem; }
