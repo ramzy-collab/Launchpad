@@ -1012,10 +1012,17 @@ export function decodeHeader(v: string): string {
 }
 
 /** "Ada Lovelace <ada@example.com>" → name and lowercase email (the first address). */
-export function parseAddress(v: string): { name: string; email: string } {
-  const m = /^\s*"?([^"<]*?)"?\s*<([^>]+)>/.exec(v);
-  const email = normEmail(m ? m[2]! : (/[^\s,;<>"]+@[^\s,;<>"]+/.exec(v)?.[0] ?? ""));
-  return { name: (m?.[1] ?? "").trim(), email: isEmail(email) ? email : "" };
+/**
+ * The address of a raw (not yet decoded) header: the last <...> outside quoted text and comments, which a
+ * display name can fill with anything. `single` is false when the header holds more than one address.
+ */
+export function parseAddress(v: string): { name: string; email: string; single: boolean } {
+  const blank = (x: string) => " ".repeat(x.length); // keeps positions lined up with v
+  const bare = v.replace(/"(?:\\.|[^"\\])*"/g, blank).replace(/\((?:\\.|[^()\\])*\)/g, blank);
+  const i = bare.lastIndexOf("<"), j = i < 0 ? -1 : bare.indexOf(">", i);
+  const email = normEmail(j > i ? bare.slice(i + 1, j) : (/[^\s,;<>"]+@[^\s,;<>"]+/.exec(bare)?.[0] ?? ""));
+  const name = decodeHeader(i >= 0 ? v.slice(0, i) : "").trim().replace(/^"(.*)"$/s, "$1").replace(/\\(.)/g, "$1").trim();
+  return { name, email: isEmail(email) ? email : "", single: (bare.match(/@/g) ?? []).length <= 1 && !/[<>]/.test(bare.slice(0, Math.max(i, 0))) };
 }
 
 const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
@@ -1079,8 +1086,9 @@ export function senderVerified(p: Part | undefined, fromEmail: string): boolean 
 export function parseMessage(m: { id: string; threadId: string; internalDate?: string; labelIds?: string[]; snippet?: string; payload?: Part }): Mail {
   const p = m.payload;
   const h = (n: string) => decodeHeader(header(p, n));
-  const from = parseAddress(h("from"));
-  const replyTo = parseAddress(h("reply-to"));
+  // Addresses from the raw headers: only display names are decoded, so an encoded name can't hold an address.
+  const from = parseAddress(header(p, "from"));
+  const replyTo = parseAddress(header(p, "reply-to"));
   const plain = findPart(p, "text/plain");
   const html = plain ? undefined : findPart(p, "text/html");
   const part = plain ?? html;
@@ -1106,7 +1114,7 @@ export function parseMessage(m: { id: string; threadId: string; internalDate?: s
     inReplyTo: header(p, "in-reply-to").trim(),
     references: header(p, "references").trim(),
     cc: h("cc"),
-    senderVerified: senderVerified(p, from.email),
+    senderVerified: from.single && senderVerified(p, from.email),
     snippet: normalizeText(m.snippet ?? ""),
     body: normalizeText(body),
   };

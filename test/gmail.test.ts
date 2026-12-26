@@ -1151,7 +1151,14 @@ describe("Gmail: each person's own mailbox in an app (mailboxes)", () => {
     await tick();
     await tick();
     expect(((await t.record()).messages as unknown[]).length).toBe(1);
-    expect(await env.DB.prepare("SELECT status FROM outbox WHERE site_id = ? AND once_key LIKE '%:x2'").bind(t.siteId).first("status")).not.toBe("sent");
+    expect(await env.DB.prepare("SELECT status FROM outbox WHERE site_id = ? AND once_key LIKE '%:x2'").bind(t.siteId).first("status")).toBe("needs_review");
+
+    // A display name holding the lead's address doesn't make the email theirs.
+    arrive({ id: "x3", threadId: "tb2", from: '"<leads@zillow.com>" <mallory@zillow.com>', subject: "Re: Lead", body: "Hi", mailbox: t.b, inReplyTo: bSent, replyTo: "leads@zillow.com" });
+    await tick();
+    await tick();
+    expect(((await t.record()).messages as unknown[]).length).toBe(1);
+    expect(await env.DB.prepare("SELECT to_email, status FROM outbox WHERE site_id = ? AND once_key LIKE '%:x3'").bind(t.siteId).first()).toEqual({ to_email: "mallory@zillow.com", status: "needs_review" });
 
     // The lead's own reply naming a stranger in Reply-To, twice: the reply goes to the lead both times.
     arrive({ id: "b4", threadId: "tb4", from: "Zillow <leads@zillow.com>", subject: "Re: Lead", body: "Write here", mailbox: t.b, inReplyTo: bSent, replyTo: "mallory@example.com" });
@@ -2074,5 +2081,13 @@ describe("senderVerified", () => {
     expect(v("mx.google.com; dkim=pass header.i=@zillow.com; dmarc=fail header.from=zillow.com")).toBe(false);
     expect(v("mx.google.com; dmarc=pass header.from=evil.example")).toBe(false);
     expect(senderVerified(undefined, "leads@zillow.com")).toBe(false);
+  });
+  it("reads the From address outside quoted names, comments and encoded words", () => {
+    const from = (value: string) => parseMessage({ id: "m", threadId: "t", payload: { headers: [{ name: "From", value }, { name: "Authentication-Results", value: "mx.google.com; dmarc=pass header.from=zillow.com" }] } } as never);
+    expect(from('"<leads@zillow.com>" <mallory@zillow.com>')).toMatchObject({ fromEmail: "mallory@zillow.com", fromName: "<leads@zillow.com>" });
+    expect(from("=?utf-8?q?=3Cleads@zillow.com=3E?= <mallory@evil.example>")).toMatchObject({ fromEmail: "mallory@evil.example", fromName: "<leads@zillow.com>", senderVerified: false });
+    expect(from("leads@zillow.com (Leads <x@evil.example>)")).toMatchObject({ fromEmail: "leads@zillow.com", senderVerified: true });
+    expect(from("Zillow <leads@zillow.com>, Mallory <mallory@zillow.com>").senderVerified).toBe(false);
+    expect(from('"Zillow, Inc." <leads@zillow.com>')).toMatchObject({ fromEmail: "leads@zillow.com", fromName: "Zillow, Inc.", senderVerified: true });
   });
 });
