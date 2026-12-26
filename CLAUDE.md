@@ -31,15 +31,18 @@ language and one primary action per screen. Never use em dashes in UI copy.
 
 ## Every chat starts with a published plan
 
-Several chats often run in parallel, so each one keeps a plan page that shows where it stands.
+Several chats often run in parallel, so each one keeps a progress tracker that shows where it stands.
 
-1. Before changing anything (code, config, data or deploys), write a short plan and publish it as
-   an artifact titled `Plan: Formelab · <task>`, then give the link in chat. Looking around first
-   is fine. A chat that only answers a question needs no plan.
-2. The page shows, top to bottom: **where we are now** (one or two sentences), what is waiting on
-   the user, the goal, the steps each marked Done, In progress, Next or Blocked, the branch and
-   PR, and when it was last updated.
-3. Update the same artifact (same link) when a step changes state, the plan changes, or you stop
+1. Before changing anything (code, config, data or deploys), write a **comprehensive** plan and
+   publish it as an artifact titled `Plan: Formelab · <task>`, then give the link in chat. Looking
+   around first is fine. A chat that only answers a question needs no plan.
+2. Build the page from `docs/plan-page-template.html`, changing only the title and the `PLAN` data.
+3. Comprehensive means the whole road, not just the next task: every phase through testing, staging
+   and production, every step with its owner (You, Claude or Cowork) and state, test counts, PR
+   numbers, and the decisions waiting on the user.
+4. Write it in plain language. The headline says where the work stands, and "Next for you" names
+   one action.
+5. Update the same artifact (same link) when a step changes state, the plan changes, or you stop
    to wait for the user. A resumed chat updates its existing page instead of making a new one.
-4. Never put secrets, customer data or personal details on the page.
-5. If publishing is not available, say so and keep the same plan in chat.
+6. Never put secrets, customer data or personal details on the page.
+7. If publishing is not available, say so and keep the same plan in chat.

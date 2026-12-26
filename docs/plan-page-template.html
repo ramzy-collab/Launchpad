@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Plan: Formelab · TASK</title>
+<meta name="claude:search" content="A progress tracker for one piece of Formelab work, laid out as phases with every step on a vertical track. It shows where the work stands, who acts next, test results and open decisions.">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#10191e);--ink:light-dark(#121212,#eef2f4);--mute:light-dark(#555c61,#9fb0b9);--red:light-dark(#c4100a,#ff6a60);--slate:light-dark(#2e6f8e,#7cc0de);--panel:light-dark(#e3ecf0,#182a33);--rule:light-dark(#cfd8dc,#2a3d47)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,sans-serif}
+main{max-width:920px;margin:0 auto;padding:32px 16px 64px}
+h1,h2,h3{line-height:1.2;margin:0}
+h1{font-size:clamp(28px,5vw,42px)}
+h2{font-size:22px;margin:36px 0 14px}
+h2 small{font-size:14px;font-weight:600;color:var(--mute);margin-left:8px}
+h3{font-size:17px}
+p{margin:6px 0 0}
+.mute,.meta{color:var(--mute);font-size:14px}
+.facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:0 20px;margin-top:24px;border-top:3px solid var(--ink)}
+.facts div{padding:14px 0;border-bottom:1px solid var(--rule)}
+.facts b,.ph b{display:block;font-size:13px;color:var(--mute)}
+.facts span{font-weight:700;font-size:19px;line-height:1.3;display:block;overflow-wrap:anywhere}
+.facts .me span{color:var(--red)}
+.phases{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:6px;margin-top:24px}
+.ph{background:var(--panel);padding:12px;border-top:6px solid var(--rule)}
+.ph.done{border-color:var(--slate)}.ph.now{border-color:var(--red)}
+.bar{height:6px;background:var(--rule);margin-top:8px}.bar i{display:block;height:100%;background:var(--slate)}.ph.now .bar i{background:var(--red)}
+ol{list-style:none;margin:0;padding:0}
+.st{display:grid;grid-template-columns:28px minmax(0,1fr);gap:14px;position:relative;padding-bottom:18px}
+.st::before{content:"";position:absolute;left:13px;top:26px;bottom:0;width:2px;background:var(--rule)}
+.st:last-child::before{display:none}
+.dot{width:28px;height:28px;border-radius:50%;border:3px solid var(--rule)}
+.done .dot{background:var(--slate);border-color:var(--slate)}
+.now .dot{border-color:var(--red)}
+.blocked .dot{border-color:var(--red);border-style:dashed}
+.who{display:inline-block;font-size:13px;font-weight:700;padding:1px 8px;margin-right:6px;background:var(--panel);color:var(--ink)}
+.who.you{background:var(--red);color:var(--bg)}
+.decs{display:grid;gap:6px}.decs div{background:var(--panel);padding:14px}
+</style>
+</head>
+<body>
+<main>
+<p class="mute" id="area"></p>
+<h1 id="headline"></h1>
+<p class="mute" id="summary"></p>
+<div class="facts">
+<div class="me"><b>Happening now</b><span id="now"></span></div>
+<div><b>Next for you</b><span id="you"></span></div>
+<div><b>Branch and pull request</b><span id="branch"></span></div>
+<div><b>Last updated</b><span id="updated"></span></div>
+</div>
+<div class="phases" id="phases"></div>
+<div id="groups"></div>
+<h2>Decisions waiting on you</h2>
+<div class="decs" id="decisions"></div>
+</main>
+<script>
+// Edit only PLAN. Step state s: done | now | blocked | next | later. Owner w: you | claude | cowork.
+// Optional per step: d (date or PR), p (detail), tests: [passed, failed, blocked, total].
+const PLAN = {
+  area: "Formelab, AREA",
+  headline: "Where the work stands, in one sentence",
+  summary: "The goal, and what is and is not live.",
+  now: "What is being worked on",
+  you: "The one thing to do next, or Nothing",
+  branch: "claude/branch-name, no pull request yet",
+  updated: "Month D, YYYY, h:mm UTC",
+  phases: [
+    { name: "Plan", steps: [{ s: "now", w: "claude", t: "Look into it and write the plan" }] },
+    { name: "Build", steps: [{ s: "next", w: "claude", t: "Build it, with automated tests" }] },
+    { name: "Test", steps: [{ s: "later", w: "cowork", t: "Browser test plan run", tests: [0, 0, 0, 10] }] },
+    { name: "Ship", steps: [{ s: "later", w: "you", t: "Merge and approve production" }] },
+  ],
+  decisions: [], // { t: "Question", p: "What depends on it" }
+};
+const label = { done: "Done", now: "In progress", blocked: "Blocked", next: "Next", later: "Later" };
+const owner = { you: "You", claude: "Claude", cowork: "Cowork" };
+const esc = (v) => String(v).replace(/[&<>"']/g, (c) => "&#" + c.charCodeAt(0) + ";");
+const $ = (id) => document.getElementById(id);
+for (const k of ["area", "headline", "summary", "now", "you", "branch", "updated"]) $(k).textContent = PLAN[k];
+const count = (ph) => ph.steps.filter((x) => x.s === "done").length;
+$("phases").innerHTML = PLAN.phases.map((ph, i) => {
+  const done = count(ph), all = ph.steps.length;
+  const cls = done === all ? "done" : ph.steps.some((x) => x.s === "now" || x.s === "blocked") ? "now" : "";
+  return `<div class="ph ${cls}"><b>Phase ${i + 1}</b><strong>${esc(ph.name)}</strong><div class="bar" role="img" aria-label="${done} of ${all} steps done"><i style="width:${(100 * done) / all}%"></i></div></div>`;
+}).join("");
+$("groups").innerHTML = PLAN.phases.map((ph, i) => `<h2>Phase ${i + 1}: ${esc(ph.name)}<small>${count(ph)} of ${ph.steps.length} done</small></h2><ol>${ph.steps.map((x) => {
+  const t = x.tests ? `<p>Tests: ${x.tests[0]} passed, ${x.tests[1]} failed, ${x.tests[2]} blocked, of ${x.tests[3]}</p>` : "";
+  return `<li class="st ${x.s}"><div class="dot" aria-hidden="true"></div><div><h3>${esc(x.t)}</h3><div class="meta"><span class="who ${x.w === "you" ? "you" : ""}">${owner[x.w]}</span>${label[x.s]}${x.d ? " · " + esc(x.d) : ""}</div>${x.p ? `<p>${esc(x.p)}</p>` : ""}${t}</div></li>`;
+}).join("")}</ol>`).join("");
+$("decisions").innerHTML = PLAN.decisions.map((x) => `<div><strong>${esc(x.t)}</strong><p>${esc(x.p)}</p></div>`).join("") || "<p>None right now.</p>";
+</script>
+</body>
+</html>
