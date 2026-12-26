@@ -206,7 +206,9 @@ async function linkRfc(env: Env, siteId: string, messageId: string | null | unde
  * The newest conversation an email answers, found by exact Message-ID (In-Reply-To, then References), or null.
  * `inThread` (a reply in a thread this mailbox handled) also finds one through that thread, for replies without headers.
  */
-async function linkedConversation(env: Env, siteId: string, mail: Pick<Mail, "inReplyTo" | "references" | "threadId" | "fromEmail">, inThread: string | null): Promise<{ conversation: string | null; participants: string[] } | null> {
+async function linkedConversation(env: Env, siteId: string, mail: Pick<Mail, "inReplyTo" | "references" | "threadId" | "fromEmail" | "senderVerified">, inThread: string | null): Promise<{ conversation: string | null; participants: string[] } | null> {
+  // A From address anyone could have typed links nothing: only a sender Google checked.
+  if (!mail.senderVerified) return null;
   const ids = [...new Set([...rfcIds(mail.inReplyTo), ...rfcIds(mail.references).slice(-20)])];
   // Headers can be copied by anyone who saw a Message-ID: an email links by them only from someone the answered email was from or to.
   const { results } = ids.length
@@ -218,11 +220,11 @@ async function linkedConversation(env: Env, siteId: string, mail: Pick<Mail, "in
   const hit = results.map((r) => ({ conversation: r.conversation, participants: JSON.parse(r.participants) as string[] })).find((r) => r.participants.includes(from));
   const byId = hit ?? null;
   if (byId?.conversation || !inThread) return byId;
-  // Gmail already put it in a thread this mailbox handled (as before phase 3): that thread's conversation.
-  const t = await env.DB.prepare("SELECT conversation, participants FROM gmail_rfc_ids WHERE site_id = ? AND connection_id = ? AND thread_id = ? AND conversation IS NOT NULL ORDER BY created_at DESC LIMIT 1")
+  // Gmail already put it in a thread this mailbox handled: that thread's conversation, again only for its people.
+  const { results: inT } = await env.DB.prepare("SELECT conversation, participants FROM gmail_rfc_ids WHERE site_id = ? AND connection_id = ? AND thread_id = ? AND conversation IS NOT NULL ORDER BY created_at DESC LIMIT 20")
     .bind(siteId, inThread, mail.threadId)
-    .first<{ conversation: string | null; participants: string }>();
-  return t ? { conversation: t.conversation, participants: JSON.parse(t.participants) as string[] } : byId;
+    .all<{ conversation: string | null; participants: string }>();
+  return inT.map((r) => ({ conversation: r.conversation, participants: JSON.parse(r.participants) as string[] })).find((r) => r.participants.includes(from)) ?? byId;
 }
 
 /** The person's mailbox this app may send from in the background (granted, approved, usable), for assignee replies (spec 4.4). */
@@ -635,7 +637,9 @@ async function execute(s: Session, run: RunRow): Promise<Outcome> {
   // Later messages in this thread are replies to this app, and so is any email answering this one (spec 4.3).
   await step("thread", async () => {
     await env.DB.prepare("INSERT OR IGNORE INTO gmail_threads (site_id, connection_id, thread_id, created_at) VALUES (?, ?, ?, ?)").bind(site.id, conn.id, run.thread_id, now()).run();
-    await linkRfc(env, site.id, mail.messageId, conn.id, run.thread_id, conversation, addressesIn(mail.fromEmail, mail.replyToEmail, mail.to, mail.cc));
+    // A reply in a conversation keeps its people as they were; a first email brings its own (never its Reply-To,
+    // which isn't checked: a reply goes there only when the app sends one, which records it then).
+    await linkRfc(env, site.id, mail.messageId, conn.id, run.thread_id, conversation, linked ? linked.participants : addressesIn(mail.fromEmail, mail.to, mail.cc));
   });
   if (a.reply) {
     const r = a.reply;

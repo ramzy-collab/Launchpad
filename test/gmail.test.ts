@@ -2,7 +2,7 @@
 import { env } from "cloudflare:workers";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { runScheduled } from "../src/automations";
-import { buildRaw, normalizeText, parseMessage } from "../src/gmail";
+import { buildRaw, normalizeText, parseMessage, senderVerified } from "../src/gmail";
 import { appAt, call, ICON_PAGE, onOutbound, OWNER, publishZip, uniq } from "./helpers";
 import { parseRules } from "../src/rules";
 import IMPORT_FIXTURE from "../docs/test-plans/fixtures/gmail-import/formelab.json";
@@ -25,6 +25,8 @@ interface Msg {
   inReplyTo?: string;
   references?: string;
   replyTo?: string;
+  /** Google's Authentication-Results; a passing one when left out, none when "". */
+  auth?: string;
 }
 /** The fake mailbox: what Google answers, and what Formelab asked. */
 const g = {
@@ -57,6 +59,7 @@ const msgJson = (m: Msg) => ({
   payload: {
     mimeType: "multipart/alternative",
     headers: [
+      ...(m.auth === "" ? [] : [{ name: "Authentication-Results", value: m.auth ?? `mx.google.com; dkim=pass header.i=@${m.from.match(/@([^>\s]+)/)?.[1] ?? ""}` }]),
       { name: "From", value: m.from },
       { name: "To", value: g.account },
       { name: "Subject", value: m.subject },
@@ -1136,11 +1139,30 @@ describe("Gmail: each person's own mailbox in an app (mailboxes)", () => {
     expect(await env.DB.prepare("SELECT trigger FROM automation_runs WHERE site_id = ? AND message_id = 'x1'").bind(t.siteId).first("trigger")).toBe("gmail.message");
     expect(((await t.record()).messages as unknown[]).length).toBe(1);
 
-    // The lead's own reply naming a stranger in Reply-To: the reply goes to the lead.
+    // A forged From (Google's check failed, or none): not linked, whatever its headers say.
+    for (const [id, auth] of [["f1", "mx.google.com; spf=fail smtp.mailfrom=evil.example; dmarc=fail header.from=zillow.com"], ["f2", ""], ["f3", "evil.example; dmarc=pass"]] as const) {
+      arrive({ id, threadId: `t${id}`, from: "Zillow <leads@zillow.com>", subject: "Re: Lead", body: "Forged", mailbox: t.b, inReplyTo: bSent, auth });
+    }
+    await tick();
+    expect((await env.DB.prepare("SELECT trigger FROM automation_runs WHERE site_id = ? AND message_id IN ('f1', 'f2', 'f3')").bind(t.siteId).all()).results).toEqual([{ trigger: "gmail.message" }, { trigger: "gmail.message" }, { trigger: "gmail.message" }]);
+
+    // A stranger Gmail filed into the thread B handled: a reply in the thread, but not in the conversation.
+    arrive({ id: "x2", threadId: "tb2", from: "Mallory <mallory@zillow.com>", subject: "Re: Lead", body: "Hi", mailbox: t.b });
+    await tick();
+    await tick();
+    expect(((await t.record()).messages as unknown[]).length).toBe(1);
+    expect(await env.DB.prepare("SELECT status FROM outbox WHERE site_id = ? AND once_key LIKE '%:x2'").bind(t.siteId).first("status")).not.toBe("sent");
+
+    // The lead's own reply naming a stranger in Reply-To, twice: the reply goes to the lead both times.
     arrive({ id: "b4", threadId: "tb4", from: "Zillow <leads@zillow.com>", subject: "Re: Lead", body: "Write here", mailbox: t.b, inReplyTo: bSent, replyTo: "mallory@example.com" });
     await tick();
     await tick();
     expect(await env.DB.prepare("SELECT to_email FROM outbox WHERE site_id = ? AND once_key LIKE '%:b4'").bind(t.siteId).first("to_email")).toBe("leads@zillow.com");
+    arrive({ id: "b5", threadId: "tb5", from: "Zillow <leads@zillow.com>", subject: "Re: Lead", body: "Again", mailbox: t.b, inReplyTo: "<b4@mail.example>", replyTo: "mallory@example.com" });
+    await tick();
+    await tick();
+    expect(await env.DB.prepare("SELECT to_email FROM outbox WHERE site_id = ? AND once_key LIKE '%:b5'").bind(t.siteId).first("to_email")).toBe("leads@zillow.com");
+    expect(await env.DB.prepare("SELECT participants FROM gmail_rfc_ids WHERE site_id = ? AND rfc_id = '<b5@mail.example>'").bind(t.siteId).first("participants")).not.toContain("mallory");
 
     // Matching is exact: an email that only looks related is a new email.
     arrive({ id: "b3", threadId: "tb3", from: "Zillow <leads@zillow.com>", subject: "Re: Lead", body: "Hi again", mailbox: t.b, inReplyTo: "<not-ours@mail.example>" });
@@ -2033,5 +2055,24 @@ describe("Gmail import: past emails into an app (FL-04)", { timeout: 30_000 }, (
     expect(undone).toMatchObject({ status: "undone" });
     expect((undone.report as { kept: number }).kept).toBe(1);
     expect((await x.leads()).map((l) => l.thread)).toEqual(["t-z1"]);
+  });
+});
+
+describe("senderVerified", () => {
+  const v = (auth: string, from = "leads@zillow.com") => senderVerified({ headers: [{ name: "Authentication-Results", value: auth }] } as never, from);
+  it("trusts only Google's own passing check for the From domain", () => {
+    expect(v("mx.google.com; dmarc=pass (p=REJECT sp=REJECT dis=NONE) header.from=zillow.com")).toBe(true);
+    expect(v("mx.google.com; dkim=pass header.i=@zillow.com header.s=s1")).toBe(true);
+    expect(v("mx.google.com; dkim=pass header.i=@mail.zillow.com", "a@mail.zillow.com")).toBe(true);
+    expect(v("mx.google.com; spf=pass smtp.mailfrom=bounce@zillow.com")).toBe(true);
+    expect(v("mx.google.com; dkim=pass header.i=@evil.example; spf=pass smtp.mailfrom=x@evilzillow.com; dmarc=fail")).toBe(false);
+    expect(v("mx.google.com; dkim=fail header.i=@zillow.com")).toBe(false);
+    expect(v("evil.example; dmarc=pass")).toBe(false);
+    expect(v("mx.google.com; spf=softfail smtp.mailfrom=dmarc=pass@evil.example; dmarc=fail header.from=zillow.com")).toBe(false);
+    expect(v("mx.google.com; spf=neutral (dmarc=pass) smtp.mailfrom=x@evil.example")).toBe(false);
+    expect(v('mx.google.com; spf=neutral reason="dmarc=pass" smtp.mailfrom=x@evil.example')).toBe(false);
+    expect(v("mx.google.com; dkim=pass header.i=@zillow.com; dmarc=fail header.from=zillow.com")).toBe(false);
+    expect(v("mx.google.com; dmarc=pass header.from=evil.example")).toBe(false);
+    expect(senderVerified(undefined, "leads@zillow.com")).toBe(false);
   });
 });

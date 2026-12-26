@@ -904,6 +904,8 @@ export interface Mail {
   inReplyTo: string;
   references: string;
   cc: string;
+  /** Google checked the sender: DMARC passed, or SPF or DKIM passed for the From address's domain. */
+  senderVerified: boolean;
   snippet: string;
   body: string;
 }
@@ -1053,6 +1055,27 @@ function findPart(p: Part | undefined, type: string): Part | undefined {
   return undefined;
 }
 
+/**
+ * Whether Google's own check of the sender passed for the From address: the topmost Authentication-Results
+ * (the one Google added on receipt, from mx.google.com) shows dmarc=pass, or dkim=pass or spf=pass for the
+ * From domain or a parent of it. Anything else, including no such header, is unverified.
+ */
+export function senderVerified(p: Part | undefined, fromEmail: string): boolean {
+  const top = p?.headers?.find((x) => x.name.toLowerCase() === "authentication-results")?.value ?? "";
+  // One result per ";" part, read only at its start: quoted text and comments, which the sender's own values can fill, are dropped first.
+  const parts = top.replace(/"(?:\\.|[^"\\])*"/g, "").replace(/\([^()]*\)/g, "").split(";").map((x) => x.trim());
+  if (parts.shift()?.toLowerCase() !== "mx.google.com") return false;
+  const domain = fromEmail.split("@")[1]?.toLowerCase() ?? "";
+  if (!domain) return false;
+  const of = (method: string) => parts.filter((x) => new RegExp(`^${method}=`, "i").test(x));
+  const passed = (x: string) => /^[a-z]+=pass(?:\s|$)/i.test(x);
+  const prop = (x: string, name: string) => new RegExp(`(?:^|\\s)${name}=(?:[^\\s@]*@)?([^\\s]+)`, "i").exec(x)?.[1]?.toLowerCase();
+  const aligned = (d: string | undefined) => !!d && (domain === d || domain.endsWith(`.${d}`));
+  const dmarc = of("dmarc");
+  if (dmarc.length) return dmarc.some((x) => passed(x) && prop(x, "header\\.from") === domain);
+  return of("dkim").some((x) => passed(x) && aligned(prop(x, "header\\.(?:i|d)"))) || of("spf").some((x) => passed(x) && aligned(prop(x, "smtp\\.mailfrom")));
+}
+
 export function parseMessage(m: { id: string; threadId: string; internalDate?: string; labelIds?: string[]; snippet?: string; payload?: Part }): Mail {
   const p = m.payload;
   const h = (n: string) => decodeHeader(header(p, n));
@@ -1083,6 +1106,7 @@ export function parseMessage(m: { id: string; threadId: string; internalDate?: s
     inReplyTo: header(p, "in-reply-to").trim(),
     references: header(p, "references").trim(),
     cc: h("cc"),
+    senderVerified: senderVerified(p, from.email),
     snippet: normalizeText(m.snippet ?? ""),
     body: normalizeText(body),
   };
