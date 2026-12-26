@@ -28,3 +28,21 @@ internal fixes):
 
 Follow the Formelab design system (`--fl-*` tokens in `src/dashboard/formelab.css`), plain
 language and one primary action per screen. Never use em dashes in UI copy.
+
+## Every chat starts with a published plan
+
+Several chats often run in parallel, so each one keeps a progress tracker that shows where it stands.
+
+1. Before changing anything (code, config, data or deploys), write a **comprehensive** plan and
+   publish it as an artifact titled `Plan: Formelab · <task>`, then give the link in chat. Looking
+   around first is fine. A chat that only answers a question needs no plan.
+2. Build the page from `docs/plan-page-template.html`, changing only the title and the `PLAN` data.
+3. Comprehensive means the whole road, not just the next task: every phase through testing, staging
+   and production, every step with its owner (You, Claude or Cowork) and state, test counts, PR
+   numbers, and the decisions waiting on the user.
+4. Write it in plain language. The headline says where the work stands, and "Next for you" names
+   one action.
+5. Update the same artifact (same link) when a step changes state, the plan changes, or you stop
+   to wait for the user. A resumed chat updates its existing page instead of making a new one.
+6. Never put secrets, customer data or personal details on the page.
+7. If publishing is not available, say so and keep the same plan in chat.
