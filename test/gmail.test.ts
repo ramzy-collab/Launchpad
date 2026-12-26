@@ -1146,12 +1146,25 @@ describe("Gmail: each person's own mailbox in an app (mailboxes)", () => {
     await tick();
     expect((await env.DB.prepare("SELECT trigger FROM automation_runs WHERE site_id = ? AND message_id IN ('f1', 'f2', 'f3')").bind(t.siteId).all()).results).toEqual([{ trigger: "gmail.message" }, { trigger: "gmail.message" }, { trigger: "gmail.message" }]);
 
-    // A new email with a forged From whose key (by sender) names the lead's conversation: no record, no assignee.
     const before = g.sent.length;
+    // A record from before phase 3 (nobody recorded for it): a forged From doesn't get it.
+    await env.DB.prepare("INSERT INTO kv (site_id, key, value, updated_at) VALUES (?, ?, ?, ?)").bind(t.siteId, `gmail:lead:${t.a}:old@zillow.com`, JSON.stringify({ assigned_to: t.a }), Date.now()).run();
+    arrive({ id: "f6", threadId: "tf6", from: "Old <old@zillow.com>", subject: "Lead", body: "Hi", mailbox: t.a, auth: "" });
+    await tick();
+    await tick();
+    expect(await env.DB.prepare("SELECT status FROM outbox WHERE site_id = ? AND automation = 'new_lead' ORDER BY rowid DESC LIMIT 1").bind(t.siteId).first("status")).toBe("needs_review");
+    expect(g.sent.length).toBe(before);
+
+    // An unverified new email starting a conversation of its own names no one into it.
+    arrive({ id: "f5", threadId: "tf5", from: "Other <other@zillow.com>", subject: "Lead", body: "Hi", mailbox: t.a, auth: "" });
+    await tick();
+    expect(await env.DB.prepare("SELECT participants FROM gmail_rfc_ids WHERE site_id = ? AND rfc_id = '<f5@mail.example>'").bind(t.siteId).first("participants")).toBe("[]");
+
+    // A new email with a forged From whose key (by sender) names the lead's conversation: no record, no assignee.
     arrive({ id: "f4", threadId: "tf4", from: "Zillow <leads@zillow.com>", replyTo: "mallory@example.com", subject: "Lead", body: "Forged", mailbox: t.a, auth: "" });
     await tick();
     await tick();
-    expect(await env.DB.prepare("SELECT to_email, status FROM outbox WHERE site_id = ? AND automation = 'new_lead' ORDER BY rowid DESC LIMIT 1").bind(t.siteId).first()).toEqual({ to_email: "leads@zillow.com", status: "needs_review" });
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM outbox WHERE site_id = ? AND to_email = 'mallory@example.com'").bind(t.siteId).first("n")).toBe(0);
     expect(await env.DB.prepare("SELECT participants FROM gmail_rfc_ids WHERE site_id = ? AND rfc_id = '<f4@mail.example>'").bind(t.siteId).first("participants")).toBe("[]");
     expect(g.sent.length).toBe(before);
 
