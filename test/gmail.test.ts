@@ -1146,6 +1146,29 @@ describe("Gmail: each person's own mailbox in an app (mailboxes)", () => {
     await tick();
     expect((await env.DB.prepare("SELECT trigger FROM automation_runs WHERE site_id = ? AND message_id IN ('f1', 'f2', 'f3')").bind(t.siteId).all()).results).toEqual([{ trigger: "gmail.message" }, { trigger: "gmail.message" }, { trigger: "gmail.message" }]);
 
+    const before = g.sent.length;
+    // A record from before phase 3 (nobody recorded for it): a forged From doesn't get it.
+    await env.DB.prepare("INSERT INTO kv (site_id, key, value, updated_at) VALUES (?, ?, ?, ?)").bind(t.siteId, `gmail:lead:${t.a}:old@zillow.com`, JSON.stringify({ assigned_to: t.a }), Date.now()).run();
+    arrive({ id: "f6", threadId: "tf6", from: "Old <old@zillow.com>", subject: "Lead", body: "Hi", mailbox: t.a, auth: "" });
+    await tick();
+    await tick();
+    expect(await env.DB.prepare("SELECT status FROM outbox WHERE site_id = ? AND automation = 'new_lead' ORDER BY rowid DESC LIMIT 1").bind(t.siteId).first("status")).toBe("needs_review");
+    expect(g.sent.length).toBe(before);
+
+    // An unverified new email starting a conversation of its own names no one into it.
+    arrive({ id: "f5", threadId: "tf5", from: "Other <other@zillow.com>", subject: "Lead", body: "Hi", mailbox: t.a, auth: "" });
+    await tick();
+    expect(await env.DB.prepare("SELECT participants FROM gmail_rfc_ids WHERE site_id = ? AND rfc_id = '<f5@mail.example>'").bind(t.siteId).first("participants")).toBe("[]");
+
+    // A new email with a forged From whose key (by sender) names the lead's conversation: no record, no assignee.
+    arrive({ id: "f4", threadId: "tf4", from: "Zillow <leads@zillow.com>", replyTo: "mallory@example.com", subject: "Lead", body: "Forged", mailbox: t.a, auth: "" });
+    await tick();
+    await tick();
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM outbox WHERE site_id = ? AND to_email = 'mallory@example.com'").bind(t.siteId).first("n")).toBe(0);
+    expect(await env.DB.prepare("SELECT status FROM outbox WHERE site_id = ? AND once_key = 'new_lead:none:f4'").bind(t.siteId).first("status")).toBe("needs_review");
+    expect(await env.DB.prepare("SELECT participants FROM gmail_rfc_ids WHERE site_id = ? AND rfc_id = '<f4@mail.example>'").bind(t.siteId).first("participants")).toBe("[]");
+    expect(g.sent.length).toBe(before);
+
     // A stranger Gmail filed into the thread B handled: a reply in the thread, but not in the conversation.
     arrive({ id: "x2", threadId: "tb2", from: "Mallory <mallory@zillow.com>", subject: "Re: Lead", body: "Hi", mailbox: t.b });
     await tick();
@@ -2088,6 +2111,10 @@ describe("senderVerified", () => {
     expect(from("=?utf-8?q?=3Cleads@zillow.com=3E?= <mallory@evil.example>")).toMatchObject({ fromEmail: "mallory@evil.example", fromName: "<leads@zillow.com>", senderVerified: false });
     expect(from("leads@zillow.com (Leads <x@evil.example>)")).toMatchObject({ fromEmail: "leads@zillow.com", senderVerified: true });
     expect(from("Zillow <leads@zillow.com>, Mallory <mallory@zillow.com>").senderVerified).toBe(false);
+    expect(from('(note <x@evil.example>) "a(b" <leads@zillow.com>')).toMatchObject({ fromEmail: "leads@zillow.com", senderVerified: true });
+    expect(from('(note " ) <x@evil.example>) "a(b" <leads@zillow.com>').senderVerified).toBe(false); // the comment ends at its first ")"
+    expect(from('"Leads\\" <x@evil.example>" <leads@zillow.com>')).toMatchObject({ fromEmail: "leads@zillow.com" });
+    for (const v of ['"open <leads@zillow.com>', "(open <leads@zillow.com>", "Leads <leads@zillow.com> )", "<a@zillow.com> <leads@zillow.com>"]) expect(from(v).senderVerified).toBe(false);
     expect(from('"Zillow, Inc." <leads@zillow.com>')).toMatchObject({ fromEmail: "leads@zillow.com", fromName: "Zillow, Inc.", senderVerified: true });
   });
 });
