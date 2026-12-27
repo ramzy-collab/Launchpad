@@ -590,16 +590,25 @@ ${importRows ? `<h3>Checks and imports</h3><ul class="cx-apps">${importRows}</ul
 </section>`
       : "";
 
+  const NOT_SEND: Record<string, string> = {
+    no_mailbox: "Only Don't send is possible: it can never go out from another mailbox.",
+    someone_else: "It would go out from someone else's mailbox, so only they can send it. You can drop it.",
+    live_off: "Sending real emails isn't turned on for your account, so you can only drop it.",
+  };
   const emailRows = emails
     .map((m) => {
-      const r = m as { id: string; title: string | null; mount_path: string; automation: string; to_email: string; subject: string; body: string | null; status: string; error: string | null; created_at: number };
-      return `<li><details class="cx-mail-row"><summary><strong>${e(r.subject)}</strong> to ${e(r.to_email)} <span class="chip">${e(EMAIL_STATUS[r.status] ?? r.status)}</span> <span class="muted">${e(fmtTime(r.created_at))}</span></summary>
+      const r = m as { id: string; title: string | null; mount_path: string; automation: string; to_email: string; subject: string; body: string | null; status: string; error: string | null; created_at: number; mailbox: string | null; meant_from: string | null; why_not_send: string | null; may_have_gone: boolean };
+      const from = r.mailbox ? `from ${e(r.mailbox)}` : `<span class="cx-nofrom">No sending mailbox${r.meant_from ? `: meant to go from ${e(r.meant_from)}, which can't send for this app` : ""}</span>`;
+      const confirm: [string, string, string] = r.may_have_gone
+        ? ["Send it anyway?", "Formelab couldn't tell if it went out. Check your Sent folder first: sending again may make a duplicate.", "Send anyway"]
+        : ["Send it anyway?", `It goes out from ${r.mailbox ?? "your mailbox"} on the next check.`, "Send anyway"];
+      return `<li><details class="cx-mail-row"><summary><strong>${e(r.subject)}</strong> to ${e(r.to_email)}, ${from} <span class="chip">${e(EMAIL_STATUS[r.status] ?? r.status)}</span> <span class="muted">${e(fmtTime(r.created_at))}</span></summary>
         <p class="muted">${e(r.title || r.mount_path)}, ${e(r.automation)}${r.error ? `. ${e(r.error)}` : ""}</p>
         ${r.body ? `<pre class="cx-code cx-mail">${e(r.body)}</pre>` : ""}
         ${
           r.status === "needs_review"
-            ? `<p class="cx-actions">${apiBtn("Don't send", "POST", `/gmail/emails/${encodeURIComponent(r.id)}`, { body: { action: "cancel" }, done: "It won't be sent." })}${
-                o.liveSending ? apiBtn("Send anyway", "POST", `/gmail/emails/${encodeURIComponent(r.id)}`, { body: { action: "send" }, done: "It will be sent on the next check.", confirm: ["Send it anyway?", "Formelab couldn't tell if it went out. Check your Sent folder first: sending again may make a duplicate.", "Send anyway"] }) : ""
+            ? `${r.why_not_send ? `<p class="muted">${e(NOT_SEND[r.why_not_send] ?? "")}</p>` : ""}<p class="cx-actions">${apiBtn("Don't send", "POST", `/gmail/emails/${encodeURIComponent(r.id)}`, { body: { action: "cancel" }, done: "It won't be sent." })}${
+                r.why_not_send ? "" : apiBtn("Send anyway", "POST", `/gmail/emails/${encodeURIComponent(r.id)}`, { body: { action: "send" }, done: "It will be sent on the next check.", confirm })
               }</p>`
             : ""
         }</details></li>`;

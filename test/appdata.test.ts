@@ -189,6 +189,18 @@ describe("App Data: reading and writing by role", () => {
     expect((await a.rows(ADMIN, "notes")).length).toBe(2);
   });
 
+  it("tells each person whether they may manage people, so formelab.roles.list() asks only when it would work", async () => {
+    const a = await app();
+    const me = async (as: string) => (await (await call(`${a.origin}/_api/me`, { as, mount: "/" })).json<{ manages_people: boolean }>()).manages_people;
+    expect(await me(OWNER)).toBe(true);
+    expect(await me(EDITOR)).toBe(true);
+    expect(await me(ADMIN)).toBe(true); // a role in manage_roles
+    expect(await me(AGENT)).toBe(false);
+    expect((await call(`${a.origin}/_api/roles`, { as: AGENT, mount: "/" })).status).toBe(403);
+    const sdk = await (await call(`${a.origin}/_platform/sdk.js`, { as: AGENT, mount: "/" })).text();
+    expect(sdk).toContain("if (me && !me.manages_people)");
+  });
+
   it("gives roles only their own entries in the rules, never inherited names like constructor", async () => {
     // "constructor" is a real role here (it can read notes), but leads say nothing about it.
     const rules = structuredClone(RULES) as { tables: Record<string, { access: Record<string, Record<string, string>> }> };

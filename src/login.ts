@@ -34,6 +34,7 @@ import {
   APEX_SESSION_TTL_MS,
   APP_SESSION_TTL_MS,
   endOtherSessions,
+  sessionFromRequest,
 } from "./session";
 import { base32, escapeHtml, normEmail, randomBytes } from "./util";
 
@@ -96,7 +97,10 @@ export function loginStart(c: Context<AppEnv>): Response {
   const env = c.env;
   if (!workosEnabled(env)) return c.redirect(homePath(c), 302);
   // "-r" marks a sign-in restarted by loginCallback, so it restarts at most once.
-  const state = base32(randomBytes(20)) + (c.req.query("again") ? RESTARTED : "");
+  // The method rides in the state too ("-google"), so a restart after the state cookie was lost
+  // (another tab's sign-in replaced it) goes back to the same one, not to WorkOS's own sign-in page.
+  const provider = PROVIDERS[c.req.query("provider") ?? ""] ? c.req.query("provider")! : null;
+  const state = base32(randomBytes(20)) + (provider ? `-${provider}` : "") + (c.req.query("again") ? RESTARTED : "");
   const returnTo = safeReturn(c.req.query("return"), homePath(c));
   const url = new URL(`${WORKOS_API}/user_management/authorize`);
   url.searchParams.set("client_id", env.WORKOS_CLIENT_ID!);
@@ -134,7 +138,10 @@ export async function loginCallback(c: Context<AppEnv>): Promise<Response> {
     // Only once, so a browser that drops cookies gets the message below rather than a loop.
     if (code && (!state || !sent) && !sent.endsWith(RESTARTED)) {
       const ret = state ? safeReturn(decodeURIComponent(saved.slice(dot + 1)), homePath(c)) : homePath(c);
-      const headers = new Headers({ location: `/auth/login?again=1&return=${encodeURIComponent(ret)}`, "cache-control": "no-store" });
+      const provider = Object.keys(PROVIDERS).find((p) => sent.includes(`-${p}`));
+      // A sign-in Formelab started whose method it can't tell: Formelab's own sign-in page, never WorkOS's.
+      const to = sent && !provider ? `/login?return=${encodeURIComponent(ret)}` : `/auth/login?again=1${provider ? `&provider=${provider}` : ""}&return=${encodeURIComponent(ret)}`;
+      const headers = new Headers({ location: to, "cache-control": "no-store" });
       headers.append("set-cookie", cookieHeader(STATE_COOKIE, "", 0));
       return new Response(null, { status: 302, headers });
     }
@@ -220,6 +227,7 @@ export async function completeSignIn(
     }
     await upsertUser(env, email, name, { workosId: wu.id });
     await remember();
+    await endPreviousSignIn(c, workosSid);
     headers.append("set-cookie", await createSession(env, email, new URL(c.req.url).hostname, { expiresAt: now() + ADMIN_SESSION_TTL_MS, workosSid }));
     return respond(headers);
   }
@@ -237,8 +245,20 @@ export async function completeSignIn(
   // Someone who signs in to Formelab before being let in lands on the waitlist, so an admin can approve them.
   if (!user.active && !user.appOnly) await addToWaitlist(env, email, c.req.url, "login", (p) => c.executionCtx.waitUntil(p));
 
+  await endPreviousSignIn(c, workosSid);
   headers.append("set-cookie", await createSession(env, email, new URL(c.req.url).hostname, { workosSid }));
   return respond(headers);
+}
+
+/**
+ * A new sign-in in this browser ends the one it already had here, with the apps that one was handed
+ * to: otherwise an app stays signed in as the earlier person, and Log out there falls back to the new one.
+ */
+async function endPreviousSignIn(c: Context<AppEnv>, workosSid: string | null | undefined): Promise<void> {
+  const prev = await sessionFromRequest(c.req.raw, c.env).catch(() => null);
+  if (!prev) return;
+  const { workosSid: old } = await destroySession(c.env, prev.sessionId);
+  if (old && old !== workosSid && workosEnabled(c.env)) await revokeWorkosSession(c.env, old);
 }
 
 /**

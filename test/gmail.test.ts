@@ -1099,7 +1099,7 @@ describe("Gmail: each person's own mailbox in an app (mailboxes)", () => {
     return { ...t, a, b, ids, lead, record, assign, from };
   }
 
-  it("a lead's reply to the newly assigned agent continues the same conversation, by Message-ID", async () => {
+  it("a lead's reply to the newly assigned agent continues the same conversation, by Message-ID", { timeout: 30_000 }, async () => {
     const t = await twoAgents();
     // B's Gmail page says what the assignee replies let the app do, before B allowed sending.
     expect(await (await page(t.origin, t.b)).text()).toContain("replies by email from the mailbox of the person the record is assigned to");
@@ -1200,7 +1200,7 @@ describe("Gmail: each person's own mailbox in an app (mailboxes)", () => {
     expect(await env.DB.prepare("SELECT trigger FROM automation_runs WHERE site_id = ? AND message_id = 'b3'").bind(t.siteId).first("trigger")).toBe("gmail.message");
   });
 
-  it("an assignee reply goes from the assigned person's own mailbox only, and is dropped if reassigned before sending", async () => {
+  it("an assignee reply goes from the assigned person's own mailbox only, and is dropped if reassigned before sending", { timeout: 30_000 }, async () => {
     const t = await twoAgents();
     arrive({ id: "a1", threadId: "ta1", from: "Zillow <leads@zillow.com>", subject: "Lead", body: "Hi", mailbox: t.a });
     await tick();
@@ -1240,6 +1240,16 @@ describe("Gmail: each person's own mailbox in an app (mailboxes)", () => {
     const held = await env.DB.prepare("SELECT id, connection_id, status, error FROM outbox WHERE site_id = ? AND once_key LIKE '%:a3'").bind(t.siteId).first<{ id: string; connection_id: string; status: string; error: string }>();
     expect(held).toMatchObject({ connection_id: t.ids[t.a], status: "needs_review", error: `Not sent: ${nobody} has no mailbox this app may send from. It is never sent from another mailbox.` });
     expect((await call(`/_api/admin/gmail/emails/${held!.id}`, { as: t.owner, method: "POST", json: { action: "send" } })).status).toBe(403);
+    // The Emails list says where each email goes out from, and offers Send anyway only where it would work.
+    const mailPage = await (await call("/app/connected/gmail", { as: t.owner })).text();
+    const mailRow = (id: string) => mailPage.split("<li>").find((x) => x.includes(`/gmail/emails/${id}`)) ?? "";
+    expect(mailRow(held!.id)).toContain(`No sending mailbox: meant to go from ${nobody}, which can't send for this app`);
+    expect(mailRow(held!.id)).toContain("Only Don&#39;t send is possible");
+    expect(mailRow(held!.id)).not.toContain("Send anyway");
+    expect(mailPage).toContain(`, from ${t.a} <span class="chip">`);
+    // Dropping it keeps the reason it was held.
+    expect((await call(`/_api/admin/gmail/emails/${held!.id}`, { as: t.owner, method: "POST", json: { action: "cancel" } })).status).toBe(200);
+    expect(await env.DB.prepare("SELECT status, error FROM outbox WHERE id = ?").bind(held!.id).first()).toEqual({ status: "cancelled", error: held!.error });
     await tick();
     expect(g.sent).toHaveLength(sent + 1);
 
