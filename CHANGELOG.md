@@ -2,6 +2,11 @@
 
 Everything that has changed in Formelab, newest first. Shown in the admin panel under Changelog.
 
+## 2026-12-27
+
+- **One log out signs this browser out.** If someone else had signed in to Formelab in the same browser, logging out of an app could reopen it in their account. Log out, in an app or in Formelab, now ends every sign-in made in that browser, including apps left open overnight. Other devices stay signed in.
+- **Test plan:** [Logging out](/test-plans/2026-12-27-sign-out), 13 browser test cases to hand to Claude Cowork.
+
 ## 2026-12-05
 
 - **Gmail automations on production.** The background check now runs every minute on production too, for joinax.com accounts only. It does nothing until the production Gmail client is added and the **Gmail** feature is turned on for someone; **Gmail live sending** stays off.
