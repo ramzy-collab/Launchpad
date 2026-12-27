@@ -77,6 +77,21 @@ export async function browserOf(req: Request, env: Env, host: string): Promise<{
   return { browserId, cookie: cookieHeader(BROWSER_COOKIE, value, BROWSER_TTL_S) };
 }
 
+/**
+ * Ends the sign-ins this browser still holds for anyone but `email`, and the sessions handed over
+ * from them, so no app keeps running as the person before. Returns their WorkOS sessions.
+ */
+export async function endOtherPeople(env: Env, browserId: string, host: string, email: string): Promise<{ workosSids: string[] }> {
+  const signIns = "SELECT id FROM sessions WHERE parent_id IS NULL AND browser_id = ?1 AND host = ?2 AND email != ?3";
+  const bound = (sql: string) => env.DB.prepare(sql).bind(browserId, host.toLowerCase(), email);
+  const [found] = await env.DB.batch<{ workos_sid: string }>([
+    bound(`SELECT DISTINCT workos_sid FROM sessions WHERE workos_sid IS NOT NULL AND id IN (${signIns})`),
+    bound(`DELETE FROM sessions WHERE parent_id IN (${signIns})`),
+    bound(`DELETE FROM sessions WHERE id IN (${signIns})`),
+  ]);
+  return { workosSids: found!.results.map((r) => r.workos_sid) };
+}
+
 /** The session this request's cookie names on `host`, expired or not: enough to end it, never to use it. */
 export async function cookieSessionId(req: Request, env: Env, host: string): Promise<string | null> {
   const token = readCookie(req, SESSION_COOKIE);

@@ -1170,24 +1170,48 @@ describe("logging out ends every sign-in in this browser", () => {
     expect(await handoff(app, there.cookie())).toContain(`${app}/_auth/callback`);
   });
 
-  it("logging out of an app still running as the person before ends both sign-ins", async () => {
+  it("someone else signing in ends the person before's apps, and one log out then signs out", async () => {
     const [first, second] = await people();
     const [app, other] = await twoApps(first, second);
     const b = browser();
     await b.signIn(first);
     const appCookie = await hostCookie(b.cookie(), app);
-    const firstSignIn = b.cookie();
-    await b.signIn(second);
     const otherCookie = await hostCookie(b.cookie(), other);
-    // Until someone logs out, the app opened first still runs as the first person.
-    expect(await who(app, appCookie)).toBe(first);
+    const firstSignIn = b.cookie();
 
-    expect((await signOut(app, appCookie)).status).toBe(200);
+    await b.signIn(second);
     expect(await who(app, appCookie)).toBeNull();
     expect(await who(other, otherCookie)).toBeNull();
-    expect(await handoff(app, b.cookie())).toMatch(/^\/login\?/);
     expect(await handoff(app, firstSignIn)).toMatch(/^\/login\?/);
-    expect(revokedSids()).toEqual([`session_${first}`, `session_${second}`].sort());
+    expect(revokedSids()).toEqual([`session_${first}`]);
+    // Reloading the app picks up the new person.
+    const reopened = await hostCookie(b.cookie(), app);
+    expect(await who(app, reopened)).toBe(second);
+
+    expect((await signOut(app, reopened)).status).toBe(200);
+    expect(await handoff(app, b.cookie())).toMatch(/^\/login\?/);
+  });
+
+  it("the same person signing in again keeps their apps open", async () => {
+    const [me] = await people();
+    const [app] = await twoApps(me);
+    const b = browser();
+    await b.signIn(me);
+    const appCookie = await hostCookie(b.cookie(), app);
+    await b.signIn(me);
+    expect(await who(app, appCookie)).toBe(me);
+    expect(revoked).toEqual([]);
+  });
+
+  it("someone signing in on another browser ends nothing here", async () => {
+    const [first, second] = await people();
+    const [app] = await twoApps(first, second);
+    const here = browser();
+    await here.signIn(first);
+    const appCookie = await hostCookie(here.cookie(), app);
+    await browser().signIn(second);
+    await browser().signIn(first);
+    expect(await who(app, appCookie)).toBe(first);
   });
 
   it("logging out of one app ends the other open apps in this browser", async () => {
@@ -1201,13 +1225,12 @@ describe("logging out ends every sign-in in this browser", () => {
     expect(await who(other, otherCookie)).toBeNull();
   });
 
-  it("logging out of Formelab itself ends an app still running as the person before", async () => {
-    const [first, second] = await people();
-    const [app] = await twoApps(first, second);
+  it("logging out of Formelab itself ends the open apps", async () => {
+    const [me] = await people();
+    const [app] = await twoApps(me);
     const b = browser();
-    await b.signIn(first);
+    await b.signIn(me);
     const appCookie = await hostCookie(b.cookie(), app);
-    await b.signIn(second);
     expect((await w("/auth/logout", { method: "POST", headers: { cookie: b.cookie(), origin: "https://example.com" } })).status).toBe(200);
     expect(await who(app, appCookie)).toBeNull();
   });
@@ -1232,7 +1255,6 @@ describe("logging out ends every sign-in in this browser", () => {
     const appCookie = await hostCookie(b.cookie(), app);
     await env.DB.prepare("UPDATE sessions SET browser_id = NULL WHERE email = ?").bind(first).run();
     await b.signIn(second);
-    expect((await signOut(app, appCookie)).status).toBe(200);
-    expect(await handoff(app, b.cookie())).toMatch(/^\/login\?/);
+    expect(await who(app, appCookie)).toBeNull();
   });
 });
