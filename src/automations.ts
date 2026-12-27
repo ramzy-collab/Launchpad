@@ -622,8 +622,8 @@ async function execute(s: Session, run: RunRow): Promise<Outcome> {
       else (conversation = null), (guest = true);
     } else if (!mail.senderVerified) {
       (conversation = null), (guest = true); // fails closed: it may name a record from before phase 3
-    } else if ((await env.DB.prepare("SELECT 1 FROM kv WHERE site_id = ? AND key = ?").bind(site.id, conversation).first()) && !conversation.toLowerCase().includes(normEmail(mail.fromEmail))) {
-      // A record nobody's recorded for: only a key holding the sender's own verified address (one keyed by sender) is theirs.
+    } else if ((await env.DB.prepare("SELECT 1 FROM kv WHERE site_id = ? AND key = ?").bind(site.id, conversation).first()) && !conversation.toLowerCase().split(/[:/|,;\s]/).includes(normEmail(mail.fromEmail))) {
+      // A record nobody's recorded for: only a key with the sender's own verified address as a whole part (one keyed by sender) is theirs.
       (conversation = null), (guest = true);
     }
   }
@@ -701,7 +701,7 @@ async function execute(s: Session, run: RunRow): Promise<Outcome> {
         `INSERT OR IGNORE INTO outbox (id, site_id, connection_id, automation, run_id, once_key, to_email, subject, body, thread_id, in_reply_to, refs, send_id, status, created_at, updated_at, error, conversation, send_as, send_as_field)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?15, ?16, ?17, ?18, ?19)`,
       )
-        .bind(randomId("ob_"), site.id, from?.conn.id ?? conn.id, name, run.id, `${name}:${render(r.once_per, vars)}`.slice(0, 300), to, subject.slice(0, 500), render(r.body, vars), same ? mail.threadId : null, mail.messageId || null, mail.references || null, randomId("fs_", 24), status, at, error, conversation, field ? sendAs : null, field)
+        .bind(randomId("ob_"), site.id, from?.conn.id ?? conn.id, name, run.id, `${name}:${render(r.once_per, conversation ? vars : { ...vars, conversation: `none:${mail.id}` })}`.slice(0, 300), to, subject.slice(0, 500), render(r.body, vars), same ? mail.threadId : null, mail.messageId || null, mail.references || null, randomId("fs_", 24), status, at, error, conversation, field ? sendAs : null, field)
         .run();
     });
   }

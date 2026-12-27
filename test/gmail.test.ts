@@ -1165,6 +1165,7 @@ describe("Gmail: each person's own mailbox in an app (mailboxes)", () => {
     await tick();
     await tick();
     expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM outbox WHERE site_id = ? AND to_email = 'mallory@example.com'").bind(t.siteId).first("n")).toBe(0);
+    expect(await env.DB.prepare("SELECT status FROM outbox WHERE site_id = ? AND once_key = 'new_lead:none:f4'").bind(t.siteId).first("status")).toBe("needs_review");
     expect(await env.DB.prepare("SELECT participants FROM gmail_rfc_ids WHERE site_id = ? AND rfc_id = '<f4@mail.example>'").bind(t.siteId).first("participants")).toBe("[]");
     expect(g.sent.length).toBe(before);
 
