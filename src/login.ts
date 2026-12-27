@@ -99,7 +99,10 @@ export function loginStart(c: Context<AppEnv>): Response {
   const env = c.env;
   if (!workosEnabled(env)) return c.redirect(homePath(c), 302);
   // "-r" marks a sign-in restarted by loginCallback, so it restarts at most once.
-  const state = base32(randomBytes(20)) + (c.req.query("again") ? RESTARTED : "");
+  // The method rides in the state too ("-google"), so a restart after the state cookie was lost
+  // (another tab's sign-in replaced it) goes back to the same one, not to WorkOS's own sign-in page.
+  const provider = PROVIDERS[c.req.query("provider") ?? ""] ? c.req.query("provider")! : null;
+  const state = base32(randomBytes(20)) + (provider ? `-${provider}` : "") + (c.req.query("again") ? RESTARTED : "");
   const returnTo = safeReturn(c.req.query("return"), homePath(c));
   const url = new URL(`${WORKOS_API}/user_management/authorize`);
   url.searchParams.set("client_id", env.WORKOS_CLIENT_ID!);
@@ -137,7 +140,10 @@ export async function loginCallback(c: Context<AppEnv>): Promise<Response> {
     // Only once, so a browser that drops cookies gets the message below rather than a loop.
     if (code && (!state || !sent) && !sent.endsWith(RESTARTED)) {
       const ret = state ? safeReturn(decodeURIComponent(saved.slice(dot + 1)), homePath(c)) : homePath(c);
-      const headers = new Headers({ location: `/auth/login?again=1&return=${encodeURIComponent(ret)}`, "cache-control": "no-store" });
+      const provider = Object.keys(PROVIDERS).find((p) => sent.includes(`-${p}`));
+      // A sign-in Formelab started whose method it can't tell: Formelab's own sign-in page, never WorkOS's.
+      const to = sent && !provider ? `/login?return=${encodeURIComponent(ret)}` : `/auth/login?again=1${provider ? `&provider=${provider}` : ""}&return=${encodeURIComponent(ret)}`;
+      const headers = new Headers({ location: to, "cache-control": "no-store" });
       headers.append("set-cookie", cookieHeader(STATE_COOKIE, "", 0));
       return new Response(null, { status: 302, headers });
     }

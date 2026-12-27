@@ -6,6 +6,8 @@ Everything that has changed in Formelab, newest first. Shown in the admin panel 
 
 - **One log out signs this browser out.** If someone else had signed in to Formelab in the same browser, logging out of an app could reopen it in their account. Log out, in an app or in Formelab, now ends every sign-in made in that browser, including apps left open overnight. And when a different person signs in, the person before is logged out of that browser. Other devices stay signed in.
 - **Test plan:** [Logging out](/test-plans/2026-12-27-sign-out), 14 browser test cases to hand to Claude Cowork.
+- **Fixes from the Gmail phase 3 test run (staging).** The Emails list on Connected apps → Gmail now says which mailbox each email goes out from, or "No sending mailbox" when it has none (for example a reply meant for an assigned person without a mailbox). **Send anyway** shows only on emails you may actually send; other held emails say why only **Don't send** is offered, and dropping an email keeps the reason it was held. Signing in to Formelab as a different person now ends the sign-in the browser already had, with the apps it was handed to, and one **Log out** in an app signs out everywhere. A Google sign-in interrupted by a sign-in in another tab goes back to Google instead of a generic sign-in page. For apps: `formelab.me()` now says `manages_people`, and `formelab.roles.list()` checks it first, so people who can't manage people no longer see a refused request in the console.
+- **Test plan:** [Gmail test run fixes](/test-plans/2026-12-27-gmail-test-run-fixes), 14 browser test cases to hand to Claude Cowork.
 
 ## 2026-12-26
 

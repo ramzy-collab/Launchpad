@@ -174,6 +174,20 @@ describe("login page and WorkOS redirect", () => {
     expect((await w(`/auth/callback?code=c&state=${state}`)).status).toBe(400);
   });
 
+  it("a Google sign-in whose state another tab's sign-in replaced goes back to Google, not WorkOS's own page", async () => {
+    mockWorkos("x@example.com");
+    const first = await w("/auth/login?provider=google");
+    const state = new URL(first.headers.get("location")!).searchParams.get("state")!;
+    expect(state).toContain("-google");
+    // Another tab signs in meanwhile, which leaves this browser without the first tab's state cookie.
+    const res = await w(`/auth/callback?code=c&state=${state}`);
+    expect(res.headers.get("location")).toBe("/auth/login?again=1&provider=google&return=%2Fapp");
+    expect(authenticated).toHaveLength(0);
+    expect(new URL((await w(res.headers.get("location")!)).headers.get("location")!).searchParams.get("provider")).toBe("GoogleOAuth");
+    // A sign-in Formelab started whose method it can't tell (from before this change) goes to Formelab's own sign-in page.
+    expect((await w("/auth/callback?code=c&state=ABCDEF")).headers.get("location")).toBe("/login?return=%2Fapp");
+  });
+
   it("keeps where to return when the state cookie is there but WorkOS sent no state", async () => {
     const start = await w("/auth/login?return=%2Fapp%2Fshared");
     const res = await w("/auth/callback?code=c", { headers: { cookie: cookieFrom(start, "__Host-fl_login")! } });
@@ -598,6 +612,35 @@ describe("app hosts get their own session", () => {
     // Once they're let in, the members-only app opens.
     expect((await call("/_api/admin/waitlist/approve", { as: OWNER, method: "POST", json: { email } })).status).toBe(200);
     expect(await (await get("open", "/")).text()).toContain("members only");
+  });
+
+  it("a new sign-in in this browser ends the one it had, so one Log out in an app ends it everywhere", async () => {
+    const ns = uniq();
+    const a = `a-${uniq()}@example.com`, b = `b-${uniq()}@example.com`;
+    await publishHtml(OWNER, ns, "app", PAGE("shared app"), { allowed_emails: `${a}, ${b}` });
+    const app = await appAt(ns, "app");
+    const { cookie: aCookie } = await signIn(a);
+    const aApp = await hostCookie(aCookie, app);
+    expect((await w(`${app}/`, { headers: { cookie: aApp } })).status).toBe(200);
+
+    // Someone else signs in to Formelab in the same browser (it still sends a's cookie).
+    mockWorkos(b);
+    const start = await w("/auth/login?provider=google");
+    const state = new URL(start.headers.get("location")!).searchParams.get("state")!;
+    const done = await w(`/auth/callback?code=c&state=${state}`, { headers: { cookie: `${cookieFrom(start, "__Host-fl_login")}; ${aCookie}` } });
+    const bCookie = cookieFrom(done, "__Host-fl_session")!;
+    expect(revoked.map((r) => (r.body as { session_id: string }).session_id)).toEqual([`session_${a}`]);
+    // a's sign-in is over, the app's included: the app no longer opens as a.
+    const sessions = (email: string) => env.DB.prepare("SELECT COUNT(*) AS n FROM sessions WHERE email = ?").bind(email).first("n");
+    expect(await sessions(a)).toBe(0);
+    expect((await w(`${app}/`, { headers: { cookie: aApp } })).status).toBe(302);
+
+    // b's app sign-in, then one Log out in the app: nobody is signed in any more.
+    const bApp = await hostCookie(bCookie, app);
+    const out = await w(`${app}/_platform/sign-out`, { method: "POST", headers: { origin: app, "x-formelab-request": "1", cookie: bApp } });
+    expect(out.status).toBe(200);
+    expect(await sessions(b)).toBe(0);
+    expect((await w(`${app}/`, { headers: { cookie: bApp } })).status).toBe(302);
   });
 
   it("only hands sessions to Formelab's own hosts", async () => {

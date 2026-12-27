@@ -37,7 +37,7 @@ describe("app members and roles", () => {
     expect((await api(NEW, "me")).status).toBe(403);
     expect((await setRole(OWNER, BOSS, "manager")).status).toBe(200);
     expect((await setRole(BOSS, NEW, "rep")).status).toBe(200);
-    expect(await (await api(NEW, "me")).json()).toEqual({ email: NEW, name: null, role: "rep", manages: false });
+    expect(await (await api(NEW, "me")).json()).toEqual({ email: NEW, name: null, role: "rep", manages: false, manages_people: false });
 
     // Their role decides what they read: a rep sees only their own leads, a manager all of them.
     await api(OWNER, "kv/lead%3A1", "PUT", { name: "Ada", assignedTo: NEW });

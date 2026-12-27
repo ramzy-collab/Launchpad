@@ -1257,12 +1257,27 @@ export async function listRuns(env: Env, user: User) {
 /** Emails automations sent or would send (dry run shows the full text so the owner can check it). */
 export async function listOutbox(env: Env, user: User) {
   const { results } = await env.DB.prepare(
-    `SELECT o.id, o.site_id, s.title, s.mount_path, o.automation, o.to_email, o.subject, o.body, o.status, o.error, o.created_at, o.updated_at
-       FROM outbox o JOIN sites s ON s.id = o.site_id WHERE s.owner_email = ? ORDER BY o.created_at DESC LIMIT 50`,
+    `SELECT o.id, o.site_id, s.title, s.mount_path, o.automation, o.to_email, o.subject, o.body, o.status, o.error, o.created_at, o.updated_at,
+            c.account_email AS mailbox, c.owner_email AS sender, o.send_as, o.checks
+       FROM outbox o JOIN sites s ON s.id = o.site_id LEFT JOIN connections c ON c.id = o.connection_id WHERE s.owner_email = ? ORDER BY o.created_at DESC LIMIT 50`,
   )
     .bind(user.email)
-    .all();
-  return { emails: results };
+    .all<{ mailbox: string | null; sender: string | null; send_as: string | null; checks: number }>();
+  const live = await flagOnForOwner(env, "gmail_live_send", user.email);
+  return {
+    emails: results.map(({ sender, send_as, checks, ...r }) => {
+      // An assignee reply with no mailbox to go from has none: the row's mailbox is only where the email came in.
+      const noMailbox = !!send_as && send_as !== sender;
+      return {
+        ...r,
+        mailbox: noMailbox ? null : r.mailbox,
+        meant_from: noMailbox ? send_as : null,
+        // The same checks resolveEmail makes, so the page offers Send anyway only where it would work.
+        why_not_send: noMailbox ? "no_mailbox" : sender !== user.email ? "someone_else" : !live ? "live_off" : null,
+        may_have_gone: checks > 0,
+      };
+    }),
+  };
 }
 
 /** An email that may or may not have gone out (needs_review): the owner sends it anyway or drops it. */
@@ -1280,7 +1295,8 @@ export async function resolveEmail(env: Env, user: User, id: string, action: unk
   // An assignee reply never goes out from another mailbox than the assigned person's (spec 4.4).
   if (action === "send" && o.send_as && o.send_as !== o.sender) throw err(403, "not_allowed", `That email was meant to go out from ${o.send_as}'s mailbox, which can't send for this app.`, "Choose Don't send.");
   if (action === "send" && !(await flagOnForOwner(env, "gmail_live_send", user.email))) throw err(409, "live_send_off", "Sending real emails isn't turned on for your account.", "Choose Don't send instead.");
-  await env.DB.prepare("UPDATE outbox SET status = ?, error = NULL, updated_at = ? WHERE id = ? AND status = ?")
+  // Dropping keeps the reason it was held, so the list still says why.
+  await env.DB.prepare(`UPDATE outbox SET status = ?, ${action === "send" ? "error = NULL, " : ""}updated_at = ? WHERE id = ? AND status = ?`)
     .bind(action === "send" ? "pending" : "cancelled", now(), id, o.status)
     .run();
   await audit(env, user.email, action === "send" ? "email_send_anyway" : "email_cancel", null, { id });

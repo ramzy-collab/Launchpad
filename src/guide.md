@@ -97,11 +97,13 @@ Add `<script src="/_platform/sdk.js"></script>`, then use `window.formelab` (als
 ### `formelab.me()`
 
 ```js
-const me = await formelab.me(); // { email: "ana@example.com", name: null, role: "salesperson", manages: false }
+const me = await formelab.me(); // { email: "ana@example.com", name: null, role: "salesperson", manages: false, manages_people: false }
 ```
 
 `role` is the person's role from the app's access rules (see "Members and roles"), or `null` when
 it has none. `manages` is `true` for the app's owner and editors, who see and change everything.
+`manages_people` is `true` for those who may use `formelab.roles` (owner, editors and roles in
+`manage_roles`): check it before showing a People screen.
 
 `me()` returns `null` for a **guest**: someone who opened the app through its public link and isn't
 signed in (or isn't someone the app is shared with). Guests can see the app and read its shared data
@@ -639,7 +641,8 @@ trusts), so it's the owner's choice, made on the connector's page in Formelab.
 <!-- /flag:connected_apps -->
 
 **Members and roles.** People get roles inside the app, through `formelab.roles`. Only the owner,
-editors and roles in `manage_roles` may use it; for everyone else it fails with `not_allowed`.
+editors and roles in `manage_roles` may use it; for everyone else it fails with `not_allowed`
+(`roles.list()` checks `manages_people` first, so it fails without a refused request).
 
 ```js
 await formelab.roles.set("ada@example.com", "manager"); // adds Ada, or changes her role
