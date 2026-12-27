@@ -419,10 +419,22 @@
     // Filled once visible: screen readers skip text that arrives together with the region.
     requestAnimationFrame(function () { toastEl.textContent = message; toastEl.classList.add("on"); });
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(function () {
+    var hide = function () {
       toastEl.classList.remove("on");
-      setTimeout(function () { toastEl.hidden = true; }, 250);
-    }, isError ? 6000 : message.length > 60 ? 4000 : 2200);
+      toastTimer = setTimeout(function () { toastEl.hidden = true; }, 250);
+    };
+    // A refusal stays until it's closed: it can be long, and can't be brought back.
+    if (isError) {
+      requestAnimationFrame(function () {
+        var close = document.createElement("button");
+        close.type = "button";
+        close.textContent = "Close";
+        close.addEventListener("click", hide);
+        toastEl.appendChild(close);
+      });
+      return;
+    }
+    toastTimer = setTimeout(hide, message.length > 60 ? 4000 : 2200);
   }
 
   // A message to show on the next page, after a reload or navigation.

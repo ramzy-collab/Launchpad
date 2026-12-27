@@ -13,7 +13,7 @@ few days. Every run, and every refused run, is logged; the values of chosen colu
 row's history. Once an app has actions, AI tools no longer get the generic create, update and delete
 tools. Everything is behind the **Tables (App Data)** feature, off by default.
 
-Not in this phase (don't test): the `schedule` and `email` steps (they come with scheduled jobs),
+Not in this plan: the `schedule` and `email` steps (the Scheduled jobs plan covers them),
 an Activity tab view of runs, copying kv records into tables.
 
 ## 1. Instructions for the tester
@@ -82,7 +82,7 @@ Test data: as Owner, open the console on Action test and run
 | `PB-05` | In `create_lead_from_email`, add `"admin": "all"` to its roles. Upload. | Refused: the `email` input holds Gmail data, which only actions run by automations can take. |
 | `PB-06` | In `add_lead_note`, set the note's text to `"{{subject.prospect_email}}"`. Upload. | Refused: it uses Gmail data, which can only go into columns marked `"source": "gmail"`. |
 | `PB-07` | Rename `add_lead_note` to `create_leads`. Upload. | Refused: the same name as a tool Formelab makes for the app's tables. |
-| `PB-08` | Add a step `{"schedule": "reminder", "subject": "x", "at": "{{now}}"}` to `add_lead_note`. Upload. | Refused: the schedule step comes with scheduled jobs, which Formelab doesn't have yet. |
+| `PB-08` | Add a step `{"schedule": "reminder", "subject": "{{subject.id}}", "at": "{{now}}"}` to `add_lead_note`. Upload. | Refused: the app has no job called "reminder". |
 | `PB-09` | Set `"timezone": "Mars/Olympus"`. Upload. | Refused: timezone must be a time zone name. |
 | `PB-10` | As Editor, change `add_lead_note`'s description and publish. Then, as Owner, open the app's Activity. | Publishes. The Activity line for Editor's publish lists `add_lead_note` as changed. |
 

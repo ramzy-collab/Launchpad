@@ -4,6 +4,7 @@ Everything that has changed in Formelab, newest first. Shown in the admin panel 
 
 ## 2026-12-27
 
+- **Fixes from the Actions staging test run.** An agent can now hand a lead back: an action that lets go of a row can still add a note to that same row. When publishing a file is refused, the message stays until you close it instead of vanishing after a few seconds. Long test plan names no longer break a few letters per line on a phone.
 - **Fixes from the Gmail phase 3 test run (staging).** The Emails list on Connected apps → Gmail now says which mailbox each email goes out from, or "No sending mailbox" when it has none (for example a reply meant for an assigned person without a mailbox). **Send anyway** shows only on emails you may actually send; other held emails say why only **Don't send** is offered, and dropping an email keeps the reason it was held. Signing in to Formelab now ends the sign-in the browser already had, with the apps it was handed to, so one **Log out** in an app signs out everywhere. A Google sign-in interrupted by a sign-in in another tab goes back to Google instead of a generic sign-in page. For apps: `formelab.me()` now says `manages_people`, and `formelab.roles.list()` checks it first, so people who can't manage people no longer see a refused request in the console.
 - **Test plan:** [Gmail test run fixes](/test-plans/2026-12-27-gmail-test-run-fixes), 14 browser test cases to hand to Claude Cowork.
 

@@ -538,7 +538,8 @@ button.cta { border: 0; cursor: pointer; font: inherit; font-weight: 600; }
 .dash main button.danger-solid:disabled { opacity: .45; cursor: not-allowed; }
 .toast { position: fixed; left: 50%; bottom: 24px; transform: translate(-50%, 20px); background: var(--fl-ink); color: var(--fl-canvas); padding: 10px 18px; border-radius: 999px; font-weight: 600; font-size: .875rem; opacity: 0; transition: opacity .25s, transform .25s; z-index: 120; max-width: calc(100% - 32px); text-align: center; box-shadow: var(--fl-shadow); }
 .toast.on { opacity: 1; transform: translate(-50%, 0); }
-.toast.error { background: var(--fl-err-bg); color: var(--fl-err-ink); border-radius: var(--fl-radius-md); }
+.toast.error { background: var(--fl-err-bg); color: var(--fl-err-ink); border-radius: var(--fl-radius-md); width: max-content; max-height: 60vh; overflow-y: auto; overflow-wrap: anywhere; }
+.dash .toast.error button { display: block; margin: 8px auto 0; min-height: 36px; padding: 4px 16px; background: transparent; color: inherit; border: 1px solid currentColor; font-size: .875rem; }
 @media (max-width: 640px) {
   .dash main input.title-input:not([type=checkbox]):not([type=file]) { font-size: 1.5rem; }
   .hero-actions { width: 100%; }
@@ -912,6 +913,8 @@ table.data .tag { margin: 1px 0; }
 :root[data-theme="dark"] { --tp-pass: #4FD9A1; --tp-fail: #FF6369; --tp-blocked: #FFD666; --tp-todo: #3A3835; }
 .tp-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; vertical-align: 1px; background: var(--tp-todo); }
 .tp-dot.pass { background: var(--tp-pass); } .tp-dot.fail { background: var(--tp-fail); } .tp-dot.blocked { background: var(--tp-blocked); }
+/* Keep plan names readable on a phone: the table scrolls instead. */
+table.tp-list td:first-child { min-width: 14rem; }
 table.tp-list th.num, table.tp-list td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .tp-summary { display: grid; gap: 14px; }
 .dash section.tp-summary p { margin: 0; }

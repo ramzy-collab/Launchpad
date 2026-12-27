@@ -1363,9 +1363,11 @@ export async function runAction(r: Run, name: unknown, rawInput: unknown, opts: 
       writes.push(guard(a.db, guards.length));
     };
     // For "own" runs, a new row in an owner_via table must link to a row of the caller's (or shared with them to change).
+    // The subject was checked before any step ran, and its version is guarded: a step may hand it on and still add to it.
     const linked = (vals: Record<string, string | number | null>) => {
       if (lv !== "own" || !t.owner_via) return { sql: "1", binds: [] as unknown[] };
       const parent = t.columns[t.owner_via]!.table!;
+      if (parent === subjectTable && vals[t.owner_via] === subjectRaw?.id) return { sql: "1", binds: [] as unknown[] };
       const p = ownerPredicate(a, a.tables[parent]!, caller, "write");
       return { sql: `EXISTS (SELECT 1 FROM ${q(tableName(a.key, parent))} WHERE ${q("id")} = ? AND ${p.sql})`, binds: [vals[t.owner_via] ?? null, ...p.binds] };
     };
