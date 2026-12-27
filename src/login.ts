@@ -22,6 +22,7 @@ import {
   cookieHeader,
   createSession,
   destroySession,
+  endOtherPeople,
   HANDOFF_COOKIE,
   HANDOFF_TTL_S,
   mintAppCode,
@@ -243,11 +244,16 @@ export async function completeSignIn(
   return respond(headers);
 }
 
-/** A new sign-in on this host, tied to this browser; adds the browser's own cookie to `headers`. */
+/**
+ * A new sign-in on this host, tied to this browser; adds the browser's own cookie to `headers`.
+ * Someone else signing in ends the person before's sign-ins in this browser.
+ */
 async function startSession(c: Context<AppEnv>, email: string, opts: { expiresAt?: number; workosSid: string | null }, headers: Headers): Promise<string> {
   const host = new URL(c.req.url).hostname;
   const { browserId, cookie } = await browserOf(c.req.raw, c.env, host);
   headers.append("set-cookie", cookie);
+  const { workosSids } = await endOtherPeople(c.env, browserId, host, email);
+  await revokeWorkosSessions(c.env, workosSids);
   return createSession(c.env, email, host, { ...opts, browserId });
 }
 
@@ -341,7 +347,11 @@ export async function appSignOut(c: Context<AppEnv>): Promise<Response> {
 /** Logs this browser out, at Formelab and at WorkOS. */
 async function endSignIns(env: Env, sessionId: string): Promise<void> {
   const { workosSids } = await destroySession(env, sessionId);
-  if (workosEnabled(env)) await Promise.all(workosSids.map((sid) => revokeWorkosSession(env, sid)));
+  await revokeWorkosSessions(env, workosSids);
+}
+
+async function revokeWorkosSessions(env: Env, sessionIds: string[]): Promise<void> {
+  if (workosEnabled(env)) await Promise.all(sessionIds.map((sid) => revokeWorkosSession(env, sid)));
 }
 
 /**
