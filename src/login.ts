@@ -8,7 +8,7 @@
 import type { Context } from "hono";
 import { decodeJwt } from "jose";
 import { audit } from "./audit";
-import { getUser, identifyBrowser, isOwnerEmail, upsertUser } from "./auth";
+import { getUser, isOwnerEmail, upsertUser } from "./auth";
 import type { AppEnv, Env, User } from "./env";
 import { err } from "./errors";
 import { now } from "./env";
@@ -22,6 +22,7 @@ import {
   cookieHeader,
   createSession,
   destroySession,
+  endOtherPeople,
   HANDOFF_COOKIE,
   HANDOFF_TTL_S,
   mintAppCode,
@@ -33,8 +34,9 @@ import {
   ADMIN_SESSION_TTL_MS,
   APEX_SESSION_TTL_MS,
   APP_SESSION_TTL_MS,
+  browserOf,
+  cookieSessionId,
   endOtherSessions,
-  sessionFromRequest,
 } from "./session";
 import { base32, escapeHtml, normEmail, randomBytes } from "./util";
 
@@ -227,8 +229,7 @@ export async function completeSignIn(
     }
     await upsertUser(env, email, name, { workosId: wu.id });
     await remember();
-    await endPreviousSignIn(c, workosSid);
-    headers.append("set-cookie", await createSession(env, email, new URL(c.req.url).hostname, { expiresAt: now() + ADMIN_SESSION_TTL_MS, workosSid }));
+    headers.append("set-cookie", await startSession(c, email, { expiresAt: now() + ADMIN_SESSION_TTL_MS, workosSid }, headers));
     return respond(headers);
   }
 
@@ -245,20 +246,21 @@ export async function completeSignIn(
   // Someone who signs in to Formelab before being let in lands on the waitlist, so an admin can approve them.
   if (!user.active && !user.appOnly) await addToWaitlist(env, email, c.req.url, "login", (p) => c.executionCtx.waitUntil(p));
 
-  await endPreviousSignIn(c, workosSid);
-  headers.append("set-cookie", await createSession(env, email, new URL(c.req.url).hostname, { workosSid }));
+  headers.append("set-cookie", await startSession(c, email, { workosSid }, headers));
   return respond(headers);
 }
 
 /**
- * A new sign-in in this browser ends the one it already had here, with the apps that one was handed
- * to: otherwise an app stays signed in as the earlier person, and Log out there falls back to the new one.
+ * A new sign-in on this host, tied to this browser; adds the browser's own cookie to `headers`.
+ * Someone else signing in ends the person before's sign-ins in this browser.
  */
-async function endPreviousSignIn(c: Context<AppEnv>, workosSid: string | null | undefined): Promise<void> {
-  const prev = await sessionFromRequest(c.req.raw, c.env).catch(() => null);
-  if (!prev) return;
-  const { workosSid: old } = await destroySession(c.env, prev.sessionId);
-  if (old && old !== workosSid && workosEnabled(c.env)) await revokeWorkosSession(c.env, old);
+async function startSession(c: Context<AppEnv>, email: string, opts: { expiresAt?: number; workosSid: string | null }, headers: Headers): Promise<string> {
+  const host = new URL(c.req.url).hostname;
+  const { browserId, cookie } = await browserOf(c.req.raw, c.env, host);
+  headers.append("set-cookie", cookie);
+  const { workosSids } = await endOtherPeople(c.env, browserId, host, email);
+  await revokeWorkosSessions(c.env, workosSids);
+  return createSession(c.env, email, host, { ...opts, browserId });
 }
 
 /**
@@ -298,7 +300,8 @@ function sessionIdOf(accessToken: string | undefined): string | null {
 }
 
 /**
- * POST /auth/logout: ends the Formelab sign-in everywhere and the WorkOS session behind it (so
+ * POST /auth/logout: ends every Formelab sign-in made in this browser (every host and app, see
+ * destroySession) and the WorkOS sessions behind them (so
  * the next "Log in" asks for a password or code again instead of signing straight back in), then
  * goes to the login page of the host the person logged out of.
  *
@@ -313,8 +316,7 @@ export async function logout(c: Context<AppEnv>): Promise<Response> {
   const sameSite = c.req.header("sec-fetch-site") === "same-origin";
   if (origin && origin !== new URL(c.req.url).origin && !sameSite) return plainPage(403, "Not allowed", "Log out from Formelab itself.");
   const id = c.get("sessionId");
-  const { workosSid } = id ? await destroySession(c.env, id) : { workosSid: null };
-  if (workosSid && workosEnabled(c.env)) await revokeWorkosSession(c.env, workosSid);
+  if (id) await endSignIns(c.env, id);
   // "Use a different email" on an AI tool's consent page: back to signing in, then to the same request.
   const form = (c.req.header("content-type") ?? "").includes("form") ? await c.req.formData().catch(() => null) : null;
   const back = safeReturn(String(form?.get("return") ?? ""), "");
@@ -337,15 +339,25 @@ export async function logout(c: Context<AppEnv>): Promise<Response> {
 export async function appSignOut(c: Context<AppEnv>): Promise<Response> {
   const here = new URL(c.req.url).origin;
   if (c.req.header("origin") !== here) return plainPage(403, "Not allowed", "Log out from the app itself.");
-  const who = await identifyBrowser(c.req.raw, c.env);
-  const { workosSid } = who?.sessionId ? await destroySession(c.env, who.sessionId) : { workosSid: null };
-  if (workosSid && workosEnabled(c.env)) await revokeWorkosSession(c.env, workosSid);
+  // Not identifyBrowser: a page left open past its session's end must still log the sign-in out.
+  const id = await cookieSessionId(c.req.raw, c.env, new URL(c.req.url).hostname);
+  if (id) await endSignIns(c.env, id);
   const res =
     c.req.header("x-formelab-request") === "1"
       ? new Response(JSON.stringify({ ok: true }), { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } })
       : new Response(null, { status: 303, headers: { location: "/", "cache-control": "no-store" } });
   res.headers.append("set-cookie", cookieHeader(SESSION_COOKIE, "", 0));
   return res;
+}
+
+/** Logs this browser out, at Formelab and at WorkOS. */
+async function endSignIns(env: Env, sessionId: string): Promise<void> {
+  const { workosSids } = await destroySession(env, sessionId);
+  await revokeWorkosSessions(env, workosSids);
+}
+
+async function revokeWorkosSessions(env: Env, sessionIds: string[]): Promise<void> {
+  if (workosEnabled(env)) await Promise.all(sessionIds.map((sid) => revokeWorkosSession(env, sid)));
 }
 
 /**

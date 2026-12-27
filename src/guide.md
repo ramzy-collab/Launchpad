@@ -116,8 +116,12 @@ const me = await formelab.me();
 if (!me) showReadOnlyView(); // e.g. hide the vote buttons, show "Sign in to vote" → formelab.signIn()
 ```
 
-`formelab.signOut()` logs the person out of Formelab in this browser (every Formelab app they opened
-in it included; their other devices stay signed in) and opens the app again, signed out.
+`formelab.signOut()` logs the person out of Formelab in this browser and opens the app again, signed
+out, on the sign-in page. It ends every sign-in made in this browser: every Formelab app open in it,
+and anyone else who signed in to Formelab there. Their other devices stay signed in.
+
+When a different person signs in to Formelab in the same browser, the person before is logged out of
+it: their open apps get `401` from their next call, and reloading opens them as the new person.
 People who only use apps (added inside an app, with no Formelab account) have no other way to log
 out, so an app that may be used on a shared computer should show a small **Log out** link for
 signed-in people (`me()` isn't null) that calls it.

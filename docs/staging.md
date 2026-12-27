@@ -33,7 +33,7 @@ Deploy the branch you want to test. Run migrations first when the branch adds an
 Everything below is done. It's here so it can be checked or rebuilt.
 
 - **Domains:** zones `formelab-staging.com` and `formelab-staging.app`, each with proxied `AAAA @ 100::` and `AAAA * 100::` records.
-- **Storage and Worker:** D1, R2 and KV created, migrations 0001 to 0031 applied (0032 to 0037 since), Worker deployed with its four routes.
+- **Storage and Worker:** D1, R2 and KV created, migrations 0001 to 0031 applied (0032 to 0040 since), Worker deployed with its four routes.
 - **Secrets** (Workers & Pages, `formelab-staging`, Settings, Variables and Secrets): `SECRETS_KEK` (its own, generated for staging), `OWNER_EMAIL`, `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` set to `unused-in-staging` (staging doesn't use Cloudflare Access), plus the ones below. When pasting a value, check there's no space before or after it: a stray space breaks sign-in.
 - **Sign-in (WorkOS Staging environment):** Email + Magic Auth, Email + Password and Google OAuth on. Redirects `https://formelab-staging.com/auth/callback` (default) and `https://admin.formelab-staging.com/auth/callback`, password reset `https://formelab-staging.com/reset-password`, initiate login `https://formelab-staging.com/auth/login`. Secrets `WORKOS_CLIENT_ID` and `WORKOS_API_KEY`. Production uses the WorkOS Production environment.
 - **Sending email:** Email Service, Email Sending, `formelab-staging.com` onboarded. The sender is `hello@formelab-staging.com` in `wrangler.toml`. Sign-in codes come from WorkOS. The daily limit is 200 emails, shown on its Overview page.
