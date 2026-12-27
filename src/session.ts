@@ -65,15 +65,16 @@ export async function createSession(
 }
 
 /**
- * This browser's id for a new sign-in on `host`, and the cookie that keeps it. A sign-in the browser
- * still holds from before it had an id is given this one, so the next log out ends it too.
+ * This browser's id for a new sign-in on `host`, and the cookie that keeps it. The sign-in the browser
+ * still holds is moved to this id (it may have none, or the browser cookie may be gone), so this
+ * sign-in and the next log out can end it.
  */
 export async function browserOf(req: Request, env: Env, host: string): Promise<{ browserId: string; cookie: string }> {
   const held = readCookie(req, BROWSER_COOKIE);
   const value = held && TOKEN_RE.test(held) ? held : newToken();
   const browserId = await sha256Hex(value);
   const session = await cookieSessionId(req, env, host);
-  if (session) await env.DB.prepare("UPDATE sessions SET browser_id = ? WHERE id = ? AND parent_id IS NULL AND browser_id IS NULL").bind(browserId, session).run();
+  if (session) await env.DB.prepare("UPDATE sessions SET browser_id = ? WHERE id = ? AND parent_id IS NULL").bind(browserId, session).run();
   return { browserId, cookie: cookieHeader(BROWSER_COOKIE, value, BROWSER_TTL_S) };
 }
 
