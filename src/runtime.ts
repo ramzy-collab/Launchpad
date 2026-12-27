@@ -92,10 +92,15 @@ export function runtimeApi() {
   for (const path of ["/kv", "/kv/*"]) api.use(path, backstop);
   for (const path of ["/sheets", "/connectors/:name/fetch", "/secrets/:name/proxy", "/ai/gemini"]) api.on("POST", path, backstop);
 
-  api.get("/me", (c) => {
+  api.get("/me", async (c) => {
     if (c.get("guest")) return c.json(null);
     const u = c.get("user");
-    return c.json({ email: u.email, name: u.name, role: c.get("role") ?? null, manages: !!c.get("manages") });
+    const role = c.get("role") ?? null;
+    const manages = !!c.get("manages");
+    // Who may list and change people (formelab.roles), so the SDK never asks for what it would be refused.
+    const rules = manages || !role ? null : await rulesOf(c);
+    const people = manages || !!(role && rules && "manage_roles" in rules && rules.manage_roles?.includes(role));
+    return c.json({ email: u.email, name: u.name, role, manages, manages_people: people });
   });
 
   // Keys may contain "/" (sent percent-encoded); take the raw remainder of the path.

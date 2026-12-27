@@ -1019,6 +1019,7 @@ table.tp-cases td.res { width: 10rem; }
 .cx-flash.error { background: var(--fl-err-bg); color: var(--fl-err-ink); }
 .cx-mail-row { flex: 1; min-width: 0; }
 .cx-mail-row summary { overflow-wrap: anywhere; cursor: pointer; }
+.cx-nofrom { color: var(--fl-warn-ink); font-weight: 600; }
 .cx-code.cx-mail { white-space: pre-wrap; overflow-wrap: anywhere; }
 @media (max-width: 860px) { .cx-cols { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 560px) {

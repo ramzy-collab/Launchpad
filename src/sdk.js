@@ -157,7 +157,18 @@
       run: function (n, p, o) { o = o || {}; return call("POST", "queries/" + enc(n), { params: p || {}, after: o.after, limit: o.limit }); }
     },
     roles: {
-      list: function () { return call("GET", "roles"); },
+      // Checks first, so someone who can't manage people gets the refusal without a refused request in the console.
+      list: function () {
+        return call("GET", "me").then(function (me) {
+          if (me && !me.manages_people) {
+            var err = new Error("You can't change who uses this app.");
+            err.code = "not_allowed"; err.status = 403;
+            err.hint = "Ask the app's owner, or someone whose role lets them manage people (manage_roles in formelab.json).";
+            throw err;
+          }
+          return call("GET", "roles");
+        });
+      },
       set: function (email, role) { return call("PUT", "roles/" + enc(email), { role: role }); },
       remove: function (email) { return call("DELETE", "roles/" + enc(email)); }
     },
