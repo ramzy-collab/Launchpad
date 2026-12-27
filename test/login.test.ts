@@ -73,13 +73,13 @@ async function signIn(email: string, returnTo = "/app", origin = "https://exampl
 }
 
 /** The WorkOS round trip on `origin`, returning the callback's response. */
-async function signInRaw(email: string, returnTo: string, origin: string): Promise<Response> {
+async function signInRaw(email: string, returnTo: string, origin: string, held = ""): Promise<Response> {
   mockWorkos(email);
   const start = await w(`${origin}/auth/login?provider=google&return=${encodeURIComponent(returnTo)}`);
   const authorize = new URL(start.headers.get("location")!);
   expect(authorize.searchParams.get("redirect_uri")).toBe(`${origin}/auth/callback`);
   const state = authorize.searchParams.get("state")!;
-  return w(`${origin}/auth/callback?code=code123&state=${state}`, { headers: { cookie: cookieFrom(start, "__Host-fl_login")! } });
+  return w(`${origin}/auth/callback?code=code123&state=${state}`, { headers: { cookie: [cookieFrom(start, "__Host-fl_login")!, held].filter(Boolean).join("; ") } });
 }
 
 /** Trades a DOMAIN session for one on another Formelab host, the way a browser does on its first visit. */
@@ -1107,5 +1107,132 @@ describe("signing in to an app (spec step 4)", () => {
     // A waitlisted account that isn't a member still signs in; the app itself turns them away.
     const other = await sharedApp(`z-${uniq()}@example.com`);
     expect((await signInRaw(waiting, other.returnTo, "https://example.com")).status).toBe(302);
+  });
+});
+
+describe("logging out ends every sign-in in this browser", () => {
+  /** One browser's cookies on DOMAIN: signing in replaces the session cookie and keeps the browser's. */
+  function browser() {
+    const jar = { session: "", id: "" };
+    const cookie = () => [jar.session, jar.id].filter(Boolean).join("; ");
+    return {
+      cookie,
+      async signIn(email: string) {
+        const res = await signInRaw(email, "/app", "https://example.com", cookie());
+        expect(res.status).toBe(302);
+        jar.session = cookieFrom(res, "__Host-fl_session")!;
+        jar.id = cookieFrom(res, "__Host-fl_browser")!;
+      },
+    };
+  }
+  /** Two apps, each shared with everyone in `people`. */
+  async function twoApps(...people: string[]): Promise<[string, string]> {
+    const apps: string[] = [];
+    for (let i = 0; i < 2; i++) {
+      const ns = `lo-${uniq()}`;
+      expect((await publishHtml(OWNER, ns, "crm", PAGE("crm page"), { allowed_emails: people.join(",") })).status).toBe(201);
+      apps.push(await appAt(ns, "crm"));
+    }
+    return apps as [string, string];
+  }
+  // People with Formelab accounts, so they aren't held on the waitlist.
+  async function people() {
+    const pair = [`one-${uniq()}@example.com`, `two-${uniq()}@example.com`] as const;
+    for (const email of pair) await env.DB.prepare("INSERT INTO users (email, created_at, status) VALUES (?, 0, 'active')").bind(email).run();
+    return pair;
+  }
+  /** Who the app says is signed in, or null once it no longer knows them. */
+  async function who(app: string, cookie: string): Promise<string | null> {
+    const res = await w(`${app}/_api/me`, { headers: { cookie, "x-formelab-mount": "/" } });
+    if (res.status === 401) return null;
+    expect(res.status).toBe(200);
+    return (await res.json<{ email: string }>()).email;
+  }
+  const signOut = (app: string, cookie: string) => w(`${app}/_platform/sign-out`, { method: "POST", headers: { cookie, origin: app, "x-formelab-request": "1" } });
+  /** Where DOMAIN sends this browser when an app asks it to sign them in. */
+  const handoff = async (app: string, cookie: string) => (await w(`/auth/app?return=${encodeURIComponent(`${app}/`)}`, { headers: { cookie } })).headers.get("location")!;
+  const revokedSids = () => revoked.map((r) => (r.body as { session_id: string }).session_id).sort();
+
+  it("a normal logout ends the app and Formelab in this browser, not on the person's other devices", async () => {
+    const [me] = await people();
+    const [app] = await twoApps(me);
+    const here = browser();
+    const there = browser();
+    await here.signIn(me);
+    await there.signIn(me);
+    const hereApp = await hostCookie(here.cookie(), app);
+    const thereApp = await hostCookie(there.cookie(), app);
+
+    expect((await signOut(app, hereApp)).status).toBe(200);
+    expect(await who(app, hereApp)).toBeNull();
+    expect(await handoff(app, here.cookie())).toMatch(/^\/login\?/);
+    expect(await who(app, thereApp)).toBe(me);
+    expect(await handoff(app, there.cookie())).toContain(`${app}/_auth/callback`);
+  });
+
+  it("logging out of an app still running as the person before ends both sign-ins", async () => {
+    const [first, second] = await people();
+    const [app, other] = await twoApps(first, second);
+    const b = browser();
+    await b.signIn(first);
+    const appCookie = await hostCookie(b.cookie(), app);
+    const firstSignIn = b.cookie();
+    await b.signIn(second);
+    const otherCookie = await hostCookie(b.cookie(), other);
+    // Until someone logs out, the app opened first still runs as the first person.
+    expect(await who(app, appCookie)).toBe(first);
+
+    expect((await signOut(app, appCookie)).status).toBe(200);
+    expect(await who(app, appCookie)).toBeNull();
+    expect(await who(other, otherCookie)).toBeNull();
+    expect(await handoff(app, b.cookie())).toMatch(/^\/login\?/);
+    expect(await handoff(app, firstSignIn)).toMatch(/^\/login\?/);
+    expect(revokedSids()).toEqual([`session_${first}`, `session_${second}`].sort());
+  });
+
+  it("logging out of one app ends the other open apps in this browser", async () => {
+    const [me] = await people();
+    const [app, other] = await twoApps(me);
+    const b = browser();
+    await b.signIn(me);
+    const appCookie = await hostCookie(b.cookie(), app);
+    const otherCookie = await hostCookie(b.cookie(), other);
+    expect((await signOut(app, appCookie)).status).toBe(200);
+    expect(await who(other, otherCookie)).toBeNull();
+  });
+
+  it("logging out of Formelab itself ends an app still running as the person before", async () => {
+    const [first, second] = await people();
+    const [app] = await twoApps(first, second);
+    const b = browser();
+    await b.signIn(first);
+    const appCookie = await hostCookie(b.cookie(), app);
+    await b.signIn(second);
+    expect((await w("/auth/logout", { method: "POST", headers: { cookie: b.cookie(), origin: "https://example.com" } })).status).toBe(200);
+    expect(await who(app, appCookie)).toBeNull();
+  });
+
+  it("logs out from an app left open after its own session ended", async () => {
+    const [me] = await people();
+    const [app] = await twoApps(me);
+    const b = browser();
+    await b.signIn(me);
+    const appCookie = await hostCookie(b.cookie(), app);
+    await env.DB.prepare("UPDATE sessions SET expires_at = 1 WHERE email = ? AND parent_id IS NOT NULL").bind(me).run();
+    expect(await who(app, appCookie)).toBeNull();
+    expect((await signOut(app, appCookie)).status).toBe(200);
+    expect(await handoff(app, b.cookie())).toMatch(/^\/login\?/);
+  });
+
+  it("also ends a sign-in made before browsers had an id, once another is made there", async () => {
+    const [first, second] = await people();
+    const [app] = await twoApps(first, second);
+    const b = browser();
+    await b.signIn(first);
+    const appCookie = await hostCookie(b.cookie(), app);
+    await env.DB.prepare("UPDATE sessions SET browser_id = NULL WHERE email = ?").bind(first).run();
+    await b.signIn(second);
+    expect((await signOut(app, appCookie)).status).toBe(200);
+    expect(await handoff(app, b.cookie())).toMatch(/^\/login\?/);
   });
 });

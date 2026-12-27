@@ -46,3 +46,16 @@ Several chats often run in parallel, so each one keeps a progress tracker that s
    to wait for the user. A resumed chat updates its existing page instead of making a new one.
 6. Never put secrets, customer data or personal details on the page.
 7. If publishing is not available, say so and keep the same plan in chat.
+
+## Backlog
+
+Work that isn't finished in its chat lives on the artifact titled `Backlog: Formelab`
+(https://claude.ai/artifact/PdbGQrBCL3eCRKiqndSCAJ).
+
+- Add an item for each task, bug or follow-up that comes up. Each keeps the id of the chat it came
+  from (`session_...`, from `get_session`), and enough context, rules and next step to start on it
+  without that chat.
+- Starting an item: read its chat first (`list_events` with that session id), check what it says
+  against the current code, and add your own chat to the item.
+- Update the item when its state changes. Read the page before editing it, since other chats do too.
+- Never put secrets, customer data or personal details on it.

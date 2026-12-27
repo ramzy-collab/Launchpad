@@ -2,6 +2,11 @@
 
 Everything that has changed in Formelab, newest first. Shown in the admin panel under Changelog.
 
+## 2026-12-27
+
+- **One log out signs this browser out.** If someone else had signed in to Formelab in the same browser, logging out of an app could reopen it in their account. Log out, in an app or in Formelab, now ends every sign-in made in that browser, including apps left open overnight. Other devices stay signed in.
+- **Test plan:** [Logging out](/test-plans/2026-12-27-sign-out), 13 browser test cases to hand to Claude Cowork.
+
 ## 2026-12-26
 
 - **Fixes from the App Files staging test run.** On an app's Files tab, long table and column names now wrap instead of making a phone screen scroll sideways, and the tab has the same padding as the others. The privacy page's "Last updated" date now matches its latest changes. The App Files test app's page script no longer stops partway.
