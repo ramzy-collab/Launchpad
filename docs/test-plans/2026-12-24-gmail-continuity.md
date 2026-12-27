@@ -109,6 +109,8 @@ The app's page also gets an **Assign to** box under each lead (Owner only), whic
 
 ## 8. How to report
 
+When you're done, paste the whole report into the Claude Code chat named **"Multi-user Gmail connector for Formelab"**. That chat built these changes and fixes what the run finds.
+
 Finish with a summary, then one block per failure.
 
 ```

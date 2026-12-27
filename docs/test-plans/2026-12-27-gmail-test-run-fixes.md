@@ -73,6 +73,8 @@ The test app is `https://agent-crm-cwnb.formelab-staging.app/`, with the phase 3
 
 ## 8. How to report
 
+When you're done, paste the whole report into the Claude Code chat named **"Multi-user Gmail connector for Formelab"**. That chat built these changes and fixes what the run finds.
+
 ```
 Summary
   Passed: N   Failed: N   Blocked: N
