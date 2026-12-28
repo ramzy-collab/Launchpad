@@ -59,3 +59,16 @@ Work that isn't finished in its chat lives on the artifact titled `Backlog: Form
   against the current code, and add your own chat to the item.
 - Update the item when its state changes. Read the page before editing it, since other chats do too.
 - Never put secrets, customer data or personal details on it.
+
+## Cowork prompts carry the chat's tag
+
+So each Cowork chat can be matched to the Claude Code chat that asked for it:
+
+1. A chat's tag is the last four characters of its session id (`get_session`), for example `CNLh`.
+2. Before writing its first Cowork prompt, the chat puts the tag at the start of its own title:
+   `CNLh · <title>` (`set_session_title`).
+3. Every Cowork prompt starts with the line `CNLh · <task>`, asks Cowork to name its chat exactly that
+   (and, if it can't rename itself, to tell the user the name to use), and ends by asking for a report
+   that starts with that line and is pasted back into the Claude Code chat, named by its title.
+4. When you hand the prompt over, tell the user the Cowork chat name. Show the tag on the plan page
+   and on backlog items.
