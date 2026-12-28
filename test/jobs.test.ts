@@ -392,6 +392,8 @@ describe("Jobs: publishing and pausing", () => {
       const after = await x.pending("sweep");
       expect(after).toHaveLength(1);
       expect(after[0]).toMatchObject({ row_id: before!.row_id, due_at: before!.due_at });
+      // The cancellation stays on record.
+      expect((await x.jobs()).some((j) => j.job === "sweep" && j.status === "cancelled")).toBe(true);
     }
   });
 

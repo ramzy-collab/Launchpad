@@ -310,9 +310,10 @@ export async function syncJobs(env: Env, site: SiteRow, rules: Rules | null): Pr
         .bind(t, data.site_key, name, next.label)
         .run();
       // This slot's run may have been cancelled unrun (the job was removed, or its schedule changed and
-      // changed back). Drop that row, or it blocks the slot and the chain never starts again.
+      // changed back). Move that row off the slot, or it blocks it and the chain never starts again.
+      // The row stays, so Recent runs still shows the cancellation.
       await db
-        .prepare("DELETE FROM _jobs WHERE site_key = ? AND job = ? AND row_id = ? AND status = 'cancelled' AND progress IS NULL")
+        .prepare("UPDATE _jobs SET row_id = row_id || ' ' || id WHERE site_key = ? AND job = ? AND row_id = ? AND status = 'cancelled' AND progress IS NULL")
         .bind(data.site_key, name, next.label)
         .run();
       await seedNext(a, name, def, logic?.timezone, t, settings.some((x) => x.paused && (x.name === `job:${name}` || x.name === "job:*")));
