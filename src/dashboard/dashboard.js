@@ -454,7 +454,8 @@
     var f = null;
     try { f = sessionStorage.getItem(FOCUS_KEY); sessionStorage.removeItem(FOCUS_KEY); } catch (e) {}
     var el = f && document.getElementById(f);
-    if (el) el.focus();
+    // After the rest of this script: a control in a tab can't take focus until its tab is shown.
+    if (el) setTimeout(function () { el.focus(); }, 0);
     if (m) setTimeout(function () { toast(m); }, el ? 600 : 300);
   })();
 

@@ -107,7 +107,7 @@ The app's **Jobs** tab: open the app's settings page (gear on My apps), then **J
 | `SC-06` | As Admin, run `add_lead` for "Test Lead 3" (`lead3@example.com`), then `delete_lead` on it with **Run action, confirmed**. Reload the Jobs tab. | Recent runs: `follow_up` **Cancelled** "The row was deleted". |
 | `SC-07` | As Agent, run `book_call` on Test Lead 1 with `{"lead_id": "<id>", "at": <now + 5 minutes in ms>}` (in the console: `Date.now() + 300000`). | Works. Jobs tab: `call_reminder` 1 waiting, next about 3 minutes ahead (2 minutes before the call). |
 | `SC-08` | Run `book_call` again on Test Lead 1 with `"at"` 1 minute from now. | Works. `call_reminder` still 1 waiting; the next time is now in the past or right now, so it runs on the next tick. |
-| `SC-09` | As Agent, open the console and run `formelab.db.select("_jobs", {})`. | Refused (`not_found` or `not_allowed`): the jobs table isn't the app's to read. |
+| `SC-09` | As Agent, open the console and run `formelab.db.select("_jobs", {})`. | Refused with `bad_request`: the app has no table called "_jobs". No job data comes back. |
 
 ## 5. Runs
 
@@ -127,7 +127,7 @@ The app's **Jobs** tab: open the app's settings page (gear on My apps), then **J
 | ID | Steps | Expected |
 |---|---|---|
 | `RJ-01` | Change `stale_sweep`'s `"at"` to the minute 3 minutes from now (for example `":42"`). Publish. Open the Jobs tab. | `stale_sweep`: "Every hour at 42 past. 1 waiting. next <today at hh:42>." Recent runs: the old waiting run **Cancelled** "The schedule changed". |
-| `RJ-02` | As Agent, `add_lead` "Test Lead 7", "Test Lead 8" and "Test Lead 9", then `mark_won` each right away (so their follow-ups don't move them). Wait until the minute, then a tick. | Recent runs: `stale_sweep` **Done** "Ran for 2 rows, 0 skipped, 0 refused; more rows were left for next time (the most is 2)". Select leads (Admin): exactly 2 of the `new` leads have `stale: true`. |
+| `RJ-02` | As Agent, `add_lead` "Test Lead 7", "Test Lead 8" and "Test Lead 9", then `mark_won` each right away (the sweep only looks at `new` leads, so it picks from the earlier ones). Wait until the minute, then a tick. | Recent runs: `stale_sweep` **Done** "Ran for 2 rows, 0 skipped, 0 refused; more rows were left for next time (the most is 2)". Select leads (Admin): exactly 2 of the `new` leads have `stale: true`. Owner also gets the email "Jobs in Job test need a look", because the sweep hit its limit. |
 | `RJ-03` | Reload the Jobs tab. | `stale_sweep` has 1 waiting run, next an hour after the last one. |
 | `RJ-04` | Remove `stale_sweep` from `formelab.json` and publish. Open the app's **Activity** tab. | The publish line ends with "Jobs removed: stale_sweep (1 waiting run cancelled)". The Jobs tab no longer lists it. Publish the fixture back afterwards (with your `at`). |
 
@@ -140,7 +140,7 @@ The app's **Jobs** tab: open the app's settings page (gear on My apps), then **J
 | `JT-03` | Press **Resume**. Wait for a tick. | Message "Resumed. Runs that are too late are skipped." Then the run happens: **Done** (or **Skipped** with a reason, never twice). |
 | `JT-04` | Open the app's **Activity** tab. | Lines "You paused the job follow_up" and "You resumed the job follow_up". |
 | `JT-05` | As Editor, open the Jobs tab. Pause and resume `stale_sweep`. | Editor sees the jobs and recent runs and can pause and resume. No **Opt-outs** section. Activity shows Editor's name on those lines. |
-| `JT-06` | As Agent, open `/sites/<Job test's id>` (the settings page address Owner used). | Not found, like any app Agent doesn't manage. In the console, `fetch("/_api/admin/sites/<id>/jobs/follow_up", {method: "PATCH", body: '{"paused":true}', headers: {"content-type": "application/json"}})` answers 403 or 404. |
+| `JT-06` | As Agent, open `/apps/<Job test's id>` (the settings page address Owner used). | Not found, like any app Agent doesn't manage. In the console, `fetch("/_api/admin/sites/<id>/jobs/follow_up", {method: "PATCH", body: '{"paused":true}', headers: {"content-type": "application/json"}})` answers 403 or 404. |
 | `JT-07` | As Owner, open the **Opt-outs** section of the Jobs tab. | `lead4@example.com` with "Asked by phone (test)" and a time. The note "The app never emails these addresses. Only you see this list." |
 | `JT-08` | Press **Remove** next to it. | A question "Email lead4@example.com again?" with "Only do this if they asked to hear from you again." It starts on Cancel. Press **Remove**: "Removed. The app may email them again." After reload, "Nobody has opted out." Activity: "Took an address off the opt-out list". |
 | `JT-09` | Open the Jobs tab of an app without jobs or email actions (Action test). | No Jobs tab at all. |
@@ -191,7 +191,7 @@ then **Use this mailbox** for Job test and allow it to send. Leads in this secti
 | `RG-02` | On a deploy with Lead inbox (Gmail automations, no actions that email): publish it again unchanged and open the Gmail page. | No "changed since you allowed them": its approval is kept. New mail is still handled. |
 | `RG-03` | Lead inbox: from Lead sender, reply "Saturday works" in a handled thread. | Its `lead_reply` automation runs as before. Nothing is added to any opt-out list. |
 | `RG-04` | Open the settings page of an app without tables. | Tabs as before (Sharing, Update, Activity); no Jobs tab, no errors. |
-| `RG-05` | Delete Job test (Sharing tab, Delete). Wait for a tick. | Deleted with no error; nothing about it runs again. Publish it again if more testing follows. |
+| `RG-05` | Delete Job test (its settings page, **More** menu, Delete). Wait for a tick. | Deleted with no error; nothing about it runs again. Publish it again if more testing follows. |
 
 ## 12. How to report
 

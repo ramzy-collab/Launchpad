@@ -309,6 +309,12 @@ export async function syncJobs(env: Env, site: SiteRow, rules: Rules | null): Pr
         .prepare("UPDATE _jobs SET status = 'cancelled', reason = 'The schedule changed', updated_at = ? WHERE site_key = ? AND job = ? AND status IN ('pending', 'paused') AND row_id <> ?")
         .bind(t, data.site_key, name, next.label)
         .run();
+      // This slot's run may have been cancelled unrun (the job was removed, or its schedule changed and
+      // changed back). Drop that row, or it blocks the slot and the chain never starts again.
+      await db
+        .prepare("DELETE FROM _jobs WHERE site_key = ? AND job = ? AND row_id = ? AND status = 'cancelled' AND progress IS NULL")
+        .bind(data.site_key, name, next.label)
+        .run();
       await seedNext(a, name, def, logic?.timezone, t, settings.some((x) => x.paused && (x.name === `job:${name}` || x.name === "job:*")));
     } else {
       // A job that stopped repeating: its waiting occurrence goes.
