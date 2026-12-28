@@ -419,7 +419,13 @@
     // Filled once visible: screen readers skip text that arrives together with the region.
     requestAnimationFrame(function () { toastEl.textContent = message; toastEl.classList.add("on"); });
     clearTimeout(toastTimer);
+    var back = document.activeElement;
     var hide = function () {
+      // Closing removes the focused button, so hand focus back to where the person was.
+      if (toastEl.contains(document.activeElement)) {
+        var to = back && back !== document.body && back.isConnected && !toastEl.contains(back) ? back : document.querySelector("[data-upload-file]");
+        if (to) to.focus();
+      }
       toastEl.classList.remove("on");
       toastTimer = setTimeout(function () { toastEl.hidden = true; }, 250);
     };

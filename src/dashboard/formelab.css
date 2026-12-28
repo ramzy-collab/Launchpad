@@ -915,6 +915,7 @@ table.data .tag { margin: 1px 0; }
 .tp-dot.pass { background: var(--tp-pass); } .tp-dot.fail { background: var(--tp-fail); } .tp-dot.blocked { background: var(--tp-blocked); }
 /* Keep plan names readable on a phone: the table scrolls instead. */
 table.tp-list td:first-child { min-width: 14rem; }
+table.tp-list a { word-break: normal; }
 table.tp-list th.num, table.tp-list td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .tp-summary { display: grid; gap: 14px; }
 .dash section.tp-summary p { margin: 0; }
