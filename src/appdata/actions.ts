@@ -687,7 +687,7 @@ export function parseLogic(raw: Record<string, unknown>, tables: Tables | undefi
           const m = e.email;
           if (!isObject(m)) throw bad(`${at}.email must be an object like {"from": "{{subject.assigned_to}}", "to": "{{subject.email}}", "subject": "...", "body": "..."}.`);
           onlyKeys(m, `${at}.email`, ["from", "to", "subject", "body", "thread"]);
-          for (const f of ["from", "to"] as const) if (typeof m[f] !== "string" || !m[f]) throw bad(`${at}.email.${f} must be an email address, or a {{…}} value holding one.`);
+          for (const f of ["from", "to"] as const) if (typeof m[f] !== "string" || !m[f] || (!hasTemplate(m[f]) && !String(m[f]).includes("@"))) throw bad(`${at}.email.${f} must be an email address, or a {{…}} value holding one.`);
           // From: a mailbox granted to the app. To and thread may come from Gmail (decision 3): used to send, never shown.
           valueFor({ type: "email" }, "the sending mailbox", m.from, `${at}.email.from`);
           valueFor({ type: "email", source: "gmail" }, "the recipient", m.to, `${at}.email.to`);
@@ -1123,7 +1123,8 @@ export async function runAction(r: Run, name: unknown, rawInput: unknown, opts: 
   const lv = actionLevel(def, caller);
   if (lv === "none") {
     if (!opts.dryRun) await logRefused(r, op, "not_allowed", subjectTable ?? "", rawSubjectId);
-    throw notAllowed(`You can't run ${name} in this app.`);
+    const own = Object.keys(def.roles).every((k) => k === "system");
+    throw notAllowed(`You can't run ${name} in this app.${own ? " Only Formelab's jobs and automations run it." : ""}`);
   }
   if (def.destructive && caller.via === "app" && !opts.confirm) {
     throw err(400, "confirm_required", `${name} can't be undone, so it needs confirm: true.`, `Ask the person first, then call formelab.actions.run("${name}", input, { confirm: true }).`);

@@ -437,7 +437,7 @@ button.cta { border: 0; cursor: pointer; font: inherit; font-weight: 600; }
 .dash main .tabbar button[aria-selected="true"] { color: var(--fl-ink); border-bottom-color: var(--fl-accent); }
 .dash section.panel { margin-top: 0; padding: 0; }
 .dash section.panel[hidden] { display: none; }
-.dash section#panel-files, .dash section#panel-update, .dash section#panel-activity, .dash section#panel-connected { padding: clamp(20px, 3vw, 28px); }
+.dash section#panel-jobs, .dash section#panel-files, .dash section#panel-update, .dash section#panel-activity, .dash section#panel-connected { padding: clamp(20px, 3vw, 28px); }
 .block { padding: clamp(20px, 3vw, 28px); }
 .block + .block { border-top: 1px solid var(--fl-line); }
 .block-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
@@ -457,6 +457,7 @@ button.cta { border: 0; cursor: pointer; font: inherit; font-weight: 600; }
 .linkbox code { flex: 1; min-width: 12rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ai-steps { margin: 12px 0 0; padding-left: 1.25rem; }
 .ai-steps li { margin: 4px 0; }
+.dash main #panel-jobs button { min-height: 44px; }
 .dash main button.small { min-height: 34px; padding: 4px 14px; font-size: .875rem; }
 .subblock { margin-top: 18px; border-top: 1px dashed var(--fl-line); padding-top: 10px; }
 .dash h3.subhead { font: 600 .78rem var(--fl-body); letter-spacing: .06em; text-transform: uppercase; color: var(--fl-ink-soft); margin: 4px 0 2px; }

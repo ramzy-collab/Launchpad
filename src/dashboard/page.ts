@@ -31,6 +31,16 @@ import { listJobs } from "../appdata/jobs";
 import { listOptOuts } from "../appdata/sending";
 
 export const fmtTime = (ms: number | null) => (ms ? new Date(ms).toISOString().replace("T", " ").slice(0, 16) + " UTC" : "never");
+/** A time in the app's own time zone, with the zone named: scheduled jobs run by that clock. */
+const zonedTime = (ms: number | null, timeZone = "UTC") => {
+  if (!ms) return "never";
+  const p = Object.fromEntries(
+    new Intl.DateTimeFormat("en-US", { timeZone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZoneName: "short" })
+      .formatToParts(ms)
+      .map((x) => [x.type, x.value]),
+  );
+  return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute} ${p.timeZoneName}`;
+};
 
 const VISIBILITY_LABEL = { restricted: "Only people you share with", all: "All Formelab members" } as const;
 
@@ -464,9 +474,10 @@ async function jobsPanel(c: Context<AppEnv>, row: SiteRow, isOwner: boolean): Pr
   if (!logic || (!Object.keys(logic.jobs ?? {}).length && !emails)) return null;
   const { jobs, recent } = await listJobs(ctxOf(c), row.id);
   const base = `/sites/${encodeURIComponent(row.id)}`;
+  const when = (ms: number | null) => zonedTime(ms, logic.timezone);
   const jobRows = jobs
     .map((j) => {
-      const facts = [j.schedule, j.waiting ? `${j.waiting} waiting` : "Nothing waiting", j.next ? `next ${fmtTime(j.next)}` : "", j.paused ? "Paused" : "", j.failures ? `${j.failures} failed in a row` : ""].filter(Boolean).join(". ");
+      const facts = [j.schedule, j.waiting ? `${j.waiting} waiting` : "Nothing waiting", j.next ? `next ${when(j.next)}` : "", j.paused ? "Paused" : "", j.failures ? `${j.failures} failed in a row` : ""].filter(Boolean).join(". ");
       return `<li><span class="cx-app-txt"><strong>${e(j.name)}</strong><span>${e(j.description)}</span><span class="muted">${e(facts)}.</span></span>
         ${callBtn(j.paused ? "Resume" : "Pause", "PATCH", `${base}/jobs/${encodeURIComponent(j.name)}`, { id: `job-${j.name}`, aria: `${j.paused ? "Resume" : "Pause"} the job ${j.name}`, body: { paused: !j.paused }, done: j.paused ? "Resumed. Runs that are too late are skipped." : "Paused. Its runs wait until you resume it." })}</li>`;
     })
@@ -475,7 +486,7 @@ async function jobsPanel(c: Context<AppEnv>, row: SiteRow, isOwner: boolean): Pr
     .slice(0, 20)
     .map((x) => {
       const r = x as { job: string; row_id: string; status: string; reason: string | null; updated_at: number };
-      return `<li><span>${e(r.job)} <span class="chip">${e(JOB_STATUS[r.status] ?? r.status)}</span>${r.reason ? ` <span class="muted">${e(r.reason)}</span>` : ""}</span><time>${e(fmtTime(r.updated_at))}</time></li>`;
+      return `<li><span>${e(r.job)} <span class="chip">${e(JOB_STATUS[r.status] ?? r.status)}</span>${r.reason ? ` <span class="muted">${e(r.reason)}</span>` : ""}</span><time>${e(when(r.updated_at))}</time></li>`;
     })
     .join("");
   let optouts = "";
@@ -483,7 +494,7 @@ async function jobsPanel(c: Context<AppEnv>, row: SiteRow, isOwner: boolean): Pr
     const list = (await listOptOuts(c.env, c.get("user"), row.id)).optouts as { email: string; reason: string | null; by: string; at: number }[];
     const items = list
       .map(
-        (o, i) => `<li><span class="cx-app-txt"><strong>${e(o.email)}</strong><span class="muted">${e(o.by === "formelab:reply" ? "Replied asking to stop" : (o.reason ?? "Added by an action"))}, ${e(fmtTime(o.at))}</span></span>
+        (o, i) => `<li><span class="cx-app-txt"><strong>${e(o.email)}</strong><span class="muted">${e(o.by === "formelab:reply" ? "Replied asking to stop" : (o.reason ?? "Added by an action"))}, ${e(when(o.at))}</span></span>
         ${callBtn("Remove", "DELETE", `${base}/optouts/${encodeURIComponent(o.email)}`, { id: `optout-${i}`, aria: `Take ${o.email} off the opt-out list`, done: "Removed. The app may email them again.", confirm: [`Email ${o.email} again?`, "Only do this if they asked to hear from you again.", "Remove"], danger: true })}</li>`,
       )
       .join("");

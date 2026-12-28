@@ -382,6 +382,19 @@ describe("Jobs: publishing and pausing", () => {
     expect((await x.jobs()).find((j) => j.id === before!.id)).toMatchObject({ status: "cancelled", reason: "The schedule changed" });
   });
 
+  it("a repeating job comes back for the same slot after being removed, or its time changed and changed back", async () => {
+    const x = await app();
+    const [before] = await x.pending("sweep");
+    const { sweep: _, ...rest } = JOBS;
+    for (const without of [{ ...RULES, jobs: rest }, { ...RULES, jobs: { ...JOBS, sweep: { ...JOBS.sweep, at: "09:30" } } }]) {
+      expect((await x.republish(without)).status).toBe(200);
+      expect((await x.republish(RULES)).status).toBe(200);
+      const after = await x.pending("sweep");
+      expect(after).toHaveLength(1);
+      expect(after[0]).toMatchObject({ row_id: before!.row_id, due_at: before!.due_at });
+    }
+  });
+
   it("managers pause and resume a job; paused runs wait, other people can't", async () => {
     const x = await app();
     await x.lead(ADMIN, "A");
