@@ -390,9 +390,9 @@ button.cta { border: 0; cursor: pointer; font: inherit; font-weight: 600; }
   .ac-sub { font-size: .72rem; color: rgba(255,255,255,.85); }
   .ac-updated { display: none; }
   .ac-foot { margin-top: 4px; min-height: 26px; }
-  .chip { font-size: .68rem; padding: 2px 7px; background: rgba(0,0,0,.28); color: #fff; }
-  .chip.public, .chip.shared, .chip.members, .chip.role { background: rgba(0,0,0,.28); color: #fff; }
-  .chip svg { width: 11px; height: 11px; }
+  .appcard .chip { font-size: .68rem; padding: 2px 7px; background: rgba(0,0,0,.28); color: #fff; }
+  .appcard .chip.public, .appcard .chip.shared, .appcard .chip.members, .appcard .chip.role { background: rgba(0,0,0,.28); color: #fff; }
+  .appcard .chip svg { width: 11px; height: 11px; }
   .ac-foot .copy { pointer-events: auto; opacity: 1; }
   .dash main .ac-foot button.copy { width: 28px; height: 28px; border: 0; background: rgba(0,0,0,.22); color: #fff; }
 }
@@ -1000,14 +1000,16 @@ table.tp-cases td.res { width: 10rem; }
 .cx-app-txt a:hover { color: var(--fl-accent); }
 .cx-app-txt span { font-size: .8rem; color: var(--fl-ink-soft); }
 /* Table and column names can be 40 characters each, with nowhere to break. */
-#panel-files .cx-app-txt strong { overflow-wrap: anywhere; }
+#panel-files .cx-app-txt strong, #panel-jobs .cx-app-txt { overflow-wrap: anywhere; }
+dialog h2, dialog p { overflow-wrap: anywhere; }
 .cx-num { font-size: .85rem; color: var(--fl-ink-soft); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .cx-code { background: var(--fl-surface-2); border-radius: var(--fl-radius-sm); padding: 12px; overflow-x: auto; white-space: pre; word-break: normal; font-size: .8rem; line-height: 1.55; }
 .cx-facts { margin: 0; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 16px; font-size: .9rem; }
 .cx-facts dt { color: var(--fl-ink-soft); }
 .cx-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .cx-log { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; font-size: .875rem; }
-.cx-log li { display: flex; justify-content: space-between; gap: 12px; }
+.cx-log li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; }
+.cx-log li > span { min-width: 0; overflow-wrap: anywhere; }
 .cx-log time { color: var(--fl-ink-soft); white-space: nowrap; }
 .cx-form { display: grid; gap: 14px; }
 .cx-pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; }

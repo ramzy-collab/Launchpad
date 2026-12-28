@@ -4,7 +4,7 @@ Everything that has changed in Formelab, newest first. Shown in the admin panel 
 
 ## 2026-12-28
 
-- **Fixes from the Scheduled jobs staging test run.** A repeating job that was removed or retimed and then published back now waits for its next run again. On the Jobs tab, times are in the app's time zone, keyboard focus returns to the button you pressed, buttons are taller and the card has padding. Two refusal messages now say why.
+- **Fixes from the Scheduled jobs staging test run.** A repeating job that was removed or retimed and then published back now waits for its next run again. On the Jobs tab, times are in the app's time zone, keyboard focus returns to the button you pressed, buttons are taller and the card has padding. Two refusal messages now say why. On phones, long opt-out addresses and run times stay inside the card, status labels are readable, and a cancelled run stays in Recent runs.
 - **Bug fix: one log out signs this browser out.** If someone else had signed in to Formelab in the same browser, logging out of an app could reopen it in their account. Log out, in an app or in Formelab, now ends every sign-in made in that browser, including apps left open overnight. And when a different person signs in, the person before is logged out of that browser. Other devices stay signed in.
 - **Test plan:** [Logging out](/test-plans/2026-12-27-sign-out), 14 browser test cases to hand to Claude Cowork.
 
