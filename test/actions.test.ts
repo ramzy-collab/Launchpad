@@ -361,6 +361,28 @@ describe("Actions: running them", () => {
     expect((await x.rows(OWNER, "leads"))[0]).toMatchObject({ display_name: "Ada", _version: 1 });
   });
 
+  it("lets an agent hand their lead back: the note after letting go still goes on it, and only on it", async () => {
+    const release_lead = {
+      description: "Hand your lead back, with a reason.",
+      input: { lead_id: { type: "ref", table: "leads", required: true }, note_lead: { type: "ref", table: "leads", required: true }, reason: { type: "text", required: true } },
+      roles: { admin: "all", agent: "own" },
+      subject: "lead_id",
+      do: [{ update: "subject", set: { assigned_to: null } }, { insert: "notes", values: { lead_id: "{{input.note_lead}}", text: "Handed back: {{input.reason}}" } }],
+    };
+    const x = await app({ ...RULES, actions: { ...ACTIONS, release_lead } });
+    const mine = await x.insert({ display_name: "Ada", assigned_to: AGENT });
+    const theirs = await x.insert({ display_name: "Grace", assigned_to: AGENT2 });
+    // A note for someone else's lead is still refused, and nothing is let go.
+    const other = await x.act(AGENT, "release_lead", { lead_id: mine.id, note_lead: theirs.id, reason: "x" });
+    expect(other.status).toBe(404);
+    expect(await x.rows(AGENT, "leads")).toHaveLength(1);
+    const res = await x.act(AGENT, "release_lead", { lead_id: mine.id, note_lead: mine.id, reason: "Moving away" });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(await x.rows(AGENT, "leads")).toHaveLength(0);
+    expect((await x.rows(OWNER, "notes")).map((n) => [n.lead_id, n.text])).toEqual([[mine.id, "Handed back: Moving away"]]);
+    expect((await x.act(AGENT, "release_lead", { lead_id: mine.id, note_lead: mine.id, reason: "again" })).status).toBe(404);
+  });
+
   it("returns the first result again for a repeated idempotency key", async () => {
     const x = await app();
     const lead = await x.insert({ display_name: "Ada", assigned_to: AGENT });
