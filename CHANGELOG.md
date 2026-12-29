@@ -4,6 +4,8 @@ Everything that has changed in Formelab, newest first. Shown in the admin panel 
 
 ## 2026-12-29
 
+- **AI tools and email details.** A mailbox's owner can now let AI tools connected to an app read the names, email addresses, phone numbers and messages saved from their email. It's off until every mailbox that fed the app allows it, can be turned off at any time, and each read shows in Activity. Behind a new feature flag, "AI tools may see email details".
+- **Test plan:** [AI tools and email details](/test-plans/2026-12-29-ai-email-access), 14 browser test cases to hand to Claude Cowork.
 - **AI tools and files.** An app's address for AI tools no longer offers to add a row that needs a file, since AI tools can't upload and the call always failed.
 
 - **Fixes from the App status staging test run.** The Activity tab now shows every recent save and AI read, and names the person who did it. On the full activity page, long keys wrap and each entry stacks on a phone, and its introduction mentions data changes and AI reads.

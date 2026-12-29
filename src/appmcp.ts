@@ -11,6 +11,7 @@ import type { Context } from "hono";
 import { z } from "zod";
 import { count as dbCount, get as dbGet, insert as dbInsert, openDb, remove as dbRemove, select as dbSelect, update as dbUpdate, visibleColumns, type Caller } from "./appdata/db";
 import { auditsReads, DEFAULT_TEXT_MAX, fileColumns, roleEntry, SYSTEM_COLUMNS, tableLevel, type Column, type Table } from "./appdata/schema";
+import { aiMaySeeMail } from "./gmailai";
 import { AI_MAX_BYTES, filesAvailable, readFileForAi, type AiContent } from "./appdata/files";
 import { sortable } from "./appdata/store";
 import { actionLevel, grantInput, grantName, mayGrant, revokeInput, revokeName, runAction, runQuery, type Run } from "./appdata/actions";
@@ -130,6 +131,7 @@ const appMcpHandler = {
       readOnly: props.access === "read",
       tables: !("everyone" in rules) && !!rules.tables && (await flagOnForOwner(env, "app_tables", site.owner_email)),
       files: !("everyone" in rules) && !!rules.tables && Object.values(rules.tables).some((t) => fileColumns(t).length > 0) && (await filesAvailable(env, site.owner_email)),
+      mail: await aiMaySeeMail(env, site),
       waitUntil: (p) => ctx.waitUntil(p),
     };
     if (initializing) ctx.waitUntil(recordMcpCall(env, { email: user.email, client: call.client, tool: "initialize", ok: true, ms: 0, siteId: site.id }).catch(() => {}));
@@ -156,6 +158,8 @@ interface AppCall {
   tables: boolean;
   /** App Files is on for it too, so read_file can be offered. */
   files: boolean;
+  /** Every mailbox that fed this app lets AI tools see its email details. */
+  mail: boolean;
   waitUntil(p: Promise<unknown>): void;
 }
 
@@ -349,11 +353,14 @@ function columnSchema(c: Column): z.ZodType {
 /**
  * The tools for one table (docs/specs/2026-12-06-app-data-tables.md, section 10), as the caller's
  * role allows when they connect; every call is checked again on the server. Columns from Gmail
- * (source "gmail") never reach AI tools: not in results, filters or inputs.
+ * (source "gmail") reach AI tools only when every source mailbox allows it (src/gmailai.ts), and
+ * are never inputs.
  */
 function tableTools(server: McpServer, a: AppCall, name: string, t: Table, generic: boolean) {
-  const caller: Caller = { who: a.who, via: "ai", client: a.client, actor: a.user.email };
+  const caller: Caller = { who: a.who, via: "ai", client: a.client, actor: a.user.email, mail: a.mail };
   const level = (op: "read" | "create" | "update" | "delete") => tableLevel(t, op, a.who);
+  // Writes answer with the row and aren't logged as reads, so they never carry email details.
+  const writer: Caller = { ...caller, mail: false };
   const role = a.who.manages || !a.who.role ? null : a.who.role;
   const visible = visibleColumns(t, caller).filter((c) => !(SYSTEM_COLUMNS as readonly string[]).includes(c));
   // File columns aren't written by AI tools: files are uploaded by people in the app.
@@ -411,7 +418,16 @@ function tableTools(server: McpServer, a: AppCall, name: string, t: Table, gener
         inputSchema: { where, ...(groupable.length ? { group: z.enum(groupable as [string, ...string[]]).optional().describe("Count per value of this column") } : {}) },
         annotations: { readOnlyHint: true },
       },
-      (args) => run(a, `count_${name}`, async () => ({ count: await dbCount(await open(), caller, name, Object.fromEntries(Object.entries(args).filter(([, v]) => v !== undefined))) })),
+      (args) =>
+        run(a, `count_${name}`, async () => {
+          const count = await dbCount(await open(), caller, name, Object.fromEntries(Object.entries(args).filter(([, v]) => v !== undefined)));
+          // A count filtered or grouped by email details tells what they hold: it's a read too.
+          const { where: by, group } = args as { where?: Record<string, unknown>; group?: string };
+          if ([...Object.keys(by ?? {}), group ?? ""].some((c) => t.columns[c]?.source === "gmail")) {
+            await audit(a.env, a.user.email, "ai_read", `${a.site.namespace}/${a.site.mount_path}`, { siteId: a.site.id, table: name, tool: `count_${name}`, rows: 0, ids: [], client: a.client ?? null });
+          }
+          return { count };
+        }),
     );
   }
   // Apps with actions give AI tools those instead of generic writes, unless "mcp": {"generic": true} (decision 2).
@@ -434,7 +450,7 @@ function tableTools(server: McpServer, a: AppCall, name: string, t: Table, gener
         description: `Add one ${name} row. The app and everyone using it see it right away. Only add rows when the user asked.${ownNote("create", "add")}`,
         inputSchema: { values: values(true) },
       },
-      ({ values: v }) => run(a, `create_${name}`, async () => dbInsert(await open(), caller, name, v)),
+      ({ values: v }) => run(a, `create_${name}`, async () => dbInsert(await open(), writer, name, v)),
     );
   }
   if (level("update") !== "none") {
@@ -446,7 +462,7 @@ function tableTools(server: McpServer, a: AppCall, name: string, t: Table, gener
         inputSchema: { id: z.string().describe("The row's id"), values: values(false), if_version: z.number().int().optional().describe("The _version you read") },
         annotations: { idempotentHint: true },
       },
-      ({ id, values: v, if_version }) => run(a, `update_${name}`, async () => dbUpdate(await open(), caller, name, id, v, if_version)),
+      ({ id, values: v, if_version }) => run(a, `update_${name}`, async () => dbUpdate(await open(), writer, name, id, v, if_version)),
     );
   }
   if (level("delete") !== "none") {
@@ -458,7 +474,7 @@ function tableTools(server: McpServer, a: AppCall, name: string, t: Table, gener
         inputSchema: { id: z.string().describe("The row's id") },
         annotations: { destructiveHint: true },
       },
-      ({ id }) => run(a, `delete_${name}`, async () => dbRemove(await open(), caller, name, id)),
+      ({ id }) => run(a, `delete_${name}`, async () => dbRemove(await open(), writer, name, id)),
     );
   }
 }

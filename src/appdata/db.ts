@@ -30,6 +30,8 @@ export interface Caller {
   via: "app" | "ai" | "automation" | "import" | "job";
   /** The AI tool's name, for the audit. */
   client?: string | null;
+  /** An AI tool every source mailbox lets see gmail columns (src/gmailai.ts). Reading only. */
+  mail?: boolean;
   /** Who the audit and created_by/updated_by name: an email, "guest", or formelab:automation:<name>. */
   actor: string;
 }
@@ -98,7 +100,7 @@ export function visibleColumns(t: Table, c: Caller): string[] {
   const hidden = new Set<string>(roleEntry(t.hidden, role) ?? []);
   // Who made or changed a row is an email: never for people who aren't signed in.
   if (c.who.guest) for (const p of PERSON_COLUMNS) hidden.add(p);
-  return [...SYSTEM_COLUMNS, ...Object.keys(t.columns)].filter((n) => !hidden.has(n) && !(c.via === "ai" && t.columns[n]?.source === "gmail"));
+  return [...SYSTEM_COLUMNS, ...Object.keys(t.columns)].filter((n) => !hidden.has(n) && !(c.via === "ai" && !c.mail && t.columns[n]?.source === "gmail"));
 }
 
 export const colOf = (t: Table, name: string): Column | undefined => (Object.hasOwn(SYSTEM, name) ? SYSTEM[name] : t.columns[name]);

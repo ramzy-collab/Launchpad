@@ -49,6 +49,11 @@ export const FLAGS = {
     description:
       "The kill switch for outbound email. On: automations set to Live send from the owner's mailbox. Off: every email stays a dry run, and emails waiting to go out are cancelled. Follows the app's owner.",
   },
+  gmail_ai_read: {
+    label: "AI tools may see email details",
+    description:
+      "A mailbox's owner can let AI tools connected to an app see the details that came from their email (name, email address, phone, messages). Off for every mailbox until its owner turns it on, and only once every mailbox that fed the app agrees. Follows the app's owner. Off: AI tools never see those columns.",
+  },
   app_tables: {
     label: "Tables (App Data)",
     description:

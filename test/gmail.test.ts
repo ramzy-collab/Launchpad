@@ -2128,3 +2128,66 @@ describe("senderVerified", () => {
     expect(from('"Zillow, Inc." <leads@zillow.com>')).toMatchObject({ fromEmail: "leads@zillow.com", fromName: "Zillow, Inc.", senderVerified: true });
   });
 });
+
+describe("Gmail: AI tools and email details (docs/specs/2026-12-29-ai-email-access.md)", { timeout: 30_000 }, () => {
+  it("shows gmail columns to AI tools only while every source mailbox allows it", async () => {
+    const { aiMaySeeMail, rememberMailSource } = await import("../src/gmailai");
+    const { visibleColumns } = await import("../src/appdata/db");
+    const { getSiteById } = await import("../src/sites");
+    const s = await setup();
+    expect((await call(`/_api/admin/features/app_tables/users`, { as: OWNER, method: "POST", json: { email: s.me } })).status).toBe(200);
+    const rules = {
+      tables: { leads: { columns: { stage: { type: "text", max: 20 }, email: { type: "email", source: "gmail" } }, access: {} } },
+      automations: { new_lead: { on: "gmail.message", save: { table: "leads", values: { email: "{{message.from_email}}" } } } },
+    };
+    const res = await publishZip(s.me, s.ns, "mail", { "index.html": ICON_PAGE("mail"), "formelab.json": JSON.stringify(rules) });
+    expect(res.status, await res.clone().text()).toBe(201);
+    const id = (await res.json<{ site: { id: string } }>()).site.id;
+    await connect(s.me);
+    const c = await mailbox(s.me);
+    const put = async (body: unknown) => call(`/_api/admin/gmail/mailboxes/${c.id}/apps/${id}`, { as: s.me, method: "PUT", json: body });
+    const hash = await shownHash(s.me, id);
+    expect((await put({ read: true, background: true, approve: hash })).status).toBe(200);
+    const site = (await getSiteById(env, id))!;
+
+    // Flag off: the choice isn't offered.
+    expect((await put({ ai: true })).status).toBe(403);
+    expect((await call(`/_api/admin/features/gmail_ai_read/users`, { as: OWNER, method: "POST", json: { email: s.me } })).status).toBe(200);
+    expect(await aiMaySeeMail(env, site)).toBe(false);
+    expect((await put({ ai: "yes" })).status).toBe(400);
+    expect((await put({ ai: true })).status).toBe(200);
+    expect(await aiMaySeeMail(env, site)).toBe(true);
+
+    // Another mailbox that fed the app and hasn't said yes keeps AI tools out.
+    await rememberMailSource(env, id, "agent@joinax.com", "agent@joinax.com");
+    expect(await aiMaySeeMail(env, site)).toBe(false);
+    await env.DB.prepare("DELETE FROM app_mail_sources WHERE site_id = ? AND owner = 'agent@joinax.com'").bind(id).run();
+
+    // The choice is the mailbox owner's to take back, and it stays in Activity.
+    expect((await put({ ai: false })).status).toBe(200);
+    expect(await aiMaySeeMail(env, site)).toBe(false);
+    const page = await (await call(`/app/apps/${id}/activity`, { as: s.me })).text();
+    expect(page).toContain("Let AI tools see email details from");
+    expect(page).toContain("Stopped AI tools seeing email details from");
+
+    // Stopping the app's use of the mailbox takes the yes back; taking it back works without a grant.
+    expect((await put({ ai: true })).status).toBe(200);
+    expect((await put({ read: false, send: false, background: false })).status).toBe(200);
+    expect(await aiMaySeeMail(env, site)).toBe(false);
+    expect((await put({ read: true, background: true, approve: hash })).status).toBe(200);
+    expect(await aiMaySeeMail(env, site)).toBe(false);
+    expect((await put({ read: false, send: false, background: false })).status).toBe(200);
+    expect((await put({ ai: false })).status).toBe(200);
+
+    // So does disconnecting it.
+    expect((await put({ read: true, background: true, approve: hash })).status).toBe(200);
+    expect((await put({ ai: true })).status).toBe(200);
+    expect((await call(`/_api/admin/gmail/mailboxes/${c.id}`, { as: s.me, method: "DELETE" })).status).toBe(200);
+    expect(await aiMaySeeMail(env, site)).toBe(false);
+
+    const table = { columns: { email: { type: "email", source: "gmail" } } } as never;
+    const who = { manages: true, guest: false, email: s.me, role: null };
+    expect(visibleColumns(table, { who, via: "ai", actor: s.me })).not.toContain("email");
+    expect(visibleColumns(table, { who, via: "ai", mail: true, actor: s.me })).toContain("email");
+  });
+});

@@ -295,6 +295,8 @@ export function describeActivity(row: AuditRow): string {
       const what = [d.read || d.background ? "use" : "", d.send ? "send from" : ""].filter(Boolean).join(" and ");
       return `Let this app ${what || "use"} ${box}`;
     }
+    case "gmail_ai":
+      return d.on ? `Let AI tools see email details from ${d.account ?? "a mailbox"}` : `Stopped AI tools seeing email details from ${d.account ?? "a mailbox"}`;
     case "gmail_send":
       return `${d.status === "dry_run" ? "Drafted (live sending is off)" : d.status === "sent" ? "Sent" : `Tried to send (${d.status})`} an email from ${d.account ?? "their mailbox"} to ${plural(d.recipients, "recipient")}`;
     case "gmail_grant_removed":

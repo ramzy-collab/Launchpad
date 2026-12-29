@@ -467,7 +467,7 @@ export async function gmailPage(c: Context<AppEnv>): Promise<Response> {
         m.status === "needs_reconnect" ? `<span class="chip shared">Reconnect needed</span>` : `<span class="chip ok">Connected</span>`;
       const grantRows = o.apps
         .map((a) => {
-          const g = m.grants.find((x) => x.siteId === a.id) ?? { read: false, send: false, background: false, hash: null };
+          const g = m.grants.find((x) => x.siteId === a.id) ?? { read: false, send: false, background: false, ai: false, hash: null };
           const path = `/gmail/mailboxes/${encodeURIComponent(m.id)}/apps/${encodeURIComponent(a.id)}`;
           const use = g.read && g.background;
           const changed = use && g.hash !== a.hash;
@@ -492,6 +492,13 @@ export async function gmailPage(c: Context<AppEnv>): Promise<Response> {
               ? g.send
                 ? apiBtn("Stop sending", "PUT", path, { focus: "send", aria: `Stop ${a.title} sending`, body: { send: false }, done: "The app can't send from this mailbox now." })
                 : apiBtn("Allow replies", "PUT", path, { focus: "send", aria: `Allow ${a.title} to send replies`, body: { send: true }, done: "The app may send replies. They stay dry runs until you turn one live.", confirm: [`Let ${a.title} send from ${m.account}?`, "Its replies go out from this mailbox. Each automation starts as a dry run: you see the email, nothing is sent.", "Allow replies"] })
+              : ""
+          }
+          ${
+            a.ai && use
+              ? g.ai
+                ? apiBtn("Hide email from AI tools", "PUT", path, { focus: "ai", aria: `Stop AI tools seeing email from ${m.account} in ${a.title}`, body: { ai: false }, done: "AI tools can't see email details in this app now." })
+                : apiBtn("Let AI tools see email", "PUT", path, { focus: "ai", aria: `Let AI tools see email from ${m.account} in ${a.title}`, body: { ai: true }, done: "AI tools may see these details, once every mailbox this app uses allows it.", confirm: [`Let AI tools see email in ${a.title}?`, `AI tools connected to the app can read names, addresses, phone numbers and messages saved from ${m.account}, and send them to the AI company you use. It applies once every mailbox the app uses allows it.`, "Allow"] })
               : ""
           }</li>`;
         })
