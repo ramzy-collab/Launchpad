@@ -4,6 +4,7 @@
 // machine. All state is in D1: runs retry with backoff and end "dead" after 3 attempts (the dead
 // letters), so no queue is needed at this scale. Email content is never logged or stored by the
 // platform, except a reply's own body in the outbox (purged 30 days after it settles).
+import { aiMailOffered, mailAiChoices } from "./gmailai";
 import { type ActionStep, assigneeField, GMAIL_KEY_PREFIX, INTO_CONVERSATION, type Automation, type Automations, automationsHash, isTableSave, render, renderValue, type TableSave } from "./automationspec";
 import { audit } from "./audit";
 import type { Env, User } from "./env";
@@ -1074,6 +1075,7 @@ async function memberSenders(env: Env, site: SiteRow, ownerEmail: string) {
 
 /** Everything /connected/gmail shows: mailboxes, the owner's apps with automations, grants and settings. */
 export async function gmailOverview(env: Env, user: User) {
+  const aiOn = await mailAiChoices(env, user.email);
   const mailboxes = await listMailboxes(env, user.email);
   const { results: grants } = await env.DB.prepare(
     "SELECT g.* FROM connection_grants g JOIN connections c ON c.id = g.connection_id WHERE c.owner_email = ?",
@@ -1096,6 +1098,7 @@ export async function gmailOverview(env: Env, user: User) {
     const rules = await rulesOfSite(env, site);
     const members = !!(rules && "records" in rules && rules.mailboxes);
     apps.push({
+      ai: await aiMailOffered(env, site),
       id: site.id,
       members,
       // People's own mailboxes in this app ("mailboxes"): by person, never the mailbox address, and whether each can send now.
@@ -1126,7 +1129,7 @@ export async function gmailOverview(env: Env, user: User) {
       canSend: canSend(c),
       lastPollAt: c.last_poll_at,
       lastError: c.last_error,
-      grants: grants.filter((g) => g.connection_id === c.id).map((g) => ({ siteId: g.site_id, read: !!g.can_read, send: !!g.can_send, background: !!g.background, hash: g.approved_hash, since: Math.max(g.created_at, c.created_at) })),
+      grants: grants.filter((g) => g.connection_id === c.id).map((g) => ({ siteId: g.site_id, read: !!g.can_read, send: !!g.can_send, background: !!g.background, ai: aiOn.has(`${g.site_id} ${c.account_email}`), hash: g.approved_hash, since: Math.max(g.created_at, c.created_at) })),
     })),
     apps,
   };

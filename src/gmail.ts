@@ -15,6 +15,7 @@ import { err } from "./errors";
 import { aiOrigin, appOrigin, siteOrigin } from "./hosts";
 import { getUser } from "./auth";
 import { appAccess } from "./members";
+import { aiMailOffered, mailAiChoices, rememberMailSource, setMailAiChoice } from "./gmailai";
 import { flagOnForOwner } from "./flags";
 import { safeReturn } from "./login";
 import { notFoundPage, plainPage } from "./serve";
@@ -325,6 +326,8 @@ export async function disconnectAll(env: Env, email: string) {
   // A deleted account keeps nothing for a reconnect that can't come.
   const prefix = keptThreads(email, "");
   await env.DB.batch([
+    // What apps saved from their email stays, so it stays hidden from AI tools: no address is kept.
+    env.DB.prepare("UPDATE app_mail_sources SET owner = 'deleted:' || lower(hex(randomblob(8))), account = '', ai_read = 0 WHERE owner = ?").bind(email),
     env.DB.prepare("DELETE FROM gmail_threads WHERE substr(connection_id, 1, ?) = ?").bind(prefix.length, prefix),
     env.DB.prepare("DELETE FROM gmail_rfc_ids WHERE substr(connection_id, 1, ?) = ?").bind(prefix.length, prefix),
   ]);
@@ -401,6 +404,12 @@ export async function setGrant(env: Env, user: User, id: string, siteId: string,
   if (g.send && !use.send) throw err(403, "not_allowed", "This app doesn't let its people send from their own mailbox.", 'Its owner can allow it with "send": true under "mailboxes" in formelab.json.');
   if (g.send && !canSend(c)) throw err(409, "send_not_allowed", "This mailbox hasn't allowed sending yet.", "Choose Allow sending for the mailbox first. Google asks you to confirm.");
   if ((g.send || g.background) && !g.read) throw err(400, "bad_request", "An app needs read access to send or run in the background.", "Turn on read access too.");
+  // AI tools seeing this mailbox's email details: the mailbox's owner's own choice.
+  if (body.ai !== undefined) {
+    if (typeof body.ai !== "boolean") throw err(400, "bad_request", "ai must be true or false.", 'Send {"ai": true}.');
+    if (!(await aiMailOffered(env, site))) throw err(403, "not_allowed", "AI tools can't be given email details in this app.", "It needs a table column marked \"source\": \"gmail\", and the feature turned on.");
+    if (!g.read) throw err(400, "bad_request", "The app isn't using this mailbox.", "Let it use the mailbox first.");
+  }
   const at = now();
   const wasPolled = await env.DB.prepare("SELECT 1 FROM connection_grants WHERE connection_id = ? AND can_read = 1 AND background = 1").bind(id).first();
   if (!g.read && !g.send && !g.background) {
@@ -412,6 +421,12 @@ export async function setGrant(env: Env, user: User, id: string, siteId: string,
     )
       .bind(id, siteId, g.read, g.send, g.background, at, approvedHash)
       .run();
+  }
+  if (g.read) await rememberMailSource(env, siteId, c.owner_email, c.account_email);
+  if (typeof body.ai === "boolean") {
+    await setMailAiChoice(env, siteId, c.owner_email, c.account_email, body.ai);
+    await audit(env, user.email, "gmail_ai", `${site.namespace}/${site.mount_path}`, { siteId, account: c.account_email, on: body.ai });
+    if (body.read === undefined && body.send === undefined && body.background === undefined && body.approve === undefined) return { ok: true, read: !!g.read, send: !!g.send, background: !!g.background, ai: body.ai };
   }
   // A mailbox nobody polled starts again from its current point: nothing from the gap is handled.
   if (!wasPolled && g.read && g.background) await env.DB.prepare("UPDATE connections SET history_id = NULL WHERE id = ?").bind(id).run();
@@ -458,10 +473,12 @@ async function appView(env: Env, site: SiteRow, user: User) {
   const { results: grants } = mailboxes.length
     ? await env.DB.prepare(`SELECT g.* FROM connection_grants g JOIN connections c ON c.id = g.connection_id WHERE g.site_id = ? AND c.owner_email = ?`).bind(site.id, user.email).all<Grant>()
     : { results: [] as Grant[] };
+  const aiOffered = await aiMailOffered(env, site);
+  const aiOn = await mailAiChoices(env, user.email);
   const liveSending = (await flagOnForOwner(env, "gmail_live_send", user.email)) && (await flagOnForOwner(env, "gmail_live_send", site.owner_email));
   const anyLive = liveSending && !!(await env.DB.prepare("SELECT 1 FROM automation_settings WHERE site_id = ? AND mode = 'live'").bind(site.id).first());
   const { sending, jobs } = await emailingOf(env, site);
-  return { use, available, automations, hash, mailboxes, grants, liveSending, anyLive, sendingActions: Object.keys(sending), jobs: Object.keys(jobs) };
+  return { use, available, automations, hash, mailboxes, grants, aiOffered, aiOn, liveSending, anyLive, sendingActions: Object.keys(sending), jobs: Object.keys(jobs) };
 }
 
 /** Whether Gmail is on for this app (its owner's flag) and someone is signed in (a public link's guests have no mailbox here). */
@@ -521,6 +538,8 @@ const OUTCOMES: Record<string, string> = {
   sending: "Done. The app may now send from your mailbox.",
   not_sending: "The app no longer sends from your mailbox. Its replies are drafts again. It still handles new email.",
   removed: "The app no longer uses your mailbox.",
+  ai_on: "Done. AI tools may see details from this mailbox.",
+  ai_off: "Done. AI tools can't see email details in this app now.",
   disconnected: "Your Gmail is disconnected.",
   denied: "Nothing changed: Google sign-in was cancelled.",
   expired: "That sign-in expired. Try again.",
@@ -664,6 +683,14 @@ export async function appGmailPage(c: Context<AppEnv>): Promise<Response> {
       parts.push(sendingNote(box, "If you allow sending,"));
       parts.push(canSend(m) ? form("send", `Allow sending from ${box}`, { id: m.id }) : connectLink(`Allow sending from ${box}`, { send: m.id }));
     }
+    if (g && v.aiOffered) {
+      const on = v.aiOn.has(`${site.id} ${box}`);
+      parts.push(
+        on
+          ? `<p>AI tools connected to ${name} may see names, addresses, phone numbers and messages from ${escapeHtml(box)}, once every mailbox this app uses allows it.</p>${form("ai_off", `Stop AI tools seeing email from ${box}`, { id: m.id })}`
+          : `<p>AI tools connected to ${name} can't see details from your email. If you allow it, they can read names, addresses, phone numbers and messages saved from ${escapeHtml(box)}, and send them to the AI company you use.</p>${form("ai_on", `Let AI tools see email from ${box}`, { id: m.id })}`,
+      );
+    }
     if (g?.can_send) parts.push(form("nosend", `Stop sending from ${box}`, { id: m.id }));
     if (g) parts.push(form("remove", `Stop using ${box} in ${appName(site)}`, { id: m.id }));
     parts.push(form("disconnect", `Disconnect ${box}`, { id: m.id }));
@@ -694,6 +721,10 @@ export async function appGmailAction(c: Context<AppEnv>): Promise<Response> {
       case "use":
         await setGrant(c.env, user, id, site.id, { read: true, background: true, approve: field("approve") });
         return c.redirect(pageWith(label, ret, "using"), 303);
+      case "ai_on":
+      case "ai_off":
+        await setGrant(c.env, user, id, site.id, { ai: field("action") === "ai_on" });
+        return c.redirect(pageWith(label, ret, field("action")), 303);
       case "send":
         await setGrant(c.env, user, id, site.id, { send: true });
         return c.redirect(pageWith(label, ret, "sending"), 303);

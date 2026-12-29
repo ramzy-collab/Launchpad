@@ -11,6 +11,7 @@ import type { Context } from "hono";
 import { z } from "zod";
 import { count as dbCount, get as dbGet, insert as dbInsert, openDb, remove as dbRemove, select as dbSelect, update as dbUpdate, visibleColumns, type Caller } from "./appdata/db";
 import { auditsReads, DEFAULT_TEXT_MAX, fileColumns, roleEntry, SYSTEM_COLUMNS, tableLevel, type Column, type Table } from "./appdata/schema";
+import { aiMaySeeMail } from "./gmailai";
 import { AI_MAX_BYTES, filesAvailable, readFileForAi, type AiContent } from "./appdata/files";
 import { sortable } from "./appdata/store";
 import { actionLevel, grantInput, grantName, mayGrant, revokeInput, revokeName, runAction, runQuery, type Run } from "./appdata/actions";
@@ -130,6 +131,7 @@ const appMcpHandler = {
       readOnly: props.access === "read",
       tables: !("everyone" in rules) && !!rules.tables && (await flagOnForOwner(env, "app_tables", site.owner_email)),
       files: !("everyone" in rules) && !!rules.tables && Object.values(rules.tables).some((t) => fileColumns(t).length > 0) && (await filesAvailable(env, site.owner_email)),
+      mail: await aiMaySeeMail(env, site),
       waitUntil: (p) => ctx.waitUntil(p),
     };
     if (initializing) ctx.waitUntil(recordMcpCall(env, { email: user.email, client: call.client, tool: "initialize", ok: true, ms: 0, siteId: site.id }).catch(() => {}));
@@ -156,6 +158,8 @@ interface AppCall {
   tables: boolean;
   /** App Files is on for it too, so read_file can be offered. */
   files: boolean;
+  /** Every mailbox that fed this app lets AI tools see its email details. */
+  mail: boolean;
   waitUntil(p: Promise<unknown>): void;
 }
 
@@ -349,10 +353,11 @@ function columnSchema(c: Column): z.ZodType {
 /**
  * The tools for one table (docs/specs/2026-12-06-app-data-tables.md, section 10), as the caller's
  * role allows when they connect; every call is checked again on the server. Columns from Gmail
- * (source "gmail") never reach AI tools: not in results, filters or inputs.
+ * (source "gmail") reach AI tools only when every source mailbox allows it (src/gmailai.ts), and
+ * are never inputs.
  */
 function tableTools(server: McpServer, a: AppCall, name: string, t: Table, generic: boolean) {
-  const caller: Caller = { who: a.who, via: "ai", client: a.client, actor: a.user.email };
+  const caller: Caller = { who: a.who, via: "ai", client: a.client, actor: a.user.email, mail: a.mail };
   const level = (op: "read" | "create" | "update" | "delete") => tableLevel(t, op, a.who);
   const role = a.who.manages || !a.who.role ? null : a.who.role;
   const visible = visibleColumns(t, caller).filter((c) => !(SYSTEM_COLUMNS as readonly string[]).includes(c));

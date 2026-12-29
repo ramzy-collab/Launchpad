@@ -631,3 +631,36 @@ describe("the Status test fixture (docs/test-plans/2026-12-23-status-and-activit
     expect(rules.tables.tags!.audit_reads).toBeUndefined();
   });
 });
+
+describe("AI tools and email details (docs/specs/2026-12-29-ai-email-access.md)", () => {
+  const RULES = { default_role: "rep", tables: { leads: { columns: { stage: { type: "text", max: 20 }, phone: { type: "text", max: 40, source: "gmail" } }, access: { read: { rep: "all" }, create: { rep: "all" }, update: { rep: "all" } } } } };
+
+  it("gives a connected AI tool gmail columns only while the mailbox allows it, and never lets it write them", async () => {
+    for (const f of ["app_tables", "gmail_ai_read"]) {
+      await env.DB.prepare("INSERT INTO feature_flags (name, state, updated_at) VALUES (?, 'on', 0) ON CONFLICT(name) DO UPDATE SET state = 'on'").bind(f).run();
+    }
+    const { openDb, insert } = await import("../src/appdata/db");
+    const { getSiteById, rulesOfSite } = await import("../src/sites");
+    const { id, origin } = await app(RULES, "Mail CRM");
+    const site = (await getSiteById(env, id))!;
+    // As an automation would save it.
+    const db = await openDb(env, site, await rulesOfSite(env, site));
+    await insert(db, { who: { manages: false, guest: false, email: OWNER, role: null }, via: "automation", actor: "formelab:automation:new_lead" }, "leads", { stage: "new", phone: "+1 555 0100" });
+    await env.DB.prepare("INSERT INTO app_mail_sources (site_id, owner, account, ai_read, updated_at) VALUES (?, ?, ?, 0, 0)").bind(id, OWNER, OWNER).run();
+
+    const { token } = await connect(origin, REP);
+    const read = async () => JSON.stringify((await tool(origin, token, "search_leads")).data);
+    expect(await read()).not.toContain("555 0100");
+
+    await env.DB.prepare("UPDATE app_mail_sources SET ai_read = 1 WHERE site_id = ?").bind(id).run();
+    expect(await read()).toContain("555 0100");
+    const names = (await tools(origin, token)).map((t) => t.name);
+    expect(names).toContain("create_leads");
+    const wrote = await rpc(origin, token, "tools/call", { name: "create_leads", arguments: { stage: "new", phone: "+1 555 0199" } });
+    await wrote.text();
+    expect(await read()).not.toContain("555 0199");
+
+    await env.DB.prepare("UPDATE app_mail_sources SET ai_read = 0 WHERE site_id = ?").bind(id).run();
+    expect(await read()).not.toContain("555 0100");
+  });
+});
