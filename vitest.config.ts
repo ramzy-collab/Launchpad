@@ -38,6 +38,8 @@ export default defineConfig(async () => {
     ],
     test: {
       setupFiles: ["./test/setup.ts"],
+      // Long mailbox tests take up to 7 seconds when every file runs at once, past the 5 second default.
+      testTimeout: 30_000,
     },
   };
 });
