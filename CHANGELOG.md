@@ -4,6 +4,7 @@ Everything that has changed in Formelab, newest first. Shown in the admin panel 
 
 ## 2026-12-29
 
+- **Agents can find new rows.** An app's AI tools now say how to ask for rows added or changed since a given time, so an agent that checks on a schedule can pick up new leads.
 - **Replies you send from Gmail.** An app can now save the emails you send in conversations it already has, so its history shows both sides. It reads no other sent mail, and it applies after you approve the app's automations again. Importing past email includes them too.
 - **Test plan:** [Replies sent from Gmail](/test-plans/2026-12-29-gmail-sent-replies), 12 browser test cases to hand to Claude Cowork.
 - **AI tools and email details.** A mailbox's owner can now let AI tools connected to an app read the names, email addresses, phone numbers and messages saved from their email. It's off until every mailbox that fed the app allows it, can be turned off at any time, and each read shows in Activity. Behind a new feature flag, "AI tools may see email details".

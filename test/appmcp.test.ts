@@ -663,6 +663,10 @@ describe("AI tools and email details (docs/specs/2026-12-29-ai-email-access.md)"
     const row = (await tool(origin, token, "search_leads")).data as { rows: { id: string }[] };
     const changed = await rpc(origin, token, "tools/call", { name: "update_leads", arguments: { id: row.rows[0]!.id, values: { stage: "new" } } });
     expect(await changed.text()).not.toContain("555 0100");
+    // An agent finds what's new since it last looked.
+    const since = async (at: string) => ((await tool(origin, token, "search_leads", { where: { created_at: { gt: at } } })).data as { rows: unknown[] }).rows.length;
+    expect(await since("2020-01-01T00:00:00Z")).toBe(1);
+    expect(await since(new Date(Date.now() + 60_000).toISOString())).toBe(0);
     // Counting by an email column is a logged read.
     const logged = async () => (await env.DB.prepare("SELECT COUNT(*) AS n FROM audit WHERE site_id = ? AND action = 'ai_read' AND detail LIKE '%count_leads%'").bind(id).first<{ n: number }>())!.n;
     await tool(origin, token, "count_leads", {});
