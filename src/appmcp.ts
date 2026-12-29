@@ -208,6 +208,7 @@ async function readLogged(a: AppCall, table: string, tool: string, rows: { id?: 
     tool,
     rows: rows.length,
     ids: rows.slice(0, 20).map((r) => String(r.id ?? "")),
+    ...(a.mail && Object.values(t.columns).some((col) => col.source === "gmail") ? { email: true } : {}),
     client: a.client ?? null,
   });
 }

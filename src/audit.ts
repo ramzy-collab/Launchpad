@@ -205,7 +205,7 @@ export function describeActivity(row: AuditRow): string {
     case "app_kv_delete":
       return `Deleted "${d.key}" from the app's data, in the app`;
     case "ai_read":
-      return `Read ${plural(d.rows, `${d.table} row`)} with ${d.tool}, via ${d.client || "an AI tool"}`;
+      return `Read ${plural(d.rows, `${d.table} row`)}${d.email ? " including email details" : ""} with ${d.tool}, via ${d.client || "an AI tool"}`;
     case "file_upload":
       return `Added the file "${d.name ?? "a file"}" to ${d.table}.${d.column}${d.via === "ai" ? `, via ${d.client || "an AI tool"}` : ""}`;
     case "file_delete":

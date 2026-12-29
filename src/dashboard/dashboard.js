@@ -455,7 +455,12 @@
     try { f = sessionStorage.getItem(FOCUS_KEY); sessionStorage.removeItem(FOCUS_KEY); } catch (e) {}
     var el = f && document.getElementById(f);
     // After the rest of this script: a control in a tab can't take focus until its tab is shown.
-    if (el) setTimeout(function () { el.focus(); }, 0);
+    if (el) {
+      // Otherwise the browser puts the old scroll position back over the focused control.
+      history.scrollRestoration = "manual";
+      setTimeout(function () { el.focus(); }, 0);
+      window.addEventListener("load", function () { setTimeout(function () { el.scrollIntoView({ block: "nearest" }); }, 0); });
+    }
     if (m) setTimeout(function () { toast(m); }, el ? 600 : 300);
   })();
 
@@ -687,8 +692,8 @@
       });
       (document.querySelector("main") || document.body).appendChild(dlg);
       dlg.showModal();
-      // A destructive question starts on Cancel, so Enter alone doesn't delete or disconnect.
-      (input || (opts.danger ? dlg.querySelector("[data-ask-no]") : yes)).focus();
+      // A destructive or privacy question starts on Cancel, so Enter alone doesn't go ahead.
+      (input || (opts.danger || opts.cancelFirst ? dlg.querySelector("[data-ask-no]") : yes)).focus();
     });
   }
 
@@ -776,7 +781,7 @@
       case "token-revoke":
         return { title: "Revoke this key?", text: "Anything using it will stop working.", yes: "Revoke key", danger: true };
       case "api-call":
-        return btn.dataset.confirmTitle ? { title: btn.dataset.confirmTitle, text: btn.dataset.confirmText, yes: btn.dataset.confirmYes || "Continue", danger: btn.dataset.danger === "true" } : null;
+        return btn.dataset.confirmTitle ? { title: btn.dataset.confirmTitle, text: btn.dataset.confirmText, yes: btn.dataset.confirmYes || "Continue", danger: btn.dataset.danger === "true", cancelFirst: btn.dataset.cancelFirst === "true" } : null;
     }
     return null;
   }

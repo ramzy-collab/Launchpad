@@ -2178,6 +2178,18 @@ describe("Gmail: AI tools and email details (docs/specs/2026-12-29-ai-email-acce
     expect(await aiMaySeeMail(env, site)).toBe(false);
     await env.DB.prepare("DELETE FROM app_mail_sources WHERE site_id = ? AND owner = 'agent@joinax.com'").bind(id).run();
 
+    // The page inside the app asks first: one button only shows the question, which starts on Cancel.
+    const appPage = async (query = "") => (await call(`/app-gmail/${site.host_label}${query}`, { as: s.me })).text();
+    expect((await put({ ai: false })).status).toBe(200);
+    expect(await appPage()).toContain(`name="confirm" value="ai-${c.id}"`);
+    expect(await appPage()).not.toContain('value="ai_on"');
+    const asked = await appPage(`?confirm=ai-${c.id}`);
+    expect(asked).toContain("<button autofocus>Cancel</button>");
+    expect(asked).toContain('value="ai_on"');
+    expect(await aiMaySeeMail(env, site)).toBe(false);
+    expect((await put({ ai: true })).status).toBe(200);
+    expect(await appPage(`?focus=ai-${c.id}`)).toContain("<button autofocus>Stop AI tools seeing email from");
+
     // The choice is the mailbox owner's to take back, and it stays in Activity.
     expect((await put({ ai: false })).status).toBe(200);
     expect(await aiMaySeeMail(env, site)).toBe(false);

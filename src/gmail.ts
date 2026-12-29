@@ -672,6 +672,8 @@ export async function appGmailPage(c: Context<AppEnv>): Promise<Response> {
   if (notice) parts.push(`<p role="status"><b>${escapeHtml(notice)}</b></p>`);
   if (what.length) parts.push(`<p>When you let ${name} use your mailbox, it handles new email like this:</p><ul>${what.join("")}</ul>`);
   if (!v.liveSending) parts.push(`<p>Nothing is sent for real yet: replies and emails sent from the app are drafts.</p>`);
+  const confirm = c.req.query("confirm");
+  const focus = c.req.query("focus");
   for (const m of v.mailboxes) {
     const g = v.grants.find((x) => x.connection_id === m.id);
     parts.push(`<p><b>${escapeHtml(m.account_email)}</b>: ${m.status !== "active" ? "needs reconnecting" : !g ? `not used by ${name}` : g.approved_hash !== v.hash ? "the automations changed" : g.can_send
@@ -694,11 +696,19 @@ export async function appGmailPage(c: Context<AppEnv>): Promise<Response> {
     }
     if (g && v.aiOffered) {
       const on = v.aiOn.has(`${site.id} ${box}`);
-      parts.push(
-        on
-          ? `<p>AI tools connected to ${name} may see names, addresses, phone numbers and messages from ${escapeHtml(box)}, once every mailbox this app uses allows it.</p>${form("ai_off", `Stop AI tools seeing email from ${box}`, { id: m.id })}`
-          : `<p>AI tools connected to ${name} can't see details from your email. If you allow it, they can read names, addresses, phone numbers and messages saved from ${escapeHtml(box)}, and send them to the AI company you use.</p>${form("ai_on", `Let AI tools see email from ${box}`, { id: m.id })}`,
-      );
+      // autofocus brings the person back to this button after they answer (the page has no script).
+      const back = focus === `ai-${m.id}` ? " autofocus" : "";
+      const ask = `AI tools connected to ${name} can read names, addresses, phone numbers and messages saved from ${escapeHtml(box)}, and send them to the AI company you use. It applies once every mailbox this app uses allows it.`;
+      if (on) {
+        parts.push(`<p>AI tools connected to ${name} may see names, addresses, phone numbers and messages from ${escapeHtml(box)}, once every mailbox this app uses allows it.</p>${form("ai_off", `Stop AI tools seeing email from ${box}`, { id: m.id }).replace("<button>", `<button${back}>`)}`);
+      } else if (confirm === `ai-${m.id}`) {
+        // Asked on this page first, starting on Cancel, so Enter alone doesn't allow it.
+        parts.push(`<p role="alert"><b>Let AI tools see email from ${escapeHtml(box)} in ${name}?</b> ${ask}</p>
+<form method="get" action="${page}"><input type="hidden" name="return" value="${escapeHtml(ret)}"><input type="hidden" name="focus" value="ai-${escapeHtml(m.id)}"><button autofocus>Cancel</button></form>${form("ai_on", "Allow", { id: m.id })}`);
+      } else {
+        parts.push(`<p>AI tools connected to ${name} can't see details from your email. If you allow it, they can read names, addresses, phone numbers and messages saved from ${escapeHtml(box)}, and send them to the AI company you use.</p>
+<form method="get" action="${page}"><input type="hidden" name="return" value="${escapeHtml(ret)}"><input type="hidden" name="confirm" value="ai-${escapeHtml(m.id)}"><button${back}>${escapeHtml(`Let AI tools see email from ${box}`)}</button></form>`);
+      }
     }
     if (g?.can_send) parts.push(form("nosend", `Stop sending from ${box}`, { id: m.id }));
     if (g) parts.push(form("remove", `Stop using ${box} in ${appName(site)}`, { id: m.id }));
@@ -733,7 +743,7 @@ export async function appGmailAction(c: Context<AppEnv>): Promise<Response> {
       case "ai_on":
       case "ai_off":
         await setGrant(c.env, user, id, site.id, { ai: field("action") === "ai_on" });
-        return c.redirect(pageWith(label, ret, field("action")), 303);
+        return c.redirect(`${pageWith(label, ret, field("action"))}&focus=${encodeURIComponent(`ai-${id}`)}`, 303);
       case "send":
         await setGrant(c.env, user, id, site.id, { send: true });
         return c.redirect(pageWith(label, ret, "sending"), 303);
