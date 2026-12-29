@@ -578,7 +578,7 @@ export async function gmailPage(c: Context<AppEnv>): Promise<Response> {
         ? `<details><summary>Examples (only you see these, deleted in 7 days)</summary><ul>${d.samples.map((s) => `<li>${s.map(([k, v]) => `<strong>${e(k)}</strong>: ${e(v)}`).join(", ")}</li>`).join("")}</ul></details>`
         : "";
       const btns = [
-        x.canImport ? apiBtn(d.startLabel, "POST", `${path}/start`, { cls: "cta", focus: "start", aria: `${d.startLabel} into ${x.app}`, done: "Importing. It runs in the background.", confirm: [`Import into ${x.app}?`, "What the check found is saved to the app's tables. No emails, notifications or jobs go out. You can undo it afterwards.", "Import"] }) : "",
+        x.canImport ? apiBtn(d.startLabel, "POST", `${path}/start`, { cls: "cta", focus: "start", aria: `${d.startLabel} into ${x.app}`, done: "Importing. It runs in the background.", cancelFirst: true, confirm: [`Import into ${x.app}?`, "What the check found is saved to the app's tables. No emails, notifications or jobs go out. You can undo it afterwards.", "Import"] }) : "",
         d.canPause ? apiBtn("Pause", "PATCH", path, { focus: "pause", aria: `Pause: ${d.name}`, body: { paused: true }, done: "Paused." }) : "",
         d.canResume ? apiBtn("Resume", "PATCH", path, { focus: "pause", aria: `Resume: ${d.name}`, body: { paused: false }, done: "Resumed." }) : "",
         d.canCancel ? apiBtn("Cancel", "DELETE", path, { focus: "cancel", aria: `Cancel: ${d.name}`, done: "Cancelled. What was already saved stays.", confirm: [d.dry ? "Cancel this check?" : "Cancel this import?", d.dry ? "Nothing was saved." : "What was already saved stays. You can undo it afterwards.", "Cancel it"] }) : "",

@@ -1972,7 +1972,7 @@ describe("Gmail import: past emails into an app (FL-04)", { timeout: 30_000 }, (
     const start = await call(`/_api/admin/gmail/imports/${id}/start`, { as: x.me, method: "POST" });
     expect(start.status, await start.clone().text()).toBe(200);
     const done = await x.settle((await start.json<{ id: string }>()).id);
-    expect(done).toMatchObject({ mode: "import", status: "done", added: 0, failed: 0 });
+    expect(done).toMatchObject({ mode: "import", status: "done", added: 2, failed: 0 });
     expect(await x.leads()).toEqual([
       expect.objectContaining({ thread: "t-z1", name: "Ada Lovelace", stage: "replied" }),
       expect.objectContaining({ thread: "t-z2", name: "Ann Example", stage: "replied" }),

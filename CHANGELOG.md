@@ -4,6 +4,7 @@ Everything that has changed in Formelab, newest first. Shown in the admin panel 
 
 ## 2026-12-29
 
+- **Fixes from the Gmail import test run.** An import now counts the records its actions add, the Import question starts on Cancel, keyboard users keep their place after import buttons, and the date and sender boxes inside apps look right in dark mode.
 - **Fixes from the AI email test run.** The Gmail page inside an app now asks before AI tools may see email, and keeps your place with the keyboard. Activity says when an AI tool's read included email details. "Connect Gmail" no longer covers text on a phone.
 - **Fixes from the sent-reply test run.** The Gmail page under Connected apps no longer scrolls sideways on a phone, date and text fields show a focus ring, the Gmail pages inside apps follow dark mode, and Gmail shows as connected once a mailbox is.
 - **Agents can find new rows.** An app's AI tools now say how to ask for rows added or changed since a given time, so an agent that checks on a schedule can pick up new leads.
