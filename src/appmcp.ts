@@ -374,7 +374,7 @@ function tableTools(server: McpServer, a: AppCall, name: string, t: Table, gener
   const where = z
     .record(z.string(), z.any())
     .optional()
-    .describe(`Filters by column (all must match): a value, or an operator object like {"in": [...]}, {"gte": 5}, {"null": true}, {"prefix": "Ab"}. Columns: ${filterable.join(", ")}.`);
+    .describe(`Filters by column (all must match): a value, or an operator object like {"in": [...]}, {"gte": 5}, {"null": true}, {"prefix": "Ab"}. Columns: ${filterable.join(", ")}. Every row also has created_at and updated_at, filtered by time, like {"created_at": {"gt": "2026-12-06T09:30:00Z"}}.`);
 
   // A named query with the same name (search_leads) replaces the generated tool.
   const replaced = (tool: string) => !("everyone" in a.rules) && !!a.rules.queries && Object.hasOwn(a.rules.queries, tool);
@@ -383,7 +383,7 @@ function tableTools(server: McpServer, a: AppCall, name: string, t: Table, gener
       `search_${name}`,
       {
         title: `Search ${name}`,
-        description: `Find ${name} rows in ${appSignInName(a.site)} you can see, newest first unless you sort. Results come in pages: pass next as after.${ownNote("read", "see")}`,
+        description: `Find ${name} rows in ${appSignInName(a.site)} you can see, newest first unless you sort. Results come in pages: pass next as after. To check what is new since you last looked, filter created_at (or updated_at) with "gt".${ownNote("read", "see")}`,
         inputSchema: {
           where,
           order: z.array(z.string()).max(2).optional().describe(`Up to 2 columns to sort by, "-" first for descending. Sortable: ${sortableCols.join(", ")}.`),
