@@ -653,7 +653,7 @@ export async function appGmailPage(c: Context<AppEnv>): Promise<Response> {
       .join("")}<button>${escapeHtml(label)}</button></form>`;
   const what = Object.entries(v.automations).map(([n, a]) => {
     const steps = [a.save ? "saves a record" : "", a.reply ? (assigneeField(a.reply.from) ? "replies by email from the mailbox of the person the record is assigned to" : "replies by email") : "", a.notify ? "sends a notification" : ""].filter(Boolean).join(", ");
-    return `<li><b>${escapeHtml(n)}</b>: on ${a.on === "gmail.reply" ? "replies" : "new email"}${steps ? `, ${steps}` : ""}</li>`;
+    return `<li><b>${escapeHtml(n)}</b>: on ${a.on === "gmail.reply" ? "replies" : a.on === "gmail.sent" ? "emails you send in its conversations" : "new email"}${steps ? `, ${steps}` : ""}</li>`;
   });
   for (const n of v.sendingActions) what.push(`<li><b>${escapeHtml(n)}</b>: an action that sends email, run by anyone in the app</li>`);
   for (const n of v.jobs) what.push(`<li><b>${escapeHtml(n)}</b>: a scheduled job that runs an action that sends email, with nobody in the app</li>`);
@@ -897,20 +897,23 @@ export interface NewMessage {
 /** The mailbox's current history point (where a new or recovered cursor starts). */
 export const currentHistoryId = async (s: Session) => (await api<{ historyId: string }>(s, "/profile")).historyId;
 
+/** Which mail a poll reads: what arrived, or what the mailbox sent. */
+export type Box = "INBOX" | "SENT";
+
 /**
- * INBOX messages added since `start`, oldest first, and the cursor to store next. Pages are capped:
+ * Messages of one box added since `start`, oldest first, and the cursor to store next. Pages are capped:
  * a long gap is finished on the next ticks. A cursor Google no longer has throws GmailError 404.
  */
-export async function messagesSince(s: Session, start: string): Promise<{ added: NewMessage[]; cursor: string }> {
+export async function messagesSince(s: Session, start: string, box: Box = "INBOX"): Promise<{ added: NewMessage[]; cursor: string }> {
   const added: NewMessage[] = [];
   let pageToken: string | undefined;
   let cursor = start;
   for (let page = 0; page < HISTORY_PAGES; page++) {
-    const q = new URLSearchParams({ startHistoryId: start, historyTypes: "messageAdded", labelId: "INBOX", maxResults: "100" });
+    const q = new URLSearchParams({ startHistoryId: start, historyTypes: "messageAdded", labelId: box, maxResults: "100" });
     if (pageToken) q.set("pageToken", pageToken);
     const r = await api<{ history?: { id: string; messagesAdded?: { message: NewMessage & { labelIds?: string[] } }[] }[]; nextPageToken?: string; historyId: string }>(s, `/history?${q}`);
     for (const h of r.history ?? []) {
-      for (const m of h.messagesAdded ?? []) if (m.message.labelIds?.includes("INBOX") ?? true) added.push({ id: m.message.id, threadId: m.message.threadId });
+      for (const m of h.messagesAdded ?? []) if (m.message.labelIds?.includes(box) ?? true) added.push({ id: m.message.id, threadId: m.message.threadId });
       cursor = h.id;
     }
     pageToken = r.nextPageToken;
@@ -920,9 +923,9 @@ export async function messagesSince(s: Session, start: string): Promise<{ added:
 }
 
 /** Bounded recovery after a lost cursor: INBOX messages since `sinceMs` (at most 100), and a fresh cursor. */
-export async function recover(s: Session, sinceMs: number): Promise<{ added: NewMessage[]; cursor: string }> {
+export async function recover(s: Session, sinceMs: number, box: Box = "INBOX"): Promise<{ added: NewMessage[]; cursor: string }> {
   const cursor = await currentHistoryId(s);
-  const q = new URLSearchParams({ q: `in:inbox after:${Math.floor(sinceMs / 1000)}`, maxResults: String(RECOVERY_MAX) });
+  const q = new URLSearchParams({ q: `in:${box.toLowerCase()} after:${Math.floor(sinceMs / 1000)}`, maxResults: String(RECOVERY_MAX) });
   const r = await api<{ messages?: NewMessage[] }>(s, `/messages?${q}`);
   return { added: (r.messages ?? []).reverse(), cursor };
 }

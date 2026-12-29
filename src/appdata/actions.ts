@@ -991,6 +991,8 @@ export interface Run {
 }
 
 export interface RunOptions {
+  /** Leave out the action's email, notify and schedule steps. */
+  recordOnly?: boolean;
   idempotency_key?: unknown;
   /** A job's run: its key is accepted even when the action doesn't take idempotency keys. */
   job?: boolean;
@@ -1111,7 +1113,8 @@ export async function runAction(r: Run, name: unknown, rawInput: unknown, opts: 
   if (grantTable) return runGrant(r, grantTable, name === grantName(grantTable), rawInput);
   const actions = r.logic.actions ?? {};
   if (!Object.hasOwn(actions, name)) throw err(404, "not_found", `This app has no action called ${show(name)}.`, `Its actions: ${Object.keys(actions).join(", ") || "none"}.`);
-  const importing = r.caller.via === "import";
+  // Imports, and automations on sent mail, only record: no email, notification or job.
+  const importing = r.caller.via === "import" || !!opts.recordOnly;
   const dropped: Dropped = { email: 0, notify: 0, schedule: 0 };
   const def = actions[name]!;
   const { a, caller } = r;

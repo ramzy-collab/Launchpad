@@ -5,7 +5,7 @@
 // Checked when the app is published (src/rules.ts); run by src/automations.ts.
 import { err } from "./errors";
 
-export const TRIGGERS = ["gmail.message", "gmail.reply"] as const;
+export const TRIGGERS = ["gmail.message", "gmail.reply", "gmail.sent"] as const;
 export type Trigger = (typeof TRIGGERS)[number];
 /** Gmail-derived records live under this key prefix, which MCP never reads or writes (src/kv.ts). */
 export const GMAIL_KEY_PREFIX = "gmail:";
@@ -101,7 +101,9 @@ export function parseAutomations(v: unknown): Automations {
     if (!NAME_RE.test(name)) throw bad(` name ${JSON.stringify(name).slice(0, 40)} must use lowercase letters, digits, "_" or "-", start with a letter and be at most 32 characters.`);
     if (!isObject(a)) throw bad(`${w} must be an object.`);
     onlyKeys(a, w, ["on", "match", "extract", "save", "action", "reply", "notify"]);
-    if (!TRIGGERS.includes(a.on as Trigger)) throw bad(`${w}.on must be "gmail.message" (a new email) or "gmail.reply" (a reply in a thread the app handled).`);
+    if (!TRIGGERS.includes(a.on as Trigger)) throw bad(`${w}.on must be "gmail.message" (a new email), "gmail.reply" (a reply in a thread the app handled) or "gmail.sent" (an email sent from the mailbox in such a thread).`);
+    // Sent mail is only recorded: replying to or announcing your own email would make no sense.
+    if (a.on === "gmail.sent" && (a.reply !== undefined || a.notify !== undefined)) throw bad(`${w} is on "gmail.sent", which can only save or run an action.`);
     if (a.match !== undefined) {
       if (!isObject(a.match)) throw bad(`${w}.match must be an object, like {"from": "zillow\\\\.com"}.`);
       onlyKeys(a.match, `${w}.match`, [...MATCH_FIELDS, "mailbox"]);
@@ -138,7 +140,7 @@ export function parseAutomations(v: unknown): Automations {
         onlyKeys(s, `${w}.save`, ["key", "value", "merge", "append"]);
         template(s.key, `${w}.save.key`);
         // A reply may save to the conversation it answers, always a gmail: record (an automation's key or a manual send's).
-        const intoConversation = a.on === "gmail.reply" && INTO_CONVERSATION.test(s.key as string);
+        const intoConversation = (a.on === "gmail.reply" || a.on === "gmail.sent") && INTO_CONVERSATION.test(s.key as string);
         if (!intoConversation && !(s.key as string).startsWith(GMAIL_KEY_PREFIX)) throw bad(`${w}.save.key must start with "${GMAIL_KEY_PREFIX}": records made from email are kept apart (AI tools can't read them).`);
         if (s.value !== undefined) valueTemplate(s.value, `${w}.save.value`);
         if (s.merge !== undefined && typeof s.merge !== "boolean") throw bad(`${w}.save.merge must be true or false.`);

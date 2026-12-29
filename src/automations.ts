@@ -27,6 +27,7 @@ import {
   type Mail,
   mailboxUse,
   messagesSince,
+  type Box,
   recover,
   sendRaw,
   sentMessageId,
@@ -231,6 +232,19 @@ async function linkedConversation(env: Env, siteId: string, mail: Pick<Mail, "in
   return known ? { conversation: null, participants: [], rejected: true } : null;
 }
 
+/**
+ * The conversation of a thread the app handled, for an email the mailbox sent in it; null if the app hasn't the thread.
+ * Writing to someone new doesn't make them one of its people: reply-all can carry an address a stranger added.
+ */
+async function sentConversation(env: Env, siteId: string, connectionId: string, mail: Pick<Mail, "threadId">): Promise<Link | null> {
+  if (!(await env.DB.prepare("SELECT 1 FROM gmail_threads WHERE site_id = ? AND connection_id = ? AND thread_id = ?").bind(siteId, connectionId, mail.threadId).first())) return null;
+  const row = await env.DB.prepare("SELECT conversation, participants FROM gmail_rfc_ids WHERE site_id = ? AND connection_id = ? AND thread_id = ? AND conversation IS NOT NULL ORDER BY created_at DESC LIMIT 1")
+    .bind(siteId, connectionId, mail.threadId)
+    .first<{ conversation: string; participants: string }>();
+  const people = row ? (JSON.parse(row.participants) as string[]) : [];
+  return { conversation: row?.conversation ?? null, participants: people };
+}
+
 /** The person's mailbox this app may send from in the background (granted, approved, usable), for assignee replies (spec 4.4). */
 async function assigneeMailbox(env: Env, site: SiteRow, email: string): Promise<{ conn: ConnRow; grant: Grant } | null> {
   const { results } = await env.DB.prepare(
@@ -250,6 +264,18 @@ async function assigneeMailbox(env: Env, site: SiteRow, email: string): Promise<
 /** Whether the app's automations (and sending actions) are still the ones the owner approved for this mailbox. */
 const approved = async (env: Env, site: SiteRow, g: Pick<Grant, "approved_hash">) => g.approved_hash === (await approvalHash(env, site));
 
+const sends = (a: Automations) => Object.values(a).some((x) => x.on === "gmail.sent");
+
+/** Whether the app has this thread, or is about to: its first email may still be waiting to run. */
+async function handles(env: Env, siteId: string, connectionId: string, threadId: string) {
+  return !!(await env.DB.prepare(
+    `SELECT 1 FROM gmail_threads WHERE site_id = ?1 AND connection_id = ?2 AND thread_id = ?3
+     UNION ALL SELECT 1 FROM automation_runs WHERE site_id = ?1 AND connection_id = ?2 AND thread_id = ?3 AND status IN ('pending', 'running', 'failed') LIMIT 1`,
+  )
+    .bind(siteId, connectionId, threadId)
+    .first());
+}
+
 const newer = (a: string, b: string | null) => b === null || BigInt(a) > BigInt(b);
 
 async function poll(s: Session) {
@@ -261,16 +287,6 @@ async function poll(s: Session) {
     conn.history_id = start;
     return;
   }
-  let found: { added: { id: string; threadId: string }[]; cursor: string };
-  try {
-    found = await messagesSince(s, conn.history_id);
-  } catch (e) {
-    if (!(e instanceof GmailError && e.status === 404)) throw e;
-    // Google no longer has the cursor (about a week old): a bounded look back, deduplicated below.
-    found = await recover(s, Math.max(conn.last_poll_at ?? conn.created_at, now() - RECOVERY_WINDOW));
-    await audit(env, conn.owner_email, "gmail_recovered", null, { account: conn.account_email, messages: found.added.length });
-  }
-
   const { results: grants } = await env.DB.prepare("SELECT * FROM connection_grants WHERE connection_id = ? AND can_read = 1 AND background = 1").bind(conn.id).all<Grant>();
   const sites: { site: SiteRow; automations: Automations }[] = [];
   for (const g of grants) {
@@ -282,18 +298,45 @@ async function poll(s: Session) {
     if (await approved(env, site, g)) sites.push({ site, automations });
   }
 
+  // Sent mail is read only when an approved app records it ("gmail.sent").
+  const recordsSent = sites.some((x) => sends(x.automations));
+  const since = async (box: Box) => {
+    try {
+      return await messagesSince(s, conn.history_id!, box);
+    } catch (e) {
+      if (!(e instanceof GmailError && e.status === 404)) throw e;
+      // Google no longer has the cursor (about a week old): a bounded look back, deduplicated below.
+      const back = await recover(s, Math.max(conn.last_poll_at ?? conn.created_at, now() - RECOVERY_WINDOW), box);
+      await audit(env, conn.owner_email, "gmail_recovered", null, { account: conn.account_email, messages: back.added.length });
+      return back;
+    }
+  };
+  const inbox = await since("INBOX");
+  const outgoing = recordsSent ? await since("SENT") : null;
+  // Inbox first: an email that starts a conversation is seen before what was sent in answer to it.
+  const found = {
+    added: [...inbox.added.map((m) => ({ ...m, sent: false })), ...(outgoing?.added ?? []).map((m) => ({ ...m, sent: true }))],
+    cursor: outgoing && newer(inbox.cursor, outgoing.cursor) ? outgoing.cursor : inbox.cursor,
+  };
+
   for (const m of found.added) {
     const seen = await env.DB.prepare("INSERT OR IGNORE INTO gmail_messages (connection_id, message_id, thread_id, internal_date, created_at) VALUES (?, ?, ?, 0, ?)")
       .bind(conn.id, m.id, m.threadId, now())
       .run();
     if (!seen.meta.changes) continue; // already handled in an earlier, overlapping poll
+    // Sent mail counts only for apps that record it, in conversations they already have: nothing else is read.
+    const wanted = [];
+    for (const x of sites) {
+      if (!m.sent || (sends(x.automations) && (await handles(env, x.site.id, conn.id, m.threadId)))) wanted.push(x);
+    }
+    if (!wanted.length) continue;
     if ((await bumpCounter(env, `gmail-in:${conn.owner_email}:${month()}`, monthEnd())) > CAPS.inboundPerMonth) continue;
-    for (const { site, automations } of sites) {
+    for (const { site, automations } of wanted) {
       const reply = await env.DB.prepare("SELECT 1 FROM gmail_threads WHERE site_id = ? AND connection_id = ? AND thread_id = ?").bind(site.id, conn.id, m.threadId).first();
-      const trigger = reply ? "gmail.reply" : "gmail.message";
+      const trigger = m.sent ? "gmail.sent" : reply ? "gmail.reply" : "gmail.message";
       // Replies in the app's own threads always get a run: they may ask to stop (opt-out, below). So does a new
       // thread once the app has conversations: the run reads its headers and may find it answers one (spec 4.3).
-      if (trigger !== "gmail.reply" && !Object.values(automations).some((a) => a.on === trigger) && !(await env.DB.prepare("SELECT 1 FROM gmail_rfc_ids WHERE site_id = ? LIMIT 1").bind(site.id).first())) continue;
+      if (trigger === "gmail.message" && !Object.values(automations).some((a) => a.on === trigger) && !(await env.DB.prepare("SELECT 1 FROM gmail_rfc_ids WHERE site_id = ? LIMIT 1").bind(site.id).first())) continue;
       if ((await bumpCounter(env, `gmail-runs:${conn.owner_email}:${month()}`, monthEnd())) > CAPS.runsPerMonth) continue;
       if ((await bumpToday(env, "gmail-runs:platform")) > CAPS.platformRunsPerDay) continue;
       await env.DB.prepare(
@@ -369,7 +412,7 @@ async function processRuns(s: Session) {
   const { results } = await env.DB.prepare(
     `SELECT * FROM automation_runs WHERE connection_id = ?1
        AND ((status IN ('pending', 'failed') AND next_at <= ?2) OR (status = 'running' AND lease_until < ?2))
-     ORDER BY next_at LIMIT ?3`,
+     ORDER BY next_at, rowid LIMIT ?3`,
   )
     .bind(conn.id, at, RUNS_PER_TICK)
     .all<RunRow>();
@@ -430,6 +473,8 @@ export interface StepMode {
   actor?: string;
   /** Check only (an import's dry run): nothing is written. */
   dry?: boolean;
+  /** For mail the mailbox sent: the action's email, notify and schedule steps are left out. */
+  recordOnly?: boolean;
 }
 
 export type ActionStepOutcome = { ran: boolean; message?: string; dropped?: Dropped };
@@ -453,7 +498,7 @@ export async function runActionStep(env: Env, site: SiteRow, automation: string,
   try {
     const a = await openDb(env, site, rules);
     const caller: Caller = { who: { manages: false, guest: false, email: null, role: null }, via: mode.via ?? "automation", actor: mode.actor ?? `formelab:automation:${automation}` };
-    const out = await runAction({ env, site, logic: rules, a, caller }, step.name, input, { dryRun: mode.dry });
+    const out = await runAction({ env, site, logic: rules, a, caller }, step.name, input, { dryRun: mode.dry, recordOnly: mode.recordOnly });
     return { ran: true, dropped: out.dropped };
   } catch (e) {
     if (e instanceof ApiError && e.code === "precondition_failed") return { ran: false, message: e.message };
@@ -564,11 +609,15 @@ async function execute(s: Session, run: RunRow): Promise<Outcome> {
   const mail = await getMessage(s, run.message_id);
   // Never act on mail from before the app was given the mailbox, or on the mailbox's own messages.
   if (mail.internalDate < Math.max(grant.created_at, conn.created_at)) return { status: "skipped", note: "Arrived before the app had this mailbox" };
-  if (mail.fromEmail === conn.account_email || mail.labelIds.includes("SENT")) return { status: "skipped", note: "Sent from this mailbox" };
+  const sent = run.trigger === "gmail.sent";
+  if (!sent && (mail.fromEmail === conn.account_email || mail.labelIds.includes("SENT"))) return { status: "skipped", note: "Sent from this mailbox" };
+  if (sent && !mail.labelIds.includes("SENT")) return { status: "skipped", note: "Not sent from this mailbox" };
 
   // An email in a thread new to this mailbox that answers one the app handled or sent, whatever mailbox that was,
   // is a reply in that conversation (exact Message-ID only, spec 4.3).
-  const found = await linkedConversation(env, site.id, mail, run.trigger === "gmail.reply" ? conn.id : null);
+  // What the mailbox sent belongs to its thread's conversation, with everyone it went to.
+  const found = sent ? await sentConversation(env, site.id, conn.id, mail) : await linkedConversation(env, site.id, mail, run.trigger === "gmail.reply" ? conn.id : null);
+  if (sent && !found) return { status: "skipped", note: "Not in a conversation this app has" };
   // From anyone else, it gets no conversation (no {{conversation}}, no record, no assignee): a new email, or in a
   // handled thread a plain reply as before phase 3, and its Reply-To isn't followed.
   const linked = found?.rejected ? null : found;
@@ -593,7 +642,7 @@ async function execute(s: Session, run: RunRow): Promise<Outcome> {
   if (!name) {
     const paused = Object.keys(automations).find((n) => automations[n]!.on === run.trigger && setting(n)?.paused && matches(automations[n]!, mail, conn.account_email));
     // Any email that arrives counts (Google's own security alerts included), so say which mailbox it was.
-    const what = run.trigger === "gmail.reply" ? "a reply in a thread the app already handled (gmail.reply)" : "a new email (gmail.message)";
+    const what = sent ? "an email you sent (gmail.sent)" : run.trigger === "gmail.reply" ? "a reply in a thread the app already handled (gmail.reply)" : "a new email (gmail.message)";
     return { status: "skipped", note: paused ? `${paused} is paused` : `No automation matched: it was ${what} in ${conn.account_email}` };
   }
   const a = automations[name]!;
@@ -608,7 +657,7 @@ async function execute(s: Session, run: RunRow): Promise<Outcome> {
   const vars = varsOf(a, mail, conn.account_email, conn.owner_email);
   // {{conversation}}: the record a reply answers, else the record this automation saves (its rendered key).
   // A save into {{conversation}} uses only a real link, never anything rendered from the email.
-  let conversation = linked?.conversation ?? (a.save && !isTableSave(a.save) && !INTO_CONVERSATION.test(a.save.key) ? render(a.save.key, vars).slice(0, 256) : null);
+  let conversation = linked?.conversation ?? (!sent && a.save && !isTableSave(a.save) && !INTO_CONVERSATION.test(a.save.key) ? render(a.save.key, vars).slice(0, 256) : null);
   // An unverified sender names no one into a conversation (the app's own sends record whom they went to).
   // A key the app renders (by sender, by thread) can name a conversation the app knows: it's that conversation only
   // for one of its people Google verified. Anyone else gets no conversation, record or assignee, adds no one to it and
@@ -633,7 +682,7 @@ async function execute(s: Session, run: RunRow): Promise<Outcome> {
 
   if (a.action) {
     const act = a.action;
-    await step("action", async () => void (await runActionStep(env, site, name, act, vars)));
+    await step("action", async () => void (await runActionStep(env, site, name, act, vars, { recordOnly: sent })));
   }
   if (a.save && isTableSave(a.save)) {
     const save = a.save;
@@ -665,7 +714,7 @@ async function execute(s: Session, run: RunRow): Promise<Outcome> {
     await env.DB.prepare("INSERT OR IGNORE INTO gmail_threads (site_id, connection_id, thread_id, created_at) VALUES (?, ?, ?, ?)").bind(site.id, conn.id, run.thread_id, now()).run();
     // A reply in a conversation keeps its people as they were; a first email brings its own (never its Reply-To,
     // which isn't checked: a reply goes there only when the app sends one, which records it then).
-    await linkRfc(env, site.id, mail.messageId, conn.id, run.thread_id, conversation, guest || !mail.senderVerified ? [] : (people ?? addressesIn(mail.fromEmail, mail.to, mail.cc)));
+    await linkRfc(env, site.id, mail.messageId, conn.id, run.thread_id, conversation, guest || (!sent && !mail.senderVerified) ? [] : (people ?? addressesIn(mail.fromEmail, mail.to, mail.cc)));
   });
   if (a.reply) {
     const r = a.reply;
