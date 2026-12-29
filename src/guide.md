@@ -1015,6 +1015,7 @@ Formelab's Connected apps → Gmail page and lets the app use the mailbox. Decla
 ```
 
 - `on`: `gmail.message` (a new email) or `gmail.reply` (a later email in a thread this app handled, or an email answering one the app handled or sent, whatever mailbox of the app it reaches: matched on its Message-ID headers, never by subject or sender, and only from someone that email was from or to, whose address Google verified).
+- `gmail.sent`: an email the mailbox sends, from Gmail or from the app, in a conversation the app already has. It can only `save` or run an `action`, and no other sent mail is read. For a full message history, have `gmail.message`, `gmail.reply` and `gmail.sent` automations each save into one messages table without `upsert_on`, with the thread id, the direction, `{{message.internal_date}}` and `{{message.body}}` (in a `"source": "gmail"` column).
 - `match`: patterns (case-insensitive regular expressions) on `from`, `to`, `subject`, `body`; all must match. The first matching automation runs.
 - `extract`: a name and a pattern with one group; the group's text becomes `{{name}}`.
 - `save.key` must start with `gmail:`. Records made from email are kept apart: AI tools can't read, change or delete them. Only automations create them: the app (`formelab.kv.set`) may change or delete one, as its access rules allow, but creating a new `gmail:` key fails with `gmail_key_reserved`. `merge` keeps the record's other fields; `append` adds to a list (the last 100). Both are safe when two mailboxes save the same record at once: neither change is lost.

@@ -84,7 +84,7 @@ const monthEnd = () => {
 /** The app's automations an import can run: on new mail or replies, saving to a table or running an action. */
 function importable(automations: Automations): string[] {
   return Object.entries(automations)
-    .filter(([, a]) => (a.on === "gmail.message" || a.on === "gmail.reply") && ((a.save && isTableSave(a.save)) || a.action))
+    .filter(([, a]) => (a.on === "gmail.message" || a.on === "gmail.reply" || a.on === "gmail.sent") && ((a.save && isTableSave(a.save)) || a.action))
     .map(([n]) => n);
 }
 
@@ -381,7 +381,16 @@ async function importThread(s: Session, imp: ImportRow, site: SiteRow, automatio
   for (const m of messages) {
     if (done.has(m.id)) continue;
     if (m.internalDate < imp.after_ms || m.internalDate >= imp.before_ms) continue;
-    if (m.fromEmail === conn.account_email || m.labelIds.includes("SENT")) continue;
+    if (m.fromEmail === conn.account_email || m.labelIds.includes("SENT")) {
+      // What the mailbox sent, once the thread is the app's: recorded so the conversation has both sides.
+      const sent = out.handled && m.labelIds.includes("SENT") && chosen.find((n) => automations[n]!.on === "gmail.sent" && matches(automations[n]!, m, conn.account_email));
+      if (sent) {
+        await runSteps(env, site, sent, automations[sent]!, m, conn.account_email, conn.owner_email, mode, out);
+        done.add(m.id);
+        await save(out.handled);
+      }
+      continue;
+    }
     const trigger = out.handled ? "gmail.reply" : "gmail.message";
     // An old reply asking to stop still counts (decision 5).
     if (trigger === "gmail.reply" && asksToStop(`${m.subject}\n${m.body}`)) {

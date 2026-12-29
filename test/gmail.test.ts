@@ -111,7 +111,9 @@ function mockGoogle() {
         if (g.historyGone) return Response.json({ error: { code: 404, errors: [{ reason: "notFound" }] } }, { status: 404 });
         const start = Number(url.searchParams.get("startHistoryId"));
         const items = g.history.filter((h) => Number(h.id) > start && sees(h.message));
-        return Response.json({ history: items.map((h) => ({ id: h.id, messagesAdded: [{ message: { id: h.message.id, threadId: h.message.threadId, labelIds: ["INBOX"] } }] })), historyId: String(g.historyId) });
+        const box = url.searchParams.get("labelId") ?? "INBOX";
+        const inBox = items.filter((h) => (h.message.labelIds ?? ["INBOX"]).includes(box));
+        return Response.json({ history: inBox.map((h) => ({ id: h.id, messagesAdded: [{ message: { id: h.message.id, threadId: h.message.threadId, labelIds: h.message.labelIds ?? ["INBOX"] } }] })), historyId: String(g.historyId) });
       }
       if (path === "/messages/send") {
         if (g.sendStatus !== 200) return new Response("{}", { status: g.sendStatus });
@@ -1920,6 +1922,19 @@ describe("Gmail import: past emails into an app (FL-04)", { timeout: 30_000 }, (
     return { ...s, c, key, leads, imports, check, settle, jobs, publish };
   }
 
+  it("imports what the mailbox sent in an imported conversation", async () => {
+    const s = await ready();
+    const mine = { on: "gmail.sent", save: { table: "leads", upsert_on: "thread", values: { thread: "{{message.thread_id}}", stage: "replied" } } };
+    expect((await s.publish({ ...RULES, automations: { ...RULES.automations, mine } })).status).toBe(200);
+    expect((await grant(s.me, s.c.id, s.siteId, { approve: await shownHash(s.me, s.siteId) })).status).toBe(200);
+    pastMail();
+    const res = await s.check({ after: ago(30), senders: ["zillow.com"] });
+    expect(res.status, await res.clone().text()).toBe(200);
+    const { id } = await res.json<{ id: string }>();
+    const r = await s.settle(id);
+    expect((r.report as { automations: Record<string, { matched: number }> }).automations.mine?.matched).toBe(1);
+  });
+
   function pastMail() {
     g.past = [
       old("z1", "t-z1", 10, "Zillow <leads@zillow.com>", "Name: Ada Lovelace"),
@@ -2189,5 +2204,54 @@ describe("Gmail: AI tools and email details (docs/specs/2026-12-29-ai-email-acce
     const who = { manages: true, guest: false, email: s.me, role: null };
     expect(visibleColumns(table, { who, via: "ai", actor: s.me })).not.toContain("email");
     expect(visibleColumns(table, { who, via: "ai", mail: true, actor: s.me })).toContain("email");
+  });
+});
+
+describe("Gmail: replies sent straight from Gmail (gmail.sent)", { timeout: 30_000 }, () => {
+  const RULES = {
+    tables: {
+      messages: {
+        columns: { thread: { type: "text", max: 64, source: "gmail" }, direction: { type: "text", max: 10 }, body: { type: "text", max: 64000, source: "gmail" } },
+        access: {},
+      },
+    },
+    automations: {
+      lead: { on: "gmail.message", match: { from: "zillow" }, save: { table: "messages", values: { thread: "{{message.thread_id}}", direction: "in", body: "{{message.body}}" } } },
+      mine: { on: "gmail.sent", save: { table: "messages", values: { thread: "{{message.thread_id}}", direction: "out", body: "{{message.body}}" } } },
+    },
+  };
+
+  it("saves what the mailbox sends in the app's conversations, and reads no other sent mail", async () => {
+    const s = await setup();
+    expect((await call(`/_api/admin/features/app_tables/users`, { as: OWNER, method: "POST", json: { email: s.me } })).status).toBe(200);
+    const res = await publishZip(s.me, s.ns, "talk", { "index.html": ICON_PAGE("talk"), "formelab.json": JSON.stringify(RULES) });
+    expect(res.status, await res.clone().text()).toBe(201);
+    const id = (await res.json<{ site: { id: string } }>()).site.id;
+    await connect(s.me);
+    const c = await mailbox(s.me);
+    expect((await grant(s.me, c.id, id, { read: true, background: true, approve: await shownHash(s.me, id) })).status).toBe(200);
+    await tick(); // cursor
+
+    const at = () => Date.now() + 1000;
+    const sent = (mid: string, threadId: string, body: string) => ({ id: mid, threadId, from: `Me <${s.me}>`, subject: "Re: New lead", body, internalDate: at(), labelIds: ["SENT"] });
+    // The lead and the answer to it arrive in the same check; an unrelated sent email too.
+    arrive({ id: "in1", threadId: "t-1", from: "Zillow <leads@zillow.com>", subject: "New lead", body: "Is it still free?", internalDate: at() });
+    arrive(sent("out1", "t-1", "Yes, come see it Friday."));
+    arrive(sent("private", "t-other", "Nothing to do with the app."));
+    await tick();
+
+    expect((await runs(id)).map((r) => [r.trigger, r.status, r.automation])).toEqual([["gmail.message", "done", "lead"], ["gmail.sent", "done", "mine"]]);
+    expect(g.calls.some((x) => x.includes("/messages/private"))).toBe(false);
+    arrive(sent("out2", "t-1", "Following up."));
+    await tick();
+    expect((await runs(id)).map((r) => r.trigger)).toEqual(["gmail.message", "gmail.sent", "gmail.sent"]);
+  });
+
+  it("can't reply or notify", async () => {
+    const s = await setup();
+    const bad = { records: { lead: { prefix: "gmail:lead:", read: { owner: "all" } } }, automations: { mine: { on: "gmail.sent", notify: { title: "x" } } } };
+    const res = await publishZip(s.me, s.ns, "talk", { "index.html": ICON_PAGE("talk"), "formelab.json": JSON.stringify(bad) });
+    expect(res.status).toBe(400);
+    expect(await res.text()).toContain("can only save or run an action");
   });
 });
