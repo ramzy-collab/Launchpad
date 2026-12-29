@@ -38,6 +38,9 @@ export interface AuditRow {
   detail: string | null;
 }
 
+/** On a short list, this many of the newest changes stay however busy the app is. */
+const SHORT_LIST_CHANGES = 3;
+
 /** One app's activity, newest first. */
 export async function siteActivity(env: Env, siteId: string, limit = 200): Promise<AuditRow[]> {
   // Frequent rows (outside calls, page saves, AI reads) are fetched apart, so a busy app's saves
@@ -46,11 +49,14 @@ export async function siteActivity(env: Env, siteId: string, limit = 200): Promi
   const sql = (not: boolean) => `SELECT id, at, actor, action, target, detail FROM audit WHERE site_id = ? AND action ${not ? "NOT IN" : "IN"} (${frequent}) ORDER BY id DESC LIMIT ?`;
   const [rest, busy] = await env.DB.batch<AuditRow>([
     env.DB.prepare(sql(true)).bind(siteId, ...HIGH_VOLUME_ACTIONS, limit),
-    env.DB.prepare(sql(false)).bind(siteId, ...HIGH_VOLUME_ACTIONS, Math.max(1, Math.ceil(limit / 4))),
+    env.DB.prepare(sql(false)).bind(siteId, ...HIGH_VOLUME_ACTIONS, limit < 50 ? limit : Math.ceil(limit / 4)),
   ]);
-  const rows = [...rest!.results, ...busy!.results].sort((x, y) => y.id - x.id);
-  // A short list (the overview's last few) still shows the newest of everything.
-  return limit < 50 ? rows.slice(0, limit) : rows;
+  const newest = (rows: AuditRow[]) => rows.sort((x, y) => y.id - x.id);
+  if (limit >= 50) return newest([...rest!.results, ...busy!.results]);
+  // A short list (the Activity tab's last few) is the newest of everything, keeping the latest changes.
+  const kept = rest!.results.slice(0, SHORT_LIST_CHANGES);
+  const others = newest([...rest!.results.slice(SHORT_LIST_CHANGES), ...busy!.results]).slice(0, limit - kept.length);
+  return newest([...kept, ...others]);
 }
 
 /** Formelab-level activity (anything not inside an app), newest first. Admins only. */

@@ -2,6 +2,10 @@
 
 Everything that has changed in Formelab, newest first. Shown in the admin panel under Changelog.
 
+## 2026-12-29
+
+- **Fixes from the App status staging test run.** The Activity tab now shows every recent save and AI read, and names the person who did it. On the full activity page, long keys wrap and each entry stacks on a phone, and its introduction mentions data changes and AI reads.
+
 ## 2026-12-28
 
 - **Fixes from the Scheduled jobs staging test run.** A repeating job that was removed or retimed and then published back now waits for its next run again. On the Jobs tab, times are in the app's time zone, keyboard focus returns to the button you pressed, buttons are taller and the card has padding. Two refusal messages now say why. On phones, long opt-out addresses and run times stay inside the card, status labels are readable, and a cancelled run stays in Recent runs.

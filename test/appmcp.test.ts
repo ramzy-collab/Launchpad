@@ -333,6 +333,18 @@ describe("activity for changes an app's page makes to its saved data (E-10)", ()
     expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM audit WHERE site_id = ? AND action = 'app_kv_delete'").bind(id).first<{ n: number }>())!.n).toBe(1);
   });
 
+  it("the Activity tab's short list shows every recent save and read, and keeps the latest changes", async () => {
+    const { siteActivity, audit } = await import("../src/audit");
+    const siteId = `short-${Date.now()}`;
+    await audit(env, OWNER, "publish", "a/b", { siteId });
+    for (const action of ["app_kv_set", "app_kv_delete", "app_kv_set", "ai_read"]) await audit(env, OWNER, action, "a/b", { siteId });
+    expect((await siteActivity(env, siteId, 8)).map((r) => r.action)).toEqual(["ai_read", "app_kv_set", "app_kv_delete", "app_kv_set", "publish"]);
+    for (let i = 0; i < 10; i++) await audit(env, OWNER, "app_kv_set", "a/b", { siteId });
+    const busy = await siteActivity(env, siteId, 8);
+    expect(busy).toHaveLength(8);
+    expect(busy.at(-1)!.action).toBe("publish");
+  });
+
   it("keeps a busy app's saves from pushing other changes out of Activity", async () => {
     const { id } = await app();
     await env.DB.prepare("INSERT INTO audit (at, actor, action, target, detail, site_id) VALUES (1, ?, 'share', 'x', NULL, ?)").bind(OWNER, id).run();
