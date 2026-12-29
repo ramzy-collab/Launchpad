@@ -4,6 +4,8 @@ Everything that has changed in Formelab, newest first. Shown in the admin panel 
 
 ## 2026-12-29
 
+- **AI tools and files.** An app's address for AI tools no longer offers to add a row that needs a file, since AI tools can't upload and the call always failed.
+
 - **Fixes from the App status staging test run.** The Activity tab now shows every recent save and AI read, and names the person who did it. On the full activity page, long keys wrap and each entry stacks on a phone, and its introduction mentions data changes and AI reads.
 
 ## 2026-12-28
