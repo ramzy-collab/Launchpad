@@ -1046,6 +1046,13 @@ dialog h2, dialog p { overflow-wrap: anywhere; }
   .cx-head .cta { width: 100%; justify-content: center; }
 }
 @media (prefers-reduced-motion: reduce) { .cx-tile { transition: none; } .cx-tile:hover { transform: none; } }
+/* Phones: a row's buttons go under its text instead of pushing the page sideways. */
+@media (max-width: 560px) {
+  .cx-apps li { flex-wrap: wrap; }
+  .cx-apps li > .cx-app-txt { flex-basis: calc(100% - 46px); }
+}
+/* A ring as well as the border colour, so keyboard focus shows on every field (dates too). */
+.dash main input:not([type=checkbox]):not([type=file]):focus-visible, .dash main select:focus-visible, .dash main textarea:focus-visible { outline: 2px solid var(--fl-accent); outline-offset: 2px; }
 .gmail-boxes { margin: 6px 0 0; padding: 0; list-style: none; font-size: .875rem; color: var(--fl-ink-soft); }
 .gmail-boxes li { margin: 0 0 4px; overflow-wrap: anywhere; }
 .gmail-boxes strong { color: var(--fl-ink); font-weight: 600; }

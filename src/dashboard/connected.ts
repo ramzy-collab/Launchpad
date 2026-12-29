@@ -6,7 +6,7 @@ import { issuerOf } from "../supabaseid";
 import type { Context } from "hono";
 import { ctxOf } from "../api";
 import { gmailOverview, listOutbox, listRuns } from "../automations";
-import { gmailConfigured, gmailEligible, MAILBOXES_PER_PERSON } from "../gmail";
+import { gmailConfigured, gmailEligible, listMailboxes, MAILBOXES_PER_PERSON } from "../gmail";
 import { describeImport, IMPORT, importGoing, isoDay, listImports } from "../gmailimport";
 import { appsUsing, connectorActivity, getConnector, listConnectors, planKeyMove, useCounts, type AppUse, type ConnectorView } from "../connectors";
 import type { AppEnv } from "../env";
@@ -84,7 +84,9 @@ export async function connectedPage(c: Context<AppEnv>): Promise<Response> {
   if (sheets.connected) connected.push(sheetsTile(CONNECTED, usedBy(sheetsUse?.n ?? 0)));
   else more.push(sheetsTile(sheetsConfigured(c.env) ? connect : `<span class="chip">Not set up yet</span>`));
   if (c.get("features")?.has("gmail")) {
-    more.push(tile({ href: "/connected/gmail", logo: GMAIL_LOGO, name: "Gmail", about: "Let apps handle new emails in the background.", chip: `<span class="chip link">Open</span>` }));
+    const boxes = (await listMailboxes(c.env, user.email)).map((m) => m.account_email);
+    const about = "Let apps handle new emails in the background.";
+    (boxes.length ? connected : more).push(tile({ href: "/connected/gmail", logo: GMAIL_LOGO, name: "Gmail", about, chip: boxes.length ? CONNECTED : `<span class="chip link">Open</span>`, side: boxes.length ? (boxes.length === 1 ? boxes[0] : `${boxes.length} mailboxes`) : undefined }));
   }
   for (const k of custom) {
     connected.push(
@@ -646,6 +648,6 @@ ${automations ? `<section class="cx-panel" aria-labelledby="gm-auto"><h2 id="gm-
 ${importPanel}
 <section class="cx-panel" aria-labelledby="gm-emails"><h2 id="gm-emails">Emails</h2>${emailRows ? `<ul class="cx-apps">${emailRows}</ul>` : `<p class="muted">No replies yet.</p>`}</section>
 <section class="cx-panel" aria-labelledby="gm-runs"><h2 id="gm-runs">Recent runs</h2>${runRows ? `<ul class="cx-log">${runRows}</ul>` : `<p class="muted">Nothing has run yet.</p>`}</section>
-<p class="muted">Formelab keeps message ids, not your emails. Records your apps save from email are kept apart: AI tools connected to Formelab can't read them. Your Google sign-in is encrypted and never shown to apps or people.</p>`;
+<p class="muted">Formelab keeps message ids, not your emails. Records your apps save from email are kept apart: AI tools can't read them unless you turn that on for an app. Your Google sign-in is encrypted and never shown to apps or people.</p>`;
   return shell(c, user, "connected", body, "Gmail", { pageHead: false });
 }
