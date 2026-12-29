@@ -2287,3 +2287,45 @@ describe("Gmail: replies sent straight from Gmail (gmail.sent)", { timeout: 30_0
     expect(await res.text()).toContain("can only save or run an action");
   });
 });
+
+describe("Gmail: an agent writes to a lead through an action", { timeout: 30_000 }, () => {
+  const RULES = {
+    default_role: "agent",
+    tables: { leads: { columns: { stage: { type: "text", max: 20 }, email: { type: "email", source: "gmail" }, thread: { type: "text", max: 64, source: "gmail" } }, access: { read: { agent: "all" } } } },
+    actions: {
+      reply_to_lead: {
+        description: "Reply to a lead with your own words.",
+        input: { lead_id: { type: "ref", table: "leads", required: true }, message: { type: "text", required: true, max: 2000 } },
+        roles: { agent: "all" },
+        subject: "lead_id",
+        do: [{ email: { from: "{{subject.created_by}}", to: "{{subject.email}}", subject: "Your question", body: "{{input.message}}", thread: "{{subject.thread}}" } }],
+      },
+    },
+  };
+
+  it("drafts the agent's words to the lead's address, in their thread", async () => {
+    const { openDb, insert } = await import("../src/appdata/db");
+    const { runAction } = await import("../src/appdata/actions");
+    const { getSiteById, rulesOfSite } = await import("../src/sites");
+    const s = await setup();
+    expect((await call(`/_api/admin/features/app_tables/users`, { as: OWNER, method: "POST", json: { email: s.me } })).status).toBe(200);
+    const rules = JSON.parse(JSON.stringify(RULES).replace("{{subject.created_by}}", s.me));
+    const res = await publishZip(s.me, s.ns, "agent", { "index.html": ICON_PAGE("agent"), "formelab.json": JSON.stringify(rules) });
+    expect(res.status, await res.clone().text()).toBe(201);
+    const id = (await res.json<{ site: { id: string } }>()).site.id;
+    await connect(s.me);
+    const c = await mailbox(s.me);
+    expect((await grant(s.me, c.id, id, { read: true, background: true, approve: await shownHash(s.me, id) })).status).toBe(200);
+    await env.DB.prepare("INSERT INTO gmail_threads (site_id, connection_id, thread_id, created_at) VALUES (?, ?, 't-7', ?)").bind(id, c.id, Date.now()).run();
+    await env.DB.prepare("UPDATE connection_grants SET can_send = 1 WHERE connection_id = ?").bind(c.id).run();
+
+    const site = (await getSiteById(env, id))!;
+    const logic = (await rulesOfSite(env, site)) as never;
+    const a = await openDb(env, site, logic);
+    const made = await insert(a, { who: { manages: false, guest: false, email: null, role: null }, via: "automation", actor: "formelab:automation:x" }, "leads", { stage: "new", email: "lead@example.com", thread: "t-7" });
+    const rowId = (made as { row: { id: string } }).row.id;
+    await runAction({ env, site, logic, a, caller: { who: { manages: false, guest: false, email: s.me, role: "agent" }, via: "ai", actor: s.me } }, "reply_to_lead", { lead_id: rowId, message: "Friday at 5 works." });
+
+    expect(await outbox(id)).toMatchObject([{ to_email: "lead@example.com", body: "Friday at 5 works.", thread_id: "t-7", status: "dry_run" }]);
+  });
+});
