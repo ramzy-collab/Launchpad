@@ -129,7 +129,7 @@ mailbox B in section 7, so the mail to B is past mail too.
 | `IM-08` | Open the app page's Activity tab. | Lines: "Started importing past email from <mailbox A>" and "Imported past email from <mailbox A>" with counts. |
 | `IM-09` | Run a check again with the same choices, wait until Done. | 4 threads; a line says 3 threads the app already handled would be skipped, and no actions would run. |
 | `IM-10` | Choose **Import** on that check, wait until Done, then **Show leads**. | Still exactly 3 leads: importing twice adds nothing. |
-| `IM-11` | From Lead sender, send a new email to A with subject `QA lead`, body `Name: Test Lead 4`. Wait for a tick. | Test Lead 4 is added by the live automation as before, and a welcome email shows on the Gmail page as a dry run. Past and new email don't overlap. |
+| `IM-11` | On the Gmail page, press **Allow sending from <mailbox A>** for Import test (live sending stays off, so nothing is sent), and check Lead sender is not on the opt-out list. From Lead sender, send a new email to A with subject `QA lead`, body `Name: Test Lead 4`. Wait for a tick. | Test Lead 4 is added by the live automation as before, and a welcome email shows on the Gmail page as a dry run. Past and new email don't overlap. |
 
 ## 6. Pause, cancel and undo
 

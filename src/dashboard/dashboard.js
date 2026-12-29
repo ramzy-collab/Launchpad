@@ -453,7 +453,12 @@
     // Back on the control that was used, so a screen reader keeps its place, then the outcome.
     var f = null;
     try { f = sessionStorage.getItem(FOCUS_KEY); sessionStorage.removeItem(FOCUS_KEY); } catch (e) {}
-    var el = f && document.getElementById(f);
+    var ids = f ? f.split(" ") : [];
+    var el = ids[0] && document.getElementById(ids[0]);
+    if (!el && ids[1]) {
+      el = document.getElementById(ids[1]);
+      if (el) el.setAttribute("tabindex", "-1");
+    }
     // After the rest of this script: a control in a tab can't take focus until its tab is shown.
     if (el) {
       // Otherwise the browser puts the old scroll position back over the focused control.
@@ -834,7 +839,11 @@
       // Generic: data-method, data-path (under the management API), optional data-body (JSON) and data-done.
       p = api(btn.dataset.method, btn.dataset.path, btn.dataset.body ? JSON.parse(btn.dataset.body) : undefined).then(function () {
         show(btn.dataset.done || "Saved.");
-        if (btn.id) try { sessionStorage.setItem(FOCUS_KEY, btn.id); } catch (e) {}
+        if (btn.id) try {
+          // If the button is gone after the reload, its section's heading takes the focus.
+          var section = btn.closest("section[aria-labelledby]");
+          sessionStorage.setItem(FOCUS_KEY, btn.id + (section ? " " + section.getAttribute("aria-labelledby") : ""));
+        } catch (e) {}
         reloadSoon();
       });
     } else if (action === "token-revoke") {

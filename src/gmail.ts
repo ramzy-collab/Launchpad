@@ -578,7 +578,7 @@ const IMPORT_OUTCOME: Record<string, string> = { bad_request: "import_bad", impo
  * Import past emails (Gmail import spec), for this person's own mailboxes in this app: a check form
  * per mailbox the app uses, then each check or import with its buttons. Plain forms, no script.
  */
-async function importSection(env: Env, site: SiteRow, user: User, v: Awaited<ReturnType<typeof appView>>, page: string, ret: string, confirm: string | undefined): Promise<string> {
+async function importSection(env: Env, site: SiteRow, user: User, v: Awaited<ReturnType<typeof appView>>, page: string, ret: string, confirm: string | undefined, focus: string | undefined): Promise<string> {
   const hints = importHints(v.automations);
   const usable = v.mailboxes.filter((m) => {
     const g = v.grants.find((x) => x.connection_id === m.id);
@@ -605,7 +605,8 @@ async function importSection(env: Env, site: SiteRow, user: User, v: Awaited<Ret
   });
   const rows = imports.map((x) => {
     const d = describeImport(x);
-    const out = [`<h3>${escapeHtml(d.name)}</h3>`, `<p>${escapeHtml(d.where)} <b>${escapeHtml(d.status)}</b></p>`];
+    // After one of its buttons, the person lands back on this check or import.
+    const out = [`<h3${focus === `imp-${x.id}` && confirm !== x.id ? ' tabindex="-1" autofocus' : ""}>${escapeHtml(d.name)}</h3>`, `<p>${escapeHtml(d.where)} <b>${escapeHtml(d.status)}</b></p>`];
     if (d.perAutomation.length) out.push(`<ul>${d.perAutomation.map((p) => `<li>${escapeHtml(p)}</li>`).join("")}</ul>`);
     out.push(...d.notes.map((n) => `<p>${escapeHtml(n)}</p>`));
     if (d.samples.length) out.push(`<details><summary>Examples (only you see these, deleted in 7 days)</summary><ul>${d.samples.map((s) => `<li>${s.map(([k, val]) => `<b>${escapeHtml(k)}</b>: ${escapeHtml(val)}`).join(", ")}</li>`).join("")}</ul></details>`);
@@ -617,7 +618,7 @@ async function importSection(env: Env, site: SiteRow, user: User, v: Awaited<Ret
       // Deleting records asks first, on this page (no script runs here to ask in a dialog).
       out.push(
         confirm === x.id
-          ? `<p role="alert"><b>Undo the import into ${name}?</b> Records it added are deleted, unless someone changed them since. Opt-outs stay.</p>${button("import-undo", "Undo import", x.id)}<p><a href="${page}?${new URLSearchParams({ return: ret })}">Keep it</a></p>`
+          ? `<p role="alert"><b>Undo the import into ${name}?</b> Records it added are deleted, unless someone changed them since. Opt-outs stay.</p>${button("import-undo", "Undo import", x.id)}<p><a autofocus href="${page}?${new URLSearchParams({ return: ret, focus: `imp-${x.id}` })}">Keep it</a></p>`
           : `<p><a href="${page}?${new URLSearchParams({ return: ret, confirm: x.id })}">Undo: ${escapeHtml(d.name)}</a></p>`,
       );
     }
@@ -714,7 +715,7 @@ export async function appGmailPage(c: Context<AppEnv>): Promise<Response> {
     if (g) parts.push(form("remove", `Stop using ${box} in ${appName(site)}`, { id: m.id }));
     parts.push(form("disconnect", `Disconnect ${box}`, { id: m.id }));
   }
-  const imports = await importSection(c.env, site, user, v, page, ret, c.req.query("confirm"));
+  const imports = await importSection(c.env, site, user, v, page, ret, c.req.query("confirm"), focus);
   if (imports) parts.push(imports);
   if (!v.mailboxes.length) parts.push(connectLink("Connect Gmail"));
   else if (v.mailboxes.length < MAILBOXES_PER_PERSON) parts.push(`<p><a href="${page}/connect?${new URLSearchParams({ return: ret, approve: v.hash })}">Connect another Gmail account</a></p>`);
@@ -767,17 +768,17 @@ export async function appGmailAction(c: Context<AppEnv>): Promise<Response> {
       switch (field("action")) {
         case "import-start":
           await startImport(c.env, user, importId);
-          return c.redirect(pageWith(label, ret, "importing"), 303);
+          return c.redirect(`${pageWith(label, ret, "importing")}&focus=imp-${encodeURIComponent(importId)}`, 303);
         case "import-pause":
         case "import-resume":
           await setImportPaused(c.env, user, importId, { paused: field("action") === "import-pause" });
-          return c.redirect(pageWith(label, ret, field("action") === "import-pause" ? "paused" : "resumed"), 303);
+          return c.redirect(`${pageWith(label, ret, field("action") === "import-pause" ? "paused" : "resumed")}&focus=imp-${encodeURIComponent(importId)}`, 303);
         case "import-cancel":
           await cancelImport(c.env, user, importId);
-          return c.redirect(pageWith(label, ret, "cancelled"), 303);
+          return c.redirect(`${pageWith(label, ret, "cancelled")}&focus=imp-${encodeURIComponent(importId)}`, 303);
         case "import-undo":
           await undoImport(c.env, user, importId);
-          return c.redirect(pageWith(label, ret, "undoing"), 303);
+          return c.redirect(`${pageWith(label, ret, "undoing")}&focus=imp-${encodeURIComponent(importId)}`, 303);
       }
     }
   } catch (e) {

@@ -18,7 +18,7 @@ import { now } from "./env";
 import { ApiError, err } from "./errors";
 import { approvalHash, getThread, GmailError, importQuery, mailboxUse, ownConnection, siteAutomations, threadsList, type Mail, type Session } from "./gmail";
 import { bumpCounter } from "./secrets";
-import { getSiteById, type SiteRow } from "./sites";
+import { getSiteById, rulesOfSite, type SiteRow } from "./sites";
 import { randomId } from "./util";
 
 const DAY = 86_400_000;
@@ -330,6 +330,8 @@ interface ThreadOutcome {
   updated: number;
   report: Report;
   samples: Record<string, unknown>[];
+  /** A check only: tables this thread's actions would add to, so a later save there is an update. */
+  would?: Set<string>;
 }
 
 /** Adds one thread's outcome to the import's counts and report. */
@@ -427,12 +429,17 @@ async function runSteps(env: Env, site: SiteRow, name: string, a: Automation, m:
     if (a.action) {
       const res = await runActionStep(env, site, name, a.action, vars, mode);
       if (res.ran) r.ran++;
-      else refuse(res.message ?? "Its checks refused it");
+      if (res.ran && mode.dry) {
+        const rules = await rulesOfSite(env, site);
+        const steps = rules && !("everyone" in rules) ? rules.actions?.[a.action.name]?.do : undefined;
+        for (const e of steps ?? []) if (e.insert) (out.would ??= new Set()).add(e.insert);
+      }
+      if (!res.ran) refuse(res.message ?? "Its checks refused it");
       for (const k of ["email", "notify", "schedule"] as const) out.report.dropped[k] += res.dropped?.[k] ?? 0;
     }
     if (a.save && isTableSave(a.save)) {
       const how = await saveToTable(env, site, name, a.save, vars, mode);
-      if (how === "added") {
+      if (how === "added" && !out.would?.has(a.save.table)) {
         r.added++;
         out.added++;
       } else {
@@ -452,6 +459,14 @@ async function runSteps(env: Env, site: SiteRow, name: string, a: Automation, m:
 async function finish(env: Env, imp: ImportRow) {
   const r = await env.DB.prepare("UPDATE gmail_imports SET status = 'done', finished_at = ?, updated_at = ? WHERE id = ? AND status = 'running'").bind(now(), now(), imp.id).run();
   if (!r.meta.changes || imp.mode !== "import") return;
+  // Rows its actions made count as added too, not only rows its automations saved.
+  const site = await getSiteById(env, imp.site_id);
+  if (site) {
+    const a = await openDb(env, site);
+    let made = 0;
+    for (const tn of Object.keys(a.tables)) made += (await a.db.prepare(`SELECT COUNT(*) AS n FROM ${q(tableName(a.key, tn))} WHERE created_by = ?`).bind(`formelab:import:${imp.id}`).first<{ n: number }>())?.n ?? 0;
+    await env.DB.prepare("UPDATE gmail_imports SET added = ? WHERE id = ?").bind(made, imp.id).run();
+  }
   const fresh = (await env.DB.prepare("SELECT * FROM gmail_imports WHERE id = ?").bind(imp.id).first<ImportRow>())!;
   await auditImport(env, fresh, "gmail_import_done", counts(fresh));
 }
@@ -546,7 +561,7 @@ export function describeImport(x: Listed) {
   const r = x.report;
   const perAutomation = Object.entries(r.automations).map(
     ([name, v]) =>
-      `${name}: ${plural(v.matched, "email")} matched, ${v.added} ${dry ? "would be added" : "added"}, ${v.updated} ${dry ? "would be updated" : "updated"}${v.ran ? `, ${plural(v.ran, "action")} ${dry ? "would run" : "ran"}` : ""}${v.refused ? `, ${v.refused} refused` : ""}`,
+      `${name}: ${plural(v.matched, "email")} matched${v.ran && !v.added && !v.updated ? "" : `, ${v.added} ${dry ? "would be added" : "added"}, ${v.updated} ${dry ? "would be updated" : "updated"}`}${v.ran ? `, ${plural(v.ran, "action")} ${dry ? "would run" : "ran"}` : ""}${v.refused ? `, ${v.refused} refused` : ""}`,
   );
   const dropped = r.dropped.email + r.dropped.notify + r.dropped.schedule;
   const notes = [
