@@ -26,7 +26,8 @@ const PLAIN_CSS =
   "main{box-sizing:border-box;width:100%;max-width:520px;background:#fff;border:1px solid #ECEAE4;border-radius:20px;box-shadow:0 1px 2px rgba(17,17,16,.05),0 12px 32px -16px rgba(17,17,16,.22);padding:clamp(28px,6vw,48px)}" +
   "h1{font-size:30px;line-height:1.15;letter-spacing:-.02em;margin:0 0 10px}p{color:#6E6D68;margin:0 0 14px}b{color:#111110}" +
   "button{font:inherit;font-weight:600;color:#5B4CF5;background:none;border:1.5px solid #ECEAE4;border-radius:12px;padding:10px 16px;margin-top:6px;cursor:pointer}" +
-  "button:hover{border-color:#5B4CF5}button:focus-visible{outline:3px solid #5B4CF5;outline-offset:2px}";
+  "button:hover{border-color:#5B4CF5}button:focus-visible{outline:3px solid #5B4CF5;outline-offset:2px}" +
+  "@media (prefers-color-scheme:dark){body{background:#161513;color:#F1EFEA;background-image:radial-gradient(#33312D 1px,transparent 1px)}main{background:#1F1E1B;border-color:#35332F}p{color:#B5B2AA}b,h1{color:#F1EFEA}a,button{color:#A89DFF}button{border-color:#3B3935}button:hover,button:focus-visible{border-color:#A89DFF;outline-color:#A89DFF}}";
 
 /** `extra` is HTML (already escaped) after the message. */
 export function plainPage(status: number, title: string, message: string, extra = ""): Response {

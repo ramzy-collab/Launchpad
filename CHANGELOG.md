@@ -4,6 +4,7 @@ Everything that has changed in Formelab, newest first. Shown in the admin panel 
 
 ## 2026-12-29
 
+- **Fixes from the sent-reply test run.** The Gmail page under Connected apps no longer scrolls sideways on a phone, date and text fields show a focus ring, the Gmail pages inside apps follow dark mode, and Gmail shows as connected once a mailbox is.
 - **Agents can find new rows.** An app's AI tools now say how to ask for rows added or changed since a given time, so an agent that checks on a schedule can pick up new leads.
 - **Replies you send from Gmail.** An app can now save the emails you send in conversations it already has, so its history shows both sides. It reads no other sent mail, and it applies after you approve the app's automations again. Importing past email includes them too.
 - **Test plan:** [Replies sent from Gmail](/test-plans/2026-12-29-gmail-sent-replies), 12 browser test cases to hand to Claude Cowork.
