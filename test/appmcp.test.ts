@@ -495,6 +495,10 @@ describe("files on an app's address for AI tools (App Files)", () => {
         },
         access: { read: { manager: "all", rep: "own" }, create: { manager: "all", rep: "own" }, update: { manager: "all", rep: "own" }, delete: { manager: "all" } },
       },
+      snapshots: {
+        columns: { photo: { type: "file", accept: ["image/*"], required: true }, caption: { type: "text", max: 200 } },
+        access: { read: { manager: "all", rep: "all" }, create: { manager: "all", rep: "all" } },
+      },
     },
   };
 
@@ -522,6 +526,9 @@ describe("files on an app's address for AI tools (App Files)", () => {
     // AI tools can't put files on rows: the file columns aren't in create_showings' values.
     const create = listed.result.tools.find((t) => t.name === "create_showings")!;
     expect(Object.keys(create.inputSchema.properties!.values!.properties!)).toEqual(["agent", "address"]);
+    // A row that needs a file can't be added by an AI tool, so there's no tool that would always fail.
+    expect(listed.result.tools.map((t) => t.name)).toContain("search_snapshots");
+    expect(listed.result.tools.map((t) => t.name)).not.toContain("create_snapshots");
 
     const found = await tool(origin, token, "search_showings");
     const rows = found.data.rows as Record<string, unknown>[];

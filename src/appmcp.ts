@@ -424,7 +424,9 @@ function tableTools(server: McpServer, a: AppCall, name: string, t: Table, gener
         return [c, required && col.required && col.default === undefined ? schema : schema.optional()];
       })))
       .strict();
-  if (level("create") !== "none") {
+  // A row that needs a file can't be added by an AI tool (they can't upload), so don't offer it.
+  const needsFile = fileColumns(t).some((c) => t.columns[c]!.required && t.columns[c]!.default === undefined);
+  if (level("create") !== "none" && !needsFile) {
     server.registerTool(
       `create_${name}`,
       {
