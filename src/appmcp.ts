@@ -423,7 +423,8 @@ function tableTools(server: McpServer, a: AppCall, name: string, t: Table, gener
           const count = await dbCount(await open(), caller, name, Object.fromEntries(Object.entries(args).filter(([, v]) => v !== undefined)));
           // A count filtered or grouped by email details tells what they hold: it's a read too.
           const { where: by, group } = args as { where?: Record<string, unknown>; group?: string };
-          if ([...Object.keys(by ?? {}), group ?? ""].some((c) => t.columns[c]?.source === "gmail")) {
+          const alternatives = Array.isArray(by?.or) ? (by.or as Record<string, unknown>[]) : [];
+          if ([...[by ?? {}, ...alternatives].flatMap((o) => Object.keys(o)), group ?? ""].some((c) => t.columns[c]?.source === "gmail")) {
             await audit(a.env, a.user.email, "ai_read", `${a.site.namespace}/${a.site.mount_path}`, { siteId: a.site.id, table: name, tool: `count_${name}`, rows: 0, ids: [], client: a.client ?? null });
           }
           return { count };

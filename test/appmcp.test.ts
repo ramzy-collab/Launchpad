@@ -669,6 +669,8 @@ describe("AI tools and email details (docs/specs/2026-12-29-ai-email-access.md)"
     expect(await logged()).toBe(0);
     await tool(origin, token, "count_leads", { where: { phone: "+1 555 0100" } });
     expect(await logged()).toBe(1);
+    await tool(origin, token, "count_leads", { where: { or: [{ stage: "old" }, { phone: { prefix: "+1 555" } }] } });
+    expect(await logged()).toBe(2);
 
     await env.DB.prepare("UPDATE app_mail_sources SET ai_read = 0 WHERE site_id = ?").bind(id).run();
     expect(await read()).not.toContain("555 0100");

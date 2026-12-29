@@ -23,8 +23,8 @@ covers message text.
 ## Not covered
 - Named queries and records under `gmail:` keys stay hidden from AI tools.
 - One choice per app, not per column or per mailbox's rows: rows don't record their mailbox.
-- Rows from a mailbox disconnected long before this shipped, whose threads have expired, have no
-  known source.
+- Past mailboxes are found from grants, threads, runs and a year of Activity. Older rows than that
+  have no known source.
 
 ## Risks
 - Google's Limited Use rules: whether this counts as a transfer the user directed is not
