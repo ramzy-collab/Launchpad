@@ -449,9 +449,9 @@ const EMAIL_STATUS: Record<string, string> = {
  * A button that calls the management API, then reloads. `focus` names it across the reload (the
  * page puts focus back on it, so a screen reader keeps its place); `aria` is its full spoken name.
  */
-const apiBtn = (label: string, method: string, path: string, o: { body?: unknown; done: string; cls?: string; confirm?: [string, string, string]; pressed?: boolean; danger?: boolean; focus?: string; aria?: string }) =>
+const apiBtn = (label: string, method: string, path: string, o: { body?: unknown; done: string; cls?: string; confirm?: [string, string, string]; pressed?: boolean; danger?: boolean; cancelFirst?: boolean; focus?: string; aria?: string }) =>
   `<button type="button" class="${o.cls ?? "secondary"}"${o.focus ? ` id="${e(`act-${(path + "-" + o.focus).replace(/[^a-zA-Z0-9_-]/g, "-")}`)}"` : ""}${o.aria ? ` aria-label="${e(o.aria)}"` : ""} data-action="api-call" data-method="${method}" data-path="${e(path)}"${o.body !== undefined ? ` data-body="${e(JSON.stringify(o.body))}"` : ""} data-done="${e(o.done)}"${
-    o.confirm ? ` data-confirm-title="${e(o.confirm[0])}" data-confirm-text="${e(o.confirm[1])}" data-confirm-yes="${e(o.confirm[2])}"${o.danger ? ' data-danger="true"' : ""}` : ""
+    o.confirm ? ` data-confirm-title="${e(o.confirm[0])}" data-confirm-text="${e(o.confirm[1])}" data-confirm-yes="${e(o.confirm[2])}"${o.danger ? ' data-danger="true"' : ""}${o.cancelFirst ? ' data-cancel-first="true"' : ""}` : ""
   }${o.pressed !== undefined ? ` aria-pressed="${o.pressed}"` : ""}>${e(label)}</button>`;
 
 /** /connected/gmail */
@@ -500,7 +500,7 @@ export async function gmailPage(c: Context<AppEnv>): Promise<Response> {
             a.ai && use
               ? g.ai
                 ? apiBtn("Hide email from AI tools", "PUT", path, { focus: "ai", aria: `Stop AI tools seeing email from ${m.account} in ${a.title}`, body: { ai: false }, done: "AI tools can't see email details in this app now." })
-                : apiBtn("Let AI tools see email", "PUT", path, { focus: "ai", aria: `Let AI tools see email from ${m.account} in ${a.title}`, body: { ai: true }, done: "AI tools may see these details, once every mailbox this app uses allows it.", confirm: [`Let AI tools see email in ${a.title}?`, `AI tools connected to the app can read names, addresses, phone numbers and messages saved from ${m.account}, and send them to the AI company you use. It applies once every mailbox the app uses allows it.`, "Allow"] })
+                : apiBtn("Let AI tools see email", "PUT", path, { focus: "ai", aria: `Let AI tools see email from ${m.account} in ${a.title}`, body: { ai: true }, cancelFirst: true, done: "AI tools may see these details, once every mailbox this app uses allows it.", confirm: [`Let AI tools see email in ${a.title}?`, `AI tools connected to the app can read names, addresses, phone numbers and messages saved from ${m.account}, and send them to the AI company you use. It applies once every mailbox the app uses allows it.`, "Allow"] })
               : ""
           }</li>`;
         })

@@ -992,7 +992,7 @@ table.tp-cases td.res { width: 10rem; }
 .dash section.cx-move p { margin: 4px 0 0; }
 .cx-page-head { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
 .conn-ic.big { width: 58px; height: 58px; border-radius: 16px; }
-.cx-page-title { flex: 1; min-width: 0; }
+.cx-page-title { flex: 1 1 200px; min-width: 0; }
 .cx-page-title h1 { font-size: clamp(1.75rem, 4vw, 2.25rem); line-height: 1.1; letter-spacing: -.02em; margin: 0 0 4px; font-weight: 800; }
 .cx-page-title p { margin: 0; color: var(--fl-ink-soft); display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .cx-cols { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 20px; align-items: start; }
