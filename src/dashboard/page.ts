@@ -2,7 +2,7 @@ import type { Context } from "hono";
 import { appMcpRules } from "../appmcp";
 import { filesSummary } from "../appdata/files";
 import { membersOf } from "../members";
-import { describeActivity, HIGH_VOLUME_ACTIONS, siteActivity, type AuditRow } from "../audit";
+import { describeActivity, siteActivity, type AuditRow } from "../audit";
 import { GUEST } from "../usage";
 import { canPublishTo, listTokens } from "../auth";
 import type { AppEnv, User } from "../env";
@@ -166,14 +166,14 @@ export async function appActivityPage(c: Context<AppEnv>, id: string): Promise<R
   if (!site) return notFoundPage();
   const user = c.get("user");
   const rows = (await siteActivity(c.env, site.id))
-    .map((a) => `<tr><td class="nowrap">${e(fmtTime(a.at))}</td><td>${e(a.actor)}</td><td>${e(describeActivity(a))}</td></tr>`)
+    .map((a) => `<tr role="row"><td role="cell" class="nowrap">${e(fmtTime(a.at))}</td><td role="cell">${e(a.actor)}</td><td role="cell">${e(describeActivity(a))}</td></tr>`)
     .join("");
   const body = `<section>
   <p><a href="/apps/${e(encodeURIComponent(site.id))}">← ${e(appName(site))} settings</a></p>
-  <p class="muted"><a href="${e(site.url)}" target="_blank" rel="noopener">${e(site.url)}</a>. Everything people have done to this app: publishing, sharing and settings, secrets, and calls made with its secrets. Newest first.</p>
+  <p class="muted"><a href="${e(site.url)}" target="_blank" rel="noopener">${e(site.url)}</a>. Everything people have done to this app: publishing, sharing and settings, changes to its data, AI tools reading sensitive data, secrets, and calls made with its secrets. Newest first.</p>
   ${
     rows
-      ? `<div class="scroll"><table><thead><tr><th>When</th><th>Who</th><th>What they did</th></tr></thead><tbody>${rows}</tbody></table></div>`
+      ? `<div class="scroll"><table class="activity" role="table"><thead role="rowgroup"><tr role="row"><th role="columnheader">When</th><th role="columnheader">Who</th><th role="columnheader">What they did</th></tr></thead><tbody role="rowgroup">${rows}</tbody></table></div>`
       : `<p class="muted">Nothing yet.</p>`
   }
 </section>`;
@@ -398,12 +398,15 @@ const ACCESS_DIALOGS = `<dialog id="dlg-rules" class="howto-dialog" aria-labelle
   </div>
 </dialog>`;
 
+/** What the app does by itself. Saves, deletes and AI reads are the person's own, so they're named. */
+const APP_CALLS = ["proxy", "gemini", "sheets", "notify"];
+
 export function activitySentence(row: AuditRow, me: string): string {
   const s = describeActivity(row);
   const rest = s.slice(0, 1).toLowerCase() + s.slice(1);
   // Calls the app makes (Gemini, Sheets, connectors) are the app's doing, made for whoever was using
   // it (with "Each person's identity" on, made as them), so the owner sees for whom.
-  if ((HIGH_VOLUME_ACTIONS as readonly string[]).includes(row.action)) {
+  if (APP_CALLS.includes(row.action)) {
     const forWhom = row.actor === me ? "you" : row.actor && row.actor !== GUEST ? row.actor : "a guest";
     return `The app ${rest}, for ${forWhom}`;
   }

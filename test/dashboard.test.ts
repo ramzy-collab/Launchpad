@@ -185,7 +185,7 @@ describe("app activity logs", () => {
     expect(html).toContain("Set who can open it to all Formelab members; renamed it to &quot;Renamed app&quot;");
     expect(html).toContain("Saved the secret api-key");
     expect(html).not.toContain("shh");
-    expect(html.match(/<tr><td class="nowrap">/g)).toHaveLength(5);
+    expect(html.match(/<tr role="row"><td role="cell" class="nowrap">/g)).toHaveLength(5);
 
     // Editors see it (and get a link from the app's card on My apps); viewers and strangers get a 404.
     expect((await call(url, { as: editor })).status).toBe(200);
