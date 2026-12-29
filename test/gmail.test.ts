@@ -2247,6 +2247,38 @@ describe("Gmail: replies sent straight from Gmail (gmail.sent)", { timeout: 30_0
     expect((await runs(id)).map((r) => r.trigger)).toEqual(["gmail.message", "gmail.sent", "gmail.sent"]);
   });
 
+  it("leaves out an action's email when it runs on sent mail", async () => {
+    const s = await setup();
+    expect((await call(`/_api/admin/features/app_tables/users`, { as: OWNER, method: "POST", json: { email: s.me } })).status).toBe(200);
+    const rules = {
+      tables: { messages: { columns: { thread: { type: "text", max: 64, source: "gmail" } }, access: {} } },
+      actions: {
+        note: {
+          description: "Note an email and answer it.",
+          input: { thread: { type: "text", required: true, max: 64, source: "gmail" } },
+          roles: { system: "all" },
+          do: [{ insert: "messages", values: { thread: "{{input.thread}}" } }, { email: { from: "owner@joinax.com", to: "a@example.com", subject: "Hi", body: "Hi" } }],
+        },
+      },
+      automations: {
+        lead: { on: "gmail.message", match: { from: "zillow" }, save: { table: "messages", values: { thread: "{{message.thread_id}}" } } },
+        mine: { on: "gmail.sent", action: { name: "note", input: { thread: "{{message.thread_id}}" } } },
+      },
+    };
+    const res = await publishZip(s.me, s.ns, "noted", { "index.html": ICON_PAGE("noted"), "formelab.json": JSON.stringify(rules) });
+    expect(res.status, await res.clone().text()).toBe(201);
+    const id = (await res.json<{ site: { id: string } }>()).site.id;
+    await connect(s.me);
+    const c = await mailbox(s.me);
+    expect((await grant(s.me, c.id, id, { read: true, background: true, approve: await shownHash(s.me, id) })).status).toBe(200);
+    await tick();
+    arrive({ id: "in9", threadId: "t-9", from: "Zillow <leads@zillow.com>", subject: "New lead", body: "Hi", internalDate: Date.now() + 1000 });
+    arrive({ id: "out9", threadId: "t-9", from: `Me <${s.me}>`, subject: "Re", body: "Yes", internalDate: Date.now() + 1000, labelIds: ["SENT"] });
+    await tick();
+    expect((await runs(id)).map((r) => [r.trigger, r.status])).toEqual([["gmail.message", "done"], ["gmail.sent", "done"]]);
+    expect(await outbox(id)).toEqual([]);
+  });
+
   it("can't reply or notify", async () => {
     const s = await setup();
     const bad = { records: { lead: { prefix: "gmail:lead:", read: { owner: "all" } } }, automations: { mine: { on: "gmail.sent", notify: { title: "x" } } } };

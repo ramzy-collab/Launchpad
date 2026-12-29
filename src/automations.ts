@@ -232,13 +232,16 @@ async function linkedConversation(env: Env, siteId: string, mail: Pick<Mail, "in
   return known ? { conversation: null, participants: [], rejected: true } : null;
 }
 
-/** The conversation of a thread the app handled, for an email the mailbox sent in it; null if the app hasn't the thread. */
-async function sentConversation(env: Env, siteId: string, connectionId: string, mail: Pick<Mail, "threadId" | "to" | "cc">): Promise<Link | null> {
+/**
+ * The conversation of a thread the app handled, for an email the mailbox sent in it; null if the app hasn't the thread.
+ * Writing to someone new doesn't make them one of its people: reply-all can carry an address a stranger added.
+ */
+async function sentConversation(env: Env, siteId: string, connectionId: string, mail: Pick<Mail, "threadId">): Promise<Link | null> {
   if (!(await env.DB.prepare("SELECT 1 FROM gmail_threads WHERE site_id = ? AND connection_id = ? AND thread_id = ?").bind(siteId, connectionId, mail.threadId).first())) return null;
   const row = await env.DB.prepare("SELECT conversation, participants FROM gmail_rfc_ids WHERE site_id = ? AND connection_id = ? AND thread_id = ? AND conversation IS NOT NULL ORDER BY created_at DESC LIMIT 1")
     .bind(siteId, connectionId, mail.threadId)
     .first<{ conversation: string; participants: string }>();
-  const people = [...new Set([...(row ? (JSON.parse(row.participants) as string[]) : []), ...addressesIn(mail.to, mail.cc)])];
+  const people = row ? (JSON.parse(row.participants) as string[]) : [];
   return { conversation: row?.conversation ?? null, participants: people };
 }
 
@@ -470,6 +473,8 @@ export interface StepMode {
   actor?: string;
   /** Check only (an import's dry run): nothing is written. */
   dry?: boolean;
+  /** For mail the mailbox sent: the action's email, notify and schedule steps are left out. */
+  recordOnly?: boolean;
 }
 
 export type ActionStepOutcome = { ran: boolean; message?: string; dropped?: Dropped };
@@ -493,7 +498,7 @@ export async function runActionStep(env: Env, site: SiteRow, automation: string,
   try {
     const a = await openDb(env, site, rules);
     const caller: Caller = { who: { manages: false, guest: false, email: null, role: null }, via: mode.via ?? "automation", actor: mode.actor ?? `formelab:automation:${automation}` };
-    const out = await runAction({ env, site, logic: rules, a, caller }, step.name, input, { dryRun: mode.dry });
+    const out = await runAction({ env, site, logic: rules, a, caller }, step.name, input, { dryRun: mode.dry, recordOnly: mode.recordOnly });
     return { ran: true, dropped: out.dropped };
   } catch (e) {
     if (e instanceof ApiError && e.code === "precondition_failed") return { ran: false, message: e.message };
@@ -677,7 +682,7 @@ async function execute(s: Session, run: RunRow): Promise<Outcome> {
 
   if (a.action) {
     const act = a.action;
-    await step("action", async () => void (await runActionStep(env, site, name, act, vars)));
+    await step("action", async () => void (await runActionStep(env, site, name, act, vars, { recordOnly: sent })));
   }
   if (a.save && isTableSave(a.save)) {
     const save = a.save;
