@@ -11,7 +11,11 @@ covers message text.
   allows it. They are never writable by AI tools.
 - Each mailbox's owner chooses for their own mailbox, on the Gmail page or the app's Gmail page.
 - `app_mail_sources` keeps one row per mailbox that fed an app. It outlives a disconnect, since the
-  app keeps the rows: a mailbox that never said yes keeps AI tools out.
+  app keeps the rows.
+- Stopping the app's use of a mailbox, disconnecting it, or removing its owner from the app turns
+  that mailbox's choice off. Because every source must agree, AI tools are then out of the app until
+  that mailbox is back and its owner allows it again. If it never comes back, they stay out.
+- Writes by AI tools answer without the email columns. A count filtered or grouped by one is logged.
 - Deleting an account anonymises its row and turns its choice off: what was saved from that mailbox
   stays hidden from AI tools.
 - Checked on every request. Reads are logged in Activity (`ai_read`), as before.

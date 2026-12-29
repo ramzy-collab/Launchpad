@@ -25,6 +25,11 @@ export async function setMailAiChoice(env: Env, siteId: string, owner: string, a
     .run();
 }
 
+/** A mailbox that stops serving apps takes its yes back (in one app, or in all of them). */
+export function revokeMailAi(env: Env, owner: string, account: string, siteId: string | null = null) {
+  return env.DB.prepare("UPDATE app_mail_sources SET ai_read = 0, updated_at = ?1 WHERE owner = ?2 AND account = ?3 AND (?4 IS NULL OR site_id = ?4)").bind(now(), owner, account, siteId);
+}
+
 /** The accounts of this person's mailboxes that let AI tools see this app's email details. */
 export async function mailAiChoices(env: Env, owner: string): Promise<Set<string>> {
   const { results } = await env.DB.prepare("SELECT site_id, account FROM app_mail_sources WHERE owner = ? AND ai_read = 1").bind(owner).all<{ site_id: string; account: string }>();

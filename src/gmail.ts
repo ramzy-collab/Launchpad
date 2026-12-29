@@ -15,7 +15,7 @@ import { err } from "./errors";
 import { aiOrigin, appOrigin, siteOrigin } from "./hosts";
 import { getUser } from "./auth";
 import { appAccess } from "./members";
-import { aiMailOffered, mailAiChoices, rememberMailSource, setMailAiChoice } from "./gmailai";
+import { aiMailOffered, mailAiChoices, rememberMailSource, revokeMailAi, setMailAiChoice } from "./gmailai";
 import { flagOnForOwner } from "./flags";
 import { safeReturn } from "./login";
 import { notFoundPage, plainPage } from "./serve";
@@ -304,6 +304,7 @@ export async function disconnectMailbox(env: Env, user: User, id: string): Promi
     env.DB.prepare("UPDATE outbox SET status = 'cancelled', error = 'Mailbox disconnected', updated_at = ? WHERE connection_id = ? AND status IN ('pending', 'uncertain', 'needs_review')").bind(at, id),
     env.DB.prepare("UPDATE automation_runs SET status = 'skipped', error = 'Mailbox disconnected', updated_at = ? WHERE connection_id = ? AND status IN ('pending', 'running', 'failed')").bind(at, id),
     env.DB.prepare("DELETE FROM gmail_messages WHERE connection_id = ?").bind(id),
+    revokeMailAi(env, c.owner_email, c.account_email),
     // An earlier disconnect's kept threads give way to this one's.
     env.DB.prepare("DELETE FROM gmail_threads WHERE connection_id = ?").bind(keptThreads(c.owner_email, c.account_email)),
     env.DB.prepare("UPDATE gmail_threads SET connection_id = ?, created_at = ? WHERE connection_id = ?").bind(keptThreads(c.owner_email, c.account_email), at, id),
@@ -382,6 +383,12 @@ export async function approvalHash(env: Env, site: SiteRow): Promise<string> {
 export async function setGrant(env: Env, user: User, id: string, siteId: string, body: Record<string, unknown>) {
   const c = await ownConnection(env, user, id);
   const site = await getSiteById(env, siteId);
+  // Taking the AI choice back always works for your own mailbox, whatever else changed since.
+  if (body.ai === false && site && ["read", "send", "background", "approve"].every((k) => body[k] === undefined)) {
+    await revokeMailAi(env, c.owner_email, c.account_email, siteId).run();
+    await audit(env, user.email, "gmail_ai", `${site.namespace}/${site.mount_path}`, { siteId, account: c.account_email, on: false });
+    return { ok: true, ai: false };
+  }
   const use = site ? await mailboxUse(env, site, user.email) : NO_USE;
   if (!site || !use.ok) {
     if (site) await audit(env, user.email, "gmail_denied", `${site.namespace}/${site.mount_path}`, { siteId, account: c.account_email, operation: "grant" });
@@ -407,8 +414,8 @@ export async function setGrant(env: Env, user: User, id: string, siteId: string,
   // AI tools seeing this mailbox's email details: the mailbox's owner's own choice.
   if (body.ai !== undefined) {
     if (typeof body.ai !== "boolean") throw err(400, "bad_request", "ai must be true or false.", 'Send {"ai": true}.');
-    if (!(await aiMailOffered(env, site))) throw err(403, "not_allowed", "AI tools can't be given email details in this app.", "It needs a table column marked \"source\": \"gmail\", and the feature turned on.");
-    if (!g.read) throw err(400, "bad_request", "The app isn't using this mailbox.", "Let it use the mailbox first.");
+    if (body.ai && !(await aiMailOffered(env, site))) throw err(403, "not_allowed", "AI tools can't be given email details in this app.", "It needs a table column marked \"source\": \"gmail\", and the feature turned on.");
+    if (body.ai && !g.read) throw err(400, "bad_request", "The app isn't using this mailbox.", "Let it use the mailbox first.");
   }
   const at = now();
   const wasPolled = await env.DB.prepare("SELECT 1 FROM connection_grants WHERE connection_id = ? AND can_read = 1 AND background = 1").bind(id).first();
@@ -423,6 +430,7 @@ export async function setGrant(env: Env, user: User, id: string, siteId: string,
       .run();
   }
   if (g.read) await rememberMailSource(env, siteId, c.owner_email, c.account_email);
+  else await revokeMailAi(env, c.owner_email, c.account_email, siteId).run();
   if (typeof body.ai === "boolean") {
     await setMailAiChoice(env, siteId, c.owner_email, c.account_email, body.ai);
     await audit(env, user.email, "gmail_ai", `${site.namespace}/${site.mount_path}`, { siteId, account: c.account_email, on: body.ai });
@@ -448,6 +456,7 @@ export async function dropMemberMailboxes(env: Env, site: SiteRow, actor: string
         env.DB.prepare("UPDATE outbox SET status = 'cancelled', error = 'Removed from the app', updated_at = ? WHERE site_id = ? AND connection_id = ? AND status IN ('pending', 'uncertain', 'needs_review')").bind(at, site.id, c.id),
         env.DB.prepare("UPDATE automation_runs SET status = 'skipped', error = 'Removed from the app', updated_at = ? WHERE site_id = ? AND connection_id = ? AND status IN ('pending', 'running', 'failed')").bind(at, site.id, c.id),
         env.DB.prepare("DELETE FROM connection_grants WHERE site_id = ? AND connection_id = ?").bind(site.id, c.id),
+        revokeMailAi(env, email, c.account_email, site.id),
       ]);
       await audit(env, actor, "gmail_grant_removed", `${site.namespace}/${site.mount_path}`, { siteId: site.id, account: c.account_email, email });
     }

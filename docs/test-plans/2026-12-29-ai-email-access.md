@@ -34,7 +34,7 @@ Staging only, never production. Live sending (`gmail_live_send`) stays off.
 | `AM-08` | As Agent, connect Claude and list leads. | Only the Agent's own leads, with details. |
 | `AM-09` | As Agent, press **Stop AI tools seeing email from ...**. Ask either Claude again. | Hidden again for everyone. |
 | `AM-10` | Turn `gmail_ai_read` off. Reload both Gmail pages and ask Claude. | No switch on either page, and no email details. |
-| `AM-11` | Turn the flag back on. Allow both mailboxes, then disconnect mailbox B. Ask Claude. | Details are still visible: B had allowed it, and the app keeps its rows. |
+| `AM-11` | Turn the flag back on. Allow both mailboxes, then disconnect mailbox B. Ask Claude. | Details are hidden: disconnecting takes B's yes back. Reconnecting B and allowing it again shows them. |
 | `AM-12` | Use only the keyboard to reach the button and answer the question. | Focus is visible and returns to the button. |
 | `AM-13` | Both Gmail pages at 320px, light and dark. | No sideways scrolling, text readable. |
 | `AM-14` | Open `/privacy`. | It says AI tools can see email details only if you turn it on. |

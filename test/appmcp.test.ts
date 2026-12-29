@@ -657,8 +657,18 @@ describe("AI tools and email details (docs/specs/2026-12-29-ai-email-access.md)"
     const names = (await tools(origin, token)).map((t) => t.name);
     expect(names).toContain("create_leads");
     const wrote = await rpc(origin, token, "tools/call", { name: "create_leads", arguments: { stage: "new", phone: "+1 555 0199" } });
-    await wrote.text();
+    expect(await wrote.text()).not.toContain('"phone"');
     expect(await read()).not.toContain("555 0199");
+    // A change answers with the row, without the email columns.
+    const row = (await tool(origin, token, "search_leads")).data as { rows: { id: string }[] };
+    const changed = await rpc(origin, token, "tools/call", { name: "update_leads", arguments: { id: row.rows[0]!.id, values: { stage: "new" } } });
+    expect(await changed.text()).not.toContain("555 0100");
+    // Counting by an email column is a logged read.
+    const logged = async () => (await env.DB.prepare("SELECT COUNT(*) AS n FROM audit WHERE site_id = ? AND action = 'ai_read' AND detail LIKE '%count_leads%'").bind(id).first<{ n: number }>())!.n;
+    await tool(origin, token, "count_leads", {});
+    expect(await logged()).toBe(0);
+    await tool(origin, token, "count_leads", { where: { phone: "+1 555 0100" } });
+    expect(await logged()).toBe(1);
 
     await env.DB.prepare("UPDATE app_mail_sources SET ai_read = 0 WHERE site_id = ?").bind(id).run();
     expect(await read()).not.toContain("555 0100");

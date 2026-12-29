@@ -2129,7 +2129,7 @@ describe("senderVerified", () => {
   });
 });
 
-describe("Gmail: AI tools and email details (docs/specs/2026-12-29-ai-email-access.md)", () => {
+describe("Gmail: AI tools and email details (docs/specs/2026-12-29-ai-email-access.md)", { timeout: 30_000 }, () => {
   it("shows gmail columns to AI tools only while every source mailbox allows it", async () => {
     const { aiMaySeeMail, rememberMailSource } = await import("../src/gmailai");
     const { visibleColumns } = await import("../src/appdata/db");
@@ -2169,6 +2169,21 @@ describe("Gmail: AI tools and email details (docs/specs/2026-12-29-ai-email-acce
     const page = await (await call(`/app/apps/${id}/activity`, { as: s.me })).text();
     expect(page).toContain("Let AI tools see email details from");
     expect(page).toContain("Stopped AI tools seeing email details from");
+
+    // Stopping the app's use of the mailbox takes the yes back; taking it back works without a grant.
+    expect((await put({ ai: true })).status).toBe(200);
+    expect((await put({ read: false, send: false, background: false })).status).toBe(200);
+    expect(await aiMaySeeMail(env, site)).toBe(false);
+    expect((await put({ read: true, background: true, approve: hash })).status).toBe(200);
+    expect(await aiMaySeeMail(env, site)).toBe(false);
+    expect((await put({ read: false, send: false, background: false })).status).toBe(200);
+    expect((await put({ ai: false })).status).toBe(200);
+
+    // So does disconnecting it.
+    expect((await put({ read: true, background: true, approve: hash })).status).toBe(200);
+    expect((await put({ ai: true })).status).toBe(200);
+    expect((await call(`/_api/admin/gmail/mailboxes/${c.id}`, { as: s.me, method: "DELETE" })).status).toBe(200);
+    expect(await aiMaySeeMail(env, site)).toBe(false);
 
     const table = { columns: { email: { type: "email", source: "gmail" } } } as never;
     const who = { manages: true, guest: false, email: s.me, role: null };
