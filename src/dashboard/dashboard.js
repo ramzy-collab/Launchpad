@@ -206,6 +206,9 @@
       var f = form.elements;
       var senders = f.senders.value.split(/[\s,]+/).filter(Boolean);
       return api("POST", form.dataset.path, { after: f.after.value, senders: senders }).then(function () {
+        // Back on this section's heading after the reload, so a keyboard user keeps their place.
+        var section = form.closest("section[aria-labelledby]");
+        if (section) try { sessionStorage.setItem(FOCUS_KEY, "- " + section.getAttribute("aria-labelledby")); } catch (e) {}
         show("Checking. Nothing is saved; the report shows here when it's done.");
         reloadSoon();
       });

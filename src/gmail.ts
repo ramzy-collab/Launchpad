@@ -758,8 +758,8 @@ export async function appGmailAction(c: Context<AppEnv>): Promise<Response> {
         await disconnectMailbox(c.env, user, id);
         return c.redirect(pageWith(label, ret, "disconnected"), 303);
       case "import-check":
-        await startCheck(c.env, user, id, site.id, { after: field("after"), senders: field("senders").split(/[\s,]+/).filter(Boolean) });
-        return c.redirect(pageWith(label, ret, "checking"), 303);
+        const check = await startCheck(c.env, user, id, site.id, { after: field("after"), senders: field("senders").split(/[\s,]+/).filter(Boolean) });
+        return c.redirect(`${pageWith(label, ret, "checking")}&focus=imp-${encodeURIComponent(check.id)}`, 303);
     }
     // The rest act on one of this person's checks or imports, and only one for this app.
     const importId = field("import");

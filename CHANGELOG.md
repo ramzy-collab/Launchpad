@@ -2,6 +2,10 @@
 
 Everything that has changed in Formelab, newest first. Shown in the admin panel under Changelog.
 
+## 2026-12-30
+
+- **Fixes from the Gmail status test run.** An app's Connected apps tab now counts the mailboxes its people connected, shows a paused automation as needing attention, and keyboard users keep their place after "Check first".
+
 ## 2026-12-29
 
 - **Fixes from the Gmail import test run.** An import now counts the records its actions add, the Import question starts on Cancel, keyboard users keep their place after import buttons, and the date and sender boxes inside apps look right in dark mode.
