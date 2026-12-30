@@ -212,14 +212,19 @@ const GMAIL_PROBLEM: Record<GmailProblem, string> = {
   not_checked_yet: "Not checked in the last few minutes.",
   automations_changed: "The app's automations changed. Approve them again before they run.",
   not_in_background: "The app can't use this mailbox in the background, so its automations don't run.",
+  automation_paused: "An automation is paused, so new email it would handle waits.",
 };
 
 /** The Gmail row on an app's Connected apps tab: each mailbox the app may use, and whether new email reaches it. */
-function gmailRow(site: SiteView, mailboxes: GmailMailboxStatus[], isSiteOwner: boolean): string {
-  const working = mailboxes.length > 0 && mailboxes.every((m) => m.apps.every((a) => a.working));
-  const chip = working ? `<span class="chip ok">Working</span>` : `<span class="chip off">${mailboxes.length ? "Needs attention" : "No mailbox"}</span>`;
-  const fix = isSiteOwner ? `Fix it on <a href="/connected/gmail">Gmail</a>.` : `Ask ${e(site.ownerEmail)} to fix it.`;
-  const body = mailboxes.length
+function gmailRow(site: SiteView, gmail: NonNullable<AppConnections["gmail"]>, isSiteOwner: boolean): string {
+  const { mailboxes, members } = gmail;
+  const any = mailboxes.length + members.connected;
+  const working = any > 0 && mailboxes.every((m) => m.apps.every((a) => a.working)) && members.working === members.connected;
+  const chip = working ? `<span class="chip ok">Working</span>` : `<span class="chip off">${any ? "Needs attention" : "No mailbox"}</span>`;
+  // With no automations left, only the app's own Gmail page still lists it.
+  const fixAt = gmail.noAutomations ? `/app-gmail/${encodeURIComponent(new URL(site.url).hostname.split(".")[0]!)}` : "/connected/gmail";
+  const fix = isSiteOwner ? `Fix it on <a href="${fixAt}">Gmail</a>.` : `Ask ${e(site.ownerEmail)} to fix it.`;
+  const own = mailboxes.length
     ? `<ul class="gmail-boxes">${mailboxes
         .map((m) => {
           const a = m.apps[0]!;
@@ -229,9 +234,16 @@ function gmailRow(site: SiteView, mailboxes: GmailMailboxStatus[], isSiteOwner: 
           return `<li><strong>${e(m.account)}</strong>: ${state}</li>`;
         })
         .join("")}</ul>`
-    : `<span class="conn-note">This app has automations for new email, but no mailbox is connected to it, so they don't run. ${
+    : members.connected
+      ? ""
+      : `<span class="conn-note">This app has automations for new email, but no mailbox is connected to it, so they don't run. ${
         isSiteOwner ? `Give it one on <a href="/connected/gmail">Gmail</a>.` : `Ask ${e(site.ownerEmail)} to give it one.`
       }</span>`;
+  const waiting = members.connected - members.working;
+  const theirs = members.connected
+    ? `<span class="conn-note">Mailboxes connected by people who use this app: ${members.connected}. New email reaches the app from ${members.working}.${waiting ? ` Each person checks theirs on the Gmail page inside the app.` : ""}</span>`
+    : "";
+  const body = own + theirs;
   return `<div class="conn" data-conn="gmail">
   <span class="conn-ic">${GMAIL_LOGO}</span>
   <div class="conn-txt">
@@ -295,7 +307,7 @@ function connectionsPanel(site: SiteView, conns: AppConnections, opts: { isSiteO
   </div>
 </div>`);
   }
-  if (conns.gmail) rows.push(gmailRow(site, conns.gmail.mailboxes, opts.isSiteOwner));
+  if (conns.gmail) rows.push(gmailRow(site, conns.gmail, opts.isSiteOwner));
   for (const k of conns.keys) {
     const where = k.hosts.length ? `Only ever sent to ${k.hosts.join(", ")}, never shown in the app or to people you share it with.` : "Saved before keys listed where they may be sent, so the app can't use it until it's saved again with its hosts.";
     rows.push(`<div class="conn" data-key="${e(k.name)}">
@@ -410,7 +422,7 @@ export function activitySentence(row: AuditRow, me: string): string {
     const forWhom = row.actor === me ? "you" : row.actor && row.actor !== GUEST ? row.actor : "a guest";
     return `The app ${rest}, for ${forWhom}`;
   }
-  return `${row.actor === me ? "You" : row.actor} ${rest}`;
+  return `${row.actor === me ? "You" : row.actor === "formelab" ? "Formelab" : row.actor} ${rest}`;
 }
 
 const UPDATE_IDEAS = ["Add a search bar", "Make it work better on phones", "Add an export to spreadsheet button"];

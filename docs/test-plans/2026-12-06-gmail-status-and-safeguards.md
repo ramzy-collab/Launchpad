@@ -71,7 +71,7 @@ Use Claude (or another AI tool) connected to the Formelab staging connector.
 |---|---|---|
 | `WS-01` | As Owner, ask Claude to run `whoami` and show the raw result. | It has `gmail.mailboxes` with Owner's mailbox: `account`, `status: "active"`, `canSend`, `lastPollAt` (a recent time), `healthy: true`, `problem: null`, and `apps` listing Lead inbox (`qa/lead-inbox`) with `read: true`, `background: true`, `automationsApproved: true`, `working: true`, `problem: null`. `connectedApps.gmail` is `true`. |
 | `WS-02` | Read the same result looking for secrets. | No token, no `scopes`, no history id, no message ids, no subjects or email text, no app ids (`s_…`). |
-| `WS-03` | On the Gmail page, turn off **Background** for Lead inbox. Run `whoami` again. | Lead inbox shows `working: false`, `problem: "not_in_background"`. Turn Background back on afterwards and confirm `working: true` again within 2 minutes. |
+| `WS-03` | Mark **Blocked**: the Gmail page can't turn off only the background use (**Stop** removes the app from the mailbox). Covered by automated tests. | Blocked. |
 | `WS-04` | As Editor, publish Lead inbox with one automation renamed (for example `new_lead` to `new_lead2`). As Owner, run `whoami`. | Lead inbox shows `automationsApproved: false`, `working: false`, `problem: "automations_changed"`. Approve them on the Gmail page, run `whoami`: `working: true`. |
 | `WS-05` | As Outsider, run `whoami`. | No `gmail` block and no `connectedApps.gmail`. Everything else looks as before. |
 | `WS-06` | As Owner, ask Claude: "Is Gmail working for Lead inbox?" | Claude answers from `whoami` (working, last checked) without guessing or calling other tools first. |
@@ -82,7 +82,7 @@ Use Claude (or another AI tool) connected to the Formelab staging connector.
 |---|---|---|
 | `CT-01` | As Owner, open Lead inbox's settings, Connected apps tab. | A **Gmail** row with the Gmail logo and a green **Working** chip, the line "Runs the app's automations on new email in your mailboxes, with nobody in the app.", and Owner's mailbox: "New email reaches this app's automations. Last checked …". An **Open** link goes to the Gmail page. The tab's count includes Gmail. |
 | `CT-02` | Open No mailbox app's Connected apps tab. | Gmail row with a **No mailbox** chip and "This app has automations for new email, but no mailbox is connected to it, so they don't run. Give it one on Gmail." The link opens the Gmail page. |
-| `CT-03` | Turn off **Background** for Lead inbox on the Gmail page, reload Lead inbox's tab. | Chip reads **Needs attention**; the mailbox line says "The app can't use this mailbox in the background, so its automations don't run. Fix it on Gmail." Turn Background back on afterwards. |
+| `CT-03` | Mark **Blocked**: the Gmail page can't turn off only the background use (**Stop** removes the app from the mailbox). Covered by automated tests. | Blocked. |
 | `CT-04` | As Editor, open Lead inbox's Connected apps tab. | Same Gmail row, saying "Owner's mailboxes" by their email, no **Open** link, and any fix line says "Ask <Owner's email> to fix it." |
 | `CT-05` | Open Plain app's Connected apps tab. | No Gmail row. |
 | `CT-06` | Turn the `gmail` flag off for Owner (remove them by name), reload Lead inbox's tab. Then add them back. | No Gmail row while off; it returns when on. |

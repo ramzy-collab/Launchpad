@@ -1445,6 +1445,11 @@ describe("Gmail: status for AI tools and the app page (FL-02)", () => {
     expect(html).toContain('<span class="chip ok">Working</span>');
     expect(html).toContain(`<strong>${me}</strong>: New email reaches this app's automations.`);
     expect(html).not.toMatch(/—/);
+    // A paused automation is not "Working".
+    await env.DB.prepare("INSERT OR REPLACE INTO automation_settings (site_id, name, paused, updated_by, updated_at) VALUES (?, 'new_lead', 1, ?, 0)").bind(siteId, me).run();
+    html = await page();
+    expect(html).toContain('<span class="chip off">Needs attention</span>');
+    expect(html).toContain("An automation is paused");
   });
 });
 

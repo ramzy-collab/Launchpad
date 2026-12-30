@@ -16,7 +16,8 @@ import { flagOnForOwner } from "./flags";
 import { geminiStatus } from "./gemini";
 import { encryptSecret, validateSecretName, SECRET_MAX_BYTES } from "./secrets";
 import { sheetsStatus, sheetTitles } from "./sheets";
-import { requireManageableSite, type Ctx, type SiteView } from "./sites";
+import { getSiteById, requireManageableSite, type Ctx, type SiteView } from "./sites";
+import { approvalHash } from "./gmail";
 import { parseJsonArray } from "./util";
 
 export interface SavedKey {
@@ -45,7 +46,13 @@ export interface AppConnections {
    * Gmail (gmail flag on for the owner), for apps with automations or a mailbox: the owner's
    * mailboxes this app may use and whether new email reaches it. null when Gmail doesn't apply.
    */
-  gmail: { mailboxes: GmailMailboxStatus[] } | null;
+  gmail: {
+    mailboxes: GmailMailboxStatus[];
+    /** Mailboxes the app's people connected themselves (never their addresses), and how many get new email now. */
+    members: { connected: number; working: number };
+    /** A mailbox was given to an app that has no automations any more. */
+    noAutomations: boolean;
+  } | null;
   /** How many things the app is connected to, for the tab's badge. */
   count: number;
 }
@@ -102,9 +109,22 @@ export async function appConnections(env: Env, site: Pick<SiteView, "id" | "owne
 async function appGmail(env: Env, site: Pick<SiteView, "id" | "ownerEmail">): Promise<AppConnections["gmail"]> {
   if (!(await flagOnForOwner(env, "gmail", site.ownerEmail))) return null;
   const mailboxes = await gmailStatus(env, site.ownerEmail, site.id);
-  if (mailboxes.length) return { mailboxes };
-  const declares = await env.DB.prepare(`SELECT 1 FROM sites WHERE id = ? AND rules LIKE '%"automations"%'`).bind(site.id).first();
-  return declares ? { mailboxes: [] } : null;
+  const row = await getSiteById(env, site.id);
+  const declares = !!row && !!(await env.DB.prepare(`SELECT 1 FROM sites WHERE id = ? AND rules LIKE '%"automations"%'`).bind(site.id).first());
+  const members = { connected: 0, working: 0 };
+  const { results } = await env.DB.prepare(
+    `SELECT g.can_read, g.background, g.approved_hash, c.status FROM connection_grants g JOIN connections c ON c.id = g.connection_id WHERE g.site_id = ?1 AND c.owner_email <> ?2`,
+  )
+    .bind(site.id, site.ownerEmail)
+    .all<{ can_read: number; background: number; approved_hash: string | null; status: string }>();
+  if (results.length && row) {
+    const hash = await approvalHash(env, row);
+    const paused = await env.DB.prepare(`SELECT 1 FROM automation_settings WHERE site_id = ? AND paused = 1 AND name NOT LIKE 'action:%'`).bind(site.id).first();
+    members.connected = results.length;
+    members.working = results.filter((g) => g.status === "active" && g.can_read && g.background && g.approved_hash === hash && !paused).length;
+  }
+  if (!mailboxes.length && !members.connected && !declares) return null;
+  return { mailboxes, members, noAutomations: !declares };
 }
 
 /**

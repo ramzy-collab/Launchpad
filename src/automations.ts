@@ -571,7 +571,7 @@ async function tellOwner(env: Env, siteId: string, reason: "save_failed" | "auto
   const what =
     reason === "auto_paused"
       ? `The automation ${automation ?? ""} in ${app} failed 10 times in a row, so Formelab paused it. New email isn't handled until you resume it.`
-      : `The automation ${automation ?? ""} in ${app} couldn't save a record from a new email: ${error}. Emails like it aren't saved until this is fixed.`;
+      : `The automation ${automation ?? ""} in ${app} couldn't save a record from a new email: ${error.replace(/\.+$/, "")}. Emails like it aren't saved until this is fixed.`;
   await sendEmail(env, {
     to: site.owner_email,
     subject: reason === "auto_paused" ? `An automation in ${app} was paused` : `An automation in ${app} couldn't save an email`,
@@ -1188,7 +1188,7 @@ export async function gmailOverview(env: Env, user: User) {
 export const POLL_HEALTHY_MS = 3 * MIN;
 
 /** Why a mailbox or an app's use of it isn't working, as a fixed code: never Google's own error text. */
-export type GmailProblem = "needs_reconnect" | "backing_off" | "not_checked_yet" | "automations_changed" | "not_in_background";
+export type GmailProblem = "needs_reconnect" | "backing_off" | "not_checked_yet" | "automations_changed" | "not_in_background" | "automation_paused";
 
 export interface GmailAppStatus {
   siteId: string;
@@ -1240,6 +1240,8 @@ export async function gmailStatus(env: Env, email: string, siteId?: string): Pro
     }
     return hashes.get(id)!;
   };
+  const { results: held } = await env.DB.prepare(`SELECT DISTINCT site_id FROM automation_settings WHERE paused = 1 AND name NOT LIKE 'action:%'`).all<{ site_id: string }>();
+  const paused = new Set(held.map((r) => r.site_id));
   const at = now();
   const out: GmailMailboxStatus[] = [];
   for (const c of mailboxes) {
@@ -1254,7 +1256,7 @@ export async function gmailStatus(env: Env, email: string, siteId?: string): Pro
     const apps: GmailAppStatus[] = [];
     for (const g of mine) {
       const automationsApproved = g.approved_hash !== null && g.approved_hash === (await hashOf(g.site_id));
-      const appProblem: GmailProblem | null = problem ?? (!g.can_read || !g.background ? "not_in_background" : !automationsApproved ? "automations_changed" : null);
+      const appProblem: GmailProblem | null = problem ?? (!g.can_read || !g.background ? "not_in_background" : !automationsApproved ? "automations_changed" : paused.has(g.site_id) ? "automation_paused" : null);
       apps.push({
         siteId: g.site_id,
         app: `${g.namespace}/${g.mount_path}`,
