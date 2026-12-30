@@ -171,6 +171,8 @@ then **Use this mailbox** for Job test and allow it to send. Leads in this secti
 | `OP-03` | As Owner, `add_lead` "Test Lead 15" with Lead sender's address. Wait 3 minutes. | Recent runs: `follow_up` **Skipped** "The lead opted out." Lead sender gets nothing. |
 | `OP-04` | Reply from Lead sender to an older email in that thread, quoting "unsubscribe" only in the quoted text below "On … wrote:", after removing the opt-out with **Remove**. | Not opted out again: quoted text doesn't count. |
 | `OP-05` | Remove Lead sender from the list. Turn send_follow_up back to dry run and `gmail_live_send` off. | Clean state for the next tester. |
+| `OP-06` | With Lead sender off the list, reply in the thread with only "Stop". Wait 2 minutes and reload the Jobs tab. | Opt-outs lists Lead sender's address, "Replied asking to stop". |
+| `OP-07` | Take Lead sender off the list, then reply "Can I stop by on Friday?". Wait 2 minutes and reload. Leave the list empty when done. | Nothing is added to the opt-out list. |
 
 ## 10. Phone width, keyboard, screen reader, light and dark
 

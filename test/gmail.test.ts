@@ -2118,6 +2118,26 @@ describe("Gmail import: past emails into an app (FL-04)", { timeout: 30_000 }, (
   });
 });
 
+describe("asksToStop", () => {
+  it("counts a reply that asks to stop, in the person's own words only", async () => {
+    const { asksToStop } = await import("../src/appdata/sending");
+    const reply = (body: string, subject = "Re: Your question") => asksToStop(`${subject}\n${body}`);
+    for (const yes of ["stop", "STOP", "Stop.", "stop!", '"stop"', "Please stop", "Stop, please", "stop thanks", "  stop  \r\n", "Hi,\n\nStop\n\nPat", "Stop\n\nSent from my iPhone", 'Stop\n\nOn Tue, Dec 30, 2026 at 5:00 PM Ramzy wrote:\n> Friday?', "unsubscribe", "please stop emailing me"]) expect(reply(yes), yes).toBe(true);
+    for (const no of [
+      "Can I stop by on Friday?",
+      "Stop by any time",
+      "Don't stop looking for me",
+      "Is there a bus stop?\nThanks",
+      "Yes please",
+      'Yes!\n\nOn Tue, Dec 30, 2026 at 5:00 PM Ramzy wrote:\n> Reply "stop" and we won\'t email you again.\n> stop',
+      // Outlook quotes without ">".
+      'Friday works.\n\nFrom: Ramzy\nSubject: Your question\nReply "stop" and we won\'t email you again.',
+      "One\nTwo\nThree\nstop",
+    ]) expect(reply(no), no).toBe(false);
+    expect(reply("See you Friday", "Stop")).toBe(false);
+  });
+});
+
 describe("senderVerified", () => {
   const v = (auth: string, from = "leads@zillow.com") => senderVerified({ headers: [{ name: "Authentication-Results", value: auth }] } as never, from);
   it("trusts only Google's own passing check for the From domain", () => {
