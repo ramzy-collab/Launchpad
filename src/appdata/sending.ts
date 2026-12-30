@@ -68,7 +68,14 @@ export async function removeOptOut(env: Env, user: User, siteId: string, email: 
 const OPT_OUT_RE =
   /\b(unsubscribe|opt[- ]?out|stop (e-?mailing|emailing|contacting|messaging|sending)|remove me|take me off|no longer interested|don'?t (e-?mail|contact|message) me|do not (e-?mail|contact|message) me)\b/i;
 
-/** Whether a reply asks to stop. Only its first lines: quoted history below them doesn't count. */
+/** "Stop" as a whole line, as an email footer asks for ('Reply "stop"'). "Stop by on Friday" isn't one. */
+const STOP_LINE_RE = /^["'“‘]?(please,?\s+)?stop(,?\s+(please|thanks|thank you))?["'”’]?[.!]*$/i;
+
+/**
+ * Whether a reply asks to stop. `text` is its subject, then its body from the next line. Only its
+ * first lines: quoted history below them doesn't count. A lone "stop" counts in the body's first
+ * three lines (after a greeting, before a signature), never as the subject.
+ */
 export function asksToStop(text: string): boolean {
   const own = text
     .split(/\r?\n/)
@@ -76,7 +83,9 @@ export function asksToStop(text: string): boolean {
     .join("\n")
     .split(/\n\s*On .{5,200} wrote:\s*\n|\n-{2,}\s*Original Message/i)[0]!
     .slice(0, 2000);
-  return OPT_OUT_RE.test(own);
+  if (OPT_OUT_RE.test(own)) return true;
+  const lines = own.split("\n").slice(1).map((l) => l.trim()).filter(Boolean);
+  return lines.slice(0, 3).some((l) => STOP_LINE_RE.test(l));
 }
 
 // ---------------------------------------------------------------------------
