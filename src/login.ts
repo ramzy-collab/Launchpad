@@ -55,7 +55,8 @@ export function safeReturn(raw: string | null | undefined, fallback = "/app"): s
   if (!v.startsWith("/") || /[\\\u0000-\u001f\u007f]/.test(v)) return fallback;
   try {
     const u = new URL(v, "https://return.invalid");
-    return u.origin === "https://return.invalid" ? u.pathname + u.search + u.hash : fallback;
+    // "/.//evil.test" resolves here to the path "//evil.test", which a browser reads as another site.
+    return u.origin === "https://return.invalid" && !u.pathname.startsWith("//") ? u.pathname + u.search + u.hash : fallback;
   } catch {
     return fallback;
   }

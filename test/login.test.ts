@@ -1,3 +1,4 @@
+import { safeReturn } from "../src/login";
 import { createExecutionContext, waitOnExecutionContext } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, describe, expect, it } from "vitest";
@@ -147,6 +148,11 @@ describe("login page and WorkOS redirect", () => {
     expect(cookie).toContain("HttpOnly");
     expect(cookie).toContain("Secure");
     expect(new URL((await w("/auth/login?provider=email")).headers.get("location")!).searchParams.get("provider")).toBe("authkit");
+  });
+
+  it("never returns to another site, even through dot segments", () => {
+    for (const p of ["/.//evil.test", "/..//evil.test", "/%2e//evil.test", "//evil.test", "/\\evil.test"]) expect(safeReturn(p)).toBe("/app");
+    expect(safeReturn("/app/shared?a=1#b")).toBe("/app/shared?a=1#b");
   });
 
   it("rejects a callback whose state doesn't match the cookie", async () => {
