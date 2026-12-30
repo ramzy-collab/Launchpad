@@ -1316,15 +1316,18 @@ export async function listOutbox(env: Env, user: User) {
        FROM outbox o JOIN sites s ON s.id = o.site_id LEFT JOIN connections c ON c.id = o.connection_id WHERE s.owner_email = ? ORDER BY o.created_at DESC LIMIT 50`,
   )
     .bind(user.email)
-    .all<{ mailbox: string | null; sender: string | null; send_as: string | null; checks: number }>();
+    .all<{ mailbox: string | null; sender: string | null; send_as: string | null; checks: number; error: string | null }>();
   const live = await flagOnForOwner(env, "gmail_live_send", user.email);
   return {
     emails: results.map(({ sender, send_as, checks, ...r }) => {
       // An assignee reply with no mailbox to go from has none: the row's mailbox is only where the email came in.
-      const noMailbox = !!send_as && send_as !== sender;
+      // A mailbox disconnected since leaves no connection row: only an email made with no mailbox says "Not sent: …".
+      const gone = sender === null && !r.error?.startsWith("Not sent: ");
+      const noMailbox = !gone && !!send_as && send_as !== sender;
       return {
         ...r,
-        mailbox: noMailbox ? null : r.mailbox,
+        mailbox: noMailbox ? null : gone ? send_as : r.mailbox,
+        disconnected: gone,
         meant_from: noMailbox ? send_as : null,
         // The same checks resolveEmail makes, so the page offers Send anyway only where it would work.
         why_not_send: noMailbox ? "no_mailbox" : sender !== user.email ? "someone_else" : !live ? "live_off" : null,

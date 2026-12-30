@@ -1,3 +1,4 @@
+import { safeReturn } from "../src/login";
 import { createExecutionContext, waitOnExecutionContext } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, describe, expect, it } from "vitest";
@@ -149,12 +150,23 @@ describe("login page and WorkOS redirect", () => {
     expect(new URL((await w("/auth/login?provider=email")).headers.get("location")!).searchParams.get("provider")).toBe("authkit");
   });
 
+  it("never returns to another site, even through dot segments", () => {
+    for (const p of ["/.//evil.test", "/..//evil.test", "/%2e//evil.test", "//evil.test", "/\\evil.test"]) expect(safeReturn(p)).toBe("/app");
+    expect(safeReturn("/app/shared?a=1#b")).toBe("/app/shared?a=1#b");
+  });
+
   it("rejects a callback whose state doesn't match the cookie", async () => {
     mockWorkos("x@example.com");
     const start = await w("/auth/login");
     const res = await w("/auth/callback?code=c&state=wrong", { headers: { cookie: cookieFrom(start, "__Host-fl_login")! } });
     expect(res.status).toBe(400);
+    expect(await res.text()).toContain('<a href="/login">Log in again</a>');
     expect(authenticated).toHaveLength(0);
+    // Already signed in from another tab: straight on, still without using the code.
+    const session = cookieFrom(await signInRaw("x@example.com", "/app", "https://example.com"), "__Host-fl_session")!;
+    const on = await w("/auth/callback?code=c&state=wrong", { headers: { cookie: `${cookieFrom(start, "__Host-fl_login")!}; ${session}` } });
+    expect(on.status).toBe(302);
+    expect(authenticated).toHaveLength(1);
   });
 
   it("restarts a sign-in begun on WorkOS's own pages (no state) instead of failing, without using its code", async () => {

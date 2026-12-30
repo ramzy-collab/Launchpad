@@ -216,13 +216,13 @@ const GMAIL_PROBLEM: Record<GmailProblem, string> = {
 };
 
 /** The Gmail row on an app's Connected apps tab: each mailbox the app may use, and whether new email reaches it. */
-function gmailRow(site: SiteView, gmail: NonNullable<AppConnections["gmail"]>, isSiteOwner: boolean): string {
+function gmailRow(site: SiteView, gmail: NonNullable<AppConnections["gmail"]>, isSiteOwner: boolean, apex: string): string {
   const { mailboxes, members } = gmail;
   const any = mailboxes.length + members.connected;
   const working = any > 0 && mailboxes.every((m) => m.apps.every((a) => a.working)) && members.working === members.connected;
   const chip = working ? `<span class="chip ok">Working</span>` : `<span class="chip off">${any ? "Needs attention" : "No mailbox"}</span>`;
   // With no automations left, only the app's own Gmail page still lists it.
-  const fixAt = gmail.noAutomations ? `/app-gmail/${encodeURIComponent(new URL(site.url).hostname.split(".")[0]!)}` : "/connected/gmail";
+  const fixAt = gmail.noAutomations ? `${apex}/app-gmail/${encodeURIComponent(new URL(site.url).hostname.split(".")[0]!)}` : "/connected/gmail";
   const fix = isSiteOwner ? `Fix it on <a href="${fixAt}">Gmail</a>.` : `Ask ${e(site.ownerEmail)} to fix it.`;
   const own = mailboxes.length
     ? `<ul class="gmail-boxes">${mailboxes
@@ -251,12 +251,12 @@ function gmailRow(site: SiteView, gmail: NonNullable<AppConnections["gmail"]>, i
     <span>Runs the app's automations on new email in ${isSiteOwner ? "your" : `${e(site.ownerEmail)}'s`} mailboxes, with nobody in the app.</span>
     ${body}
   </div>
-  ${isSiteOwner ? `<div class="conn-actions"><a class="ghost small" href="/connected/gmail" aria-label="Open Gmail">Open</a></div>` : ""}
+  ${isSiteOwner ? `<div class="conn-actions"><a class="ghost small" href="${fixAt}" aria-label="Open Gmail">Open</a></div>` : ""}
 </div>`;
 }
 
 /** The app page's Connected apps tab: what this app is connected to (connected_apps flag). */
-function connectionsPanel(site: SiteView, conns: AppConnections, opts: { isSiteOwner: boolean; canManage: boolean }): string {
+function connectionsPanel(site: SiteView, conns: AppConnections, opts: { isSiteOwner: boolean; canManage: boolean; apex: string }): string {
   const owner = opts.isSiteOwner ? "your" : `${site.ownerEmail}'s`;
   const rows: string[] = [];
   // Open the connector's page and Remove it from the app: only for the app's owner, whose key it is.
@@ -307,7 +307,7 @@ function connectionsPanel(site: SiteView, conns: AppConnections, opts: { isSiteO
   </div>
 </div>`);
   }
-  if (conns.gmail) rows.push(gmailRow(site, conns.gmail, opts.isSiteOwner));
+  if (conns.gmail) rows.push(gmailRow(site, conns.gmail, opts.isSiteOwner, opts.apex));
   for (const k of conns.keys) {
     const where = k.hosts.length ? `Only ever sent to ${k.hosts.join(", ")}, never shown in the app or to people you share it with.` : "Saved before keys listed where they may be sent, so the app can't use it until it's saved again with its hosts.";
     rows.push(`<div class="conn" data-key="${e(k.name)}">
@@ -749,7 +749,7 @@ ${rulesWarn ? `<div class="pub-warn rules-warn" role="note">${ICON.alert()}<span
 ${
   conns
     ? `<section class="panel" id="panel-connected" role="tabpanel" aria-labelledby="tab-connected" hidden>
-  ${connectionsPanel(site, conns, { isSiteOwner: site.ownerEmail === user.email, canManage: true })}
+  ${connectionsPanel(site, conns, { isSiteOwner: site.ownerEmail === user.email, canManage: true, apex: aiOrigin(c.env, c.req.url) })}
 </section>
 
 <dialog id="dlg-key-remove" class="howto-dialog confirm" aria-labelledby="dlg-key-remove-title">

@@ -47,7 +47,7 @@ The test app is `https://agent-crm-cwnb.formelab-staging.app/`, with the phase 3
 | ID | Steps | Expected |
 |---|---|---|
 | `FX-06` | Have the Lead sender reply once more to the lead assigned to nobody@joinax.com, wait 2 minutes, then open the new Check needed email. | Only **Don't send** is offered, with "Only Don't send is possible: it can never go out from another mailbox." No **Send anyway**. |
-| `FX-07` | Choose **Don't send**. Reload. | It shows Cancelled, and its line still says why it was held. |
+| `FX-07` | Choose **Don't send**. Reload. | It shows Not sent, and its line still says why it was held. |
 | `FX-08` | Using only the keyboard, Tab to **Don't send** on a Check needed email and press Enter. | Focus is visible; the email is dropped. |
 
 ## 5. One Log out ends the sign-in
