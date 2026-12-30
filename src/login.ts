@@ -8,7 +8,7 @@
 import type { Context } from "hono";
 import { decodeJwt } from "jose";
 import { audit } from "./audit";
-import { getUser, isOwnerEmail, upsertUser } from "./auth";
+import { getUser, identifyBrowser, isOwnerEmail, upsertUser } from "./auth";
 import type { AppEnv, Env, User } from "./env";
 import { err } from "./errors";
 import { now } from "./env";
@@ -147,7 +147,10 @@ export async function loginCallback(c: Context<AppEnv>): Promise<Response> {
       headers.append("set-cookie", cookieHeader(STATE_COOKIE, "", 0));
       return new Response(null, { status: 302, headers });
     }
-    return plainPage(400, "Sign-in expired", "This sign-in link was already used or took too long. Go back to Formelab and log in again.");
+    // Another tab signed in meanwhile: nothing to redeem, go straight on.
+    const found = await identifyBrowser(c.req.raw, env);
+    if (found && !found.user.appOnly) return c.redirect(state ? safeReturn(decodeURIComponent(saved.slice(dot + 1)), homePath(c)) : homePath(c), 302);
+    return plainPage(400, "Sign-in expired", "This sign-in link was already used or took too long.", `<p><a href="/login">Log in again</a></p>`);
   }
   const returnTo = safeReturn(decodeURIComponent(saved.slice(dot + 1)), homePath(c));
 
