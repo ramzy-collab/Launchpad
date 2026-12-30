@@ -48,10 +48,17 @@ binding = "BUCKET"
 bucket_name = "launchpad-sites"
 
 # App Files (docs/specs/2026-12-19-app-files.md, decision 9): files people attach to apps' rows, in a
-# bucket of their own. Files stays off until this is bound: create formelab-appfiles, then uncomment.
-# [[r2_buckets]]
-# binding = "FILES"
-# bucket_name = "formelab-appfiles"
+# bucket of their own.
+[[r2_buckets]]
+binding = "FILES"
+bucket_name = "formelab-appfiles"
+
+# App Data (tables, src/appdata): shard 0, created Dec 30, 2026. Shards need no migrations:
+# Formelab makes their tables itself.
+[[d1_databases]]
+binding = "APPDATA_0"
+database_name = "formelab-appdata-0"
+database_id = "4e032098-cde8-439a-b3fb-3ff3961575f1"
 
 # OAuth grants and tokens for the AI connectors (formelab-oauth-kv). Pinned, so a deploy from any
 # machine binds the store that holds everyone's AI connections rather than making a new one.
