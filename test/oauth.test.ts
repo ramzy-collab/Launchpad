@@ -284,7 +284,7 @@ describe("OAuth for MCP (Claude chat connector)", () => {
     expect(html).toContain("claude.ai"); // where tokens will go
     const csp = page.headers.get("content-security-policy")!;
     expect(csp).toContain("frame-ancestors 'none'");
-    expect(csp).toMatch(/form-action 'self' https:$/);
+    expect(csp).not.toContain("form-action");
   });
 
   it("rejects an unregistered redirect URI without redirecting", async () => {
@@ -423,8 +423,8 @@ describe("OAuth for MCP: Cursor-style clients", () => {
     u.search = new URLSearchParams({ response_type: "code", client_id: clientId, redirect_uri: NATIVE, code_challenge: challenge, code_challenge_method: "S256", scope: "mcp", state: "cur" }).toString();
     const page = await call(u.toString(), { as: OWNER });
     expect(page.status, await page.clone().text()).toBe(200);
-    // Without the cursor: scheme in form-action, the browser would block the hand-off after Allow.
-    expect(page.headers.get("content-security-policy")).toContain("form-action 'self' https: cursor:");
+    // Any form-action rule would have to name every redirect hop, or the browser blocks Allow.
+    expect(page.headers.get("content-security-policy")).not.toContain("form-action");
     const html = await page.text();
     expect(html).toContain("an app on your computer");
     const handle = /name="handle" value="([^"]+)"/.exec(html)![1]!;
@@ -436,11 +436,5 @@ describe("OAuth for MCP: Cursor-style clients", () => {
     });
     expect(approved.status, await approved.clone().text()).toBe(302);
     expect(approved.headers.get("location")).toMatch(/^cursor:\/\/anysphere\.cursor-mcp\/oauth\/callback\?code=/);
-  });
-
-  it("lets the callback redirect on to another https site and loopback clients reach their port", async () => {
-    const { consentCsp } = await import("../src/oauth");
-    expect(consentCsp("https://grok.com/connectors/callback")).toMatch(/form-action 'self' https:$/);
-    expect(consentCsp("http://localhost:7777/oauth/callback")).toMatch(/form-action 'self' https: http:\/\/localhost:7777$/);
   });
 });

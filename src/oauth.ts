@@ -203,22 +203,12 @@ ${nav("/app")}
 }
 
 /**
- * form-action also governs every redirect after the POST, not just the first: browsers block the
- * whole navigation if any hop isn't allowed, and the page just sits there with Allow grayed out.
- * Some clients' callbacks redirect again to another https origin (Grok's did), and native apps
- * use their own scheme (cursor://), whose URL origin is "null". So allow any https origin, plus
- * the redirect URI's own loopback origin or scheme. The redirect URI itself is checked by the
- * OAuth provider; this only keeps the browser from stopping a legitimate hand-off.
+ * No form-action: browsers apply it to every redirect after the POST, and a client's callback can
+ * hop anywhere (Grok's went to another host, Cursor's on again after that). A blocked hop leaves
+ * the page stuck with Allow grayed out. The form's target is fixed, the redirect URI is checked by
+ * the OAuth provider, and everything a client names is escaped.
  */
-export const consentCsp = (redirectUri: string) => {
-  let target = "";
-  try {
-    const u = new URL(redirectUri);
-    if (u.protocol === "http:") target = " " + u.origin;
-    else if (u.protocol !== "https:" && /^[a-z][a-z0-9+.-]*:$/.test(u.protocol)) target = " " + u.protocol;
-  } catch {}
-  return `default-src 'self'; script-src 'self'; ${FONT_CSP}; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self' https:${target}`;
-};
+export const CONSENT_CSP = `default-src 'self'; script-src 'self'; ${FONT_CSP}; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'`;
 
 /**
  * The Allow/Deny form posts a one-time handle bound to this browser. If it fails here, the handle
@@ -251,7 +241,7 @@ export async function authorizeGet(c: Context<AppEnv>): Promise<Response> {
     const consent = await oauth.beginConsent(request);
     consent.headers.set("content-type", "text/html; charset=utf-8");
     consent.headers.set("cache-control", "no-store");
-    consent.headers.set("content-security-policy", consentCsp(details.redirectUri));
+    consent.headers.set("content-security-policy", CONSENT_CSP);
     consent.headers.set("x-content-type-options", "nosniff");
     consent.headers.set("referrer-policy", "no-referrer");
     return new Response(consentPage(c.get("user").email, details, consent.handle), { headers: consent.headers });

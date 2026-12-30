@@ -24,7 +24,7 @@ import { aiOrigin, appsLabelOf, siteOrigin } from "./hosts";
 import { isGmailKey, kvDelete, kvGet, kvListKept, kvSet, refuseGmailKey } from "./kv";
 import { appSignInName } from "./login";
 import { appAccess } from "./members";
-import { consentCsp, initializeClientName, MCP_SCOPE, userAgentClient, type McpProps } from "./oauth";
+import { CONSENT_CSP, initializeClientName, MCP_SCOPE, userAgentClient, type McpProps } from "./oauth";
 import { checkWrite, levelFor, mayRead, type RecordRule, type Rules, type Who } from "./rules";
 import { PROXY_RATE_PER_MINUTE, rateLimit } from "./secrets";
 import { plainPage } from "./serve";
@@ -791,7 +791,7 @@ export async function appAuthorizeGet(c: Context<AppEnv>): Promise<Response> {
     const nonce = randomId("", 16);
     consent.headers.set("content-type", "text/html; charset=utf-8");
     consent.headers.set("cache-control", "no-store");
-    consent.headers.set("content-security-policy", consentCsp(details.redirectUri).replace("default-src 'self';", `default-src 'self'; style-src 'nonce-${nonce}';`));
+    consent.headers.set("content-security-policy", CONSENT_CSP.replace("default-src 'self';", `default-src 'self'; style-src 'nonce-${nonce}';`));
     consent.headers.set("x-content-type-options", "nosniff");
     consent.headers.set("referrer-policy", "no-referrer");
     return new Response(consentPage(c, found.site, details, consent.handle, nonce), { headers: consent.headers });

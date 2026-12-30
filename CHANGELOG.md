@@ -4,6 +4,7 @@ Everything that has changed in Formelab, newest first. Shown in the admin panel 
 
 ## 2026-12-30
 
+- **Connecting Cursor and other AI apps.** Allow no longer does nothing when the app's sign-in passes through more than one address.
 - **Safer sign-in return address.** A crafted sign-in link can no longer send you to another website.
 - **Fixes from the Gmail re-test.** The Gmail link on an app's Connected apps tab opens the right page, older emails still say which mailbox they came from after it is disconnected, a sign-in finished in another tab goes straight on, and keyboard users keep their place.
 - **Fixes from the Gmail status test run.** An app's Connected apps tab now counts the mailboxes its people connected, shows a paused automation as needing attention, and keyboard users keep their place after "Check first".
