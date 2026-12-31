@@ -565,7 +565,7 @@ const OUTCOMES: Record<string, string> = {
   resumed: "Resumed.",
   cancelled: "Cancelled. What was already saved stays.",
   undoing: "Undoing. Records it added are removed in the background.",
-  import_bad: "Check the date and senders: the date must be within 90 days and before the app started using your mailbox, and senders must be domains like zillow.com, email addresses, or labels like label:Lead.",
+  import_bad: "Check the date and senders: the date must be within 90 days and before the app started using your mailbox, and senders or labels must be domains like zillow.com, email addresses, or labels like label:Lead.",
   import_running: "Your mailbox already has a check or import going. Wait for it to finish, or cancel it.",
   check_expired: "That check is more than a day old. Check again: your mailbox may have changed.",
   already_imported: "That check was already imported. Check again to import more.",

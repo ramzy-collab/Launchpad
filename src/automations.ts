@@ -373,7 +373,7 @@ async function poll(s: Session) {
       await env.DB.prepare(
         `INSERT INTO automation_runs (id, site_id, connection_id, message_id, thread_id, trigger, status, progress, next_at, created_at, updated_at)
          VALUES (?1, ?2, ?3, ?4, ?5, 'gmail.message', 'pending', '{"labelled":true}', ?6, ?7, ?7)
-         ON CONFLICT(connection_id, message_id, site_id) DO UPDATE SET status = 'pending', progress = excluded.progress, attempts = 0, error = NULL, next_at = excluded.next_at, updated_at = excluded.updated_at
+         ON CONFLICT(connection_id, message_id, site_id) DO UPDATE SET status = 'pending', progress = excluded.progress, attempts = 0, error = NULL, next_at = excluded.next_at, created_at = excluded.created_at, updated_at = excluded.updated_at
            WHERE automation_runs.status = 'skipped'`,
       )
         .bind(randomId("run_"), site.id, conn.id, m.id, m.threadId, now() - late.length + i, now())

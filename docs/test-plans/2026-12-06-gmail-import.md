@@ -107,27 +107,27 @@ mailbox B in section 7, so the mail to B is past mail too.
 | ID | Steps | Expected |
 |---|---|---|
 | `CK-01` | As Owner, in the Import test form, clear **From these senders** and choose **Check first**. | The browser asks to fill in the field. Nothing is started. |
-| `CK-02` | Type `not a domain` in **From these senders** and choose **Check first**. | A message says senders must be domains like zillow.com or email addresses. Nothing in **Checks and imports**. |
+| `CK-02` | Type `not a domain` in **From these senders** and choose **Check first**. | A message by the button says senders or labels must be domains like zillow.com, email addresses, or labels like label:lead. Nothing in **Checks and imports**. |
 | `CK-03` | Type `<lead domain>` (or Lead sender's address), keep the date 30 days back, and choose **Check first**. | A message says it's checking and nothing is saved. After reload, **Checks and imports** shows **Check for Import test from <mailbox A>**, with the dates, the sender and the status **Finding emails** or **Working**. The form's button is now disabled, saying the mailbox has an import going. |
-| `CK-04` | Wait for a tick, then reload until the check says **Done**. | It reads **4 of 4 threads**. new_lead: 3 emails matched, 3 actions would run. lead_reply: 2 emails matched. A line says 6 emails, notifications and jobs were left out (3 welcome emails and 3 follow-ups). A line says 1 person who asked to stop would get an opt-out. |
+| `CK-04` | Wait for a tick, then reload until the check says **Done**. | It reads **4 of 4 threads**. new_lead: 3 emails matched, 3 actions would run. lead_reply: 2 emails matched. A line says 6 emails, notifications and jobs were left out (3 welcome emails and 3 follow-ups). A line says 1 person who asked to stop would get an opt-out. A line says 1 thread matches no automation. |
 | `CK-05` | Open **Examples (only you see these, deleted in 7 days)**. | Up to 10 lines like `automation: new_lead, name: Test Lead 1`. Test Lead 1, 2 and 3 show. **Spam Lead** does not (Spam is left out). Nothing from the `Hello` email. |
 | `CK-06` | On Import test, open **Show leads**. Open the Activity tab of the app's page. | Still no leads: a check saves nothing. No import lines in Activity. |
 | `CK-07` | In mailbox A, check Sent. | Nothing sent by the check. |
-| `CK-08` | On the Gmail page, look at the check's buttons. | **Import 4 threads** (the one main button) and nothing to undo. |
+| `CK-08` | On the Gmail page, look at the check's buttons. | **Import 3 threads** (the one main button) and nothing to undo. |
 
 ## 5. Importing
 
 | ID | Steps | Expected |
 |---|---|---|
-| `IM-01` | Choose **Import 4 threads** on the check. | A question asks whether to import into Import test, saying nothing goes out and it can be undone. Focus starts on Cancel. |
-| `IM-02` | Answer **Import**. Reload. | **Import for Import test from <mailbox A>** shows, **Finding emails** or **Working**. The check's **Import 4 threads** button is gone, and its Examples are gone. |
+| `IM-01` | Choose **Import 3 threads** on the check. | A question asks whether to import into Import test, saying nothing goes out and it can be undone. Focus starts on Cancel. |
+| `IM-02` | Answer **Import**. Reload. | **Import for Import test from <mailbox A>** shows, **Finding emails** or **Working**. The check's **Import 3 threads** button is gone, and its Examples are gone. |
 | `IM-03` | Wait for ticks until the import is **Done**. | **4 of 4 threads**, with counts like the check's ("ran" instead of "would run"). |
 | `IM-04` | On Import test, **Show leads**. | Test Lead 1, 2 and 3, each assigned to mailbox A. Test Lead 2 has stage `replied`. Test Lead 3 has stage `replied`. No Spam Lead. |
 | `IM-05` | Open **History of a lead** for Test Lead 1. | The change is by the import (`formelab:import:...`), not a person. |
 | `IM-06` | In mailbox A, check Sent. On the Gmail page, look at **Emails**. On the app page, look at its Jobs tab. | Nothing was sent, no welcome emails are queued as dry runs, and no follow-up jobs were scheduled. |
 | `IM-07` | On the app page, look at the opt-out list (owner only). | Lead sender's address is on it, from the old "unsubscribe" reply. |
 | `IM-08` | Open the app page's Activity tab. | Lines: "Started importing past email from <mailbox A>" and "Imported past email from <mailbox A>" with counts. |
-| `IM-09` | Run a check again with the same choices, wait until Done. | 4 threads; a line says 3 threads the app already handled would be skipped, and no actions would run. |
+| `IM-09` | Run a check again with the same choices, wait until Done. | 4 threads; a line says 3 threads the app already handled would be skipped, and no actions would run. There is no Import button: nothing is left to import. |
 | `IM-10` | Choose **Import** on that check, wait until Done, then **Show leads**. | Still exactly 3 leads: importing twice adds nothing. |
 | `IM-11` | On the Gmail page, press **Allow sending from <mailbox A>** for Import test (live sending stays off, so nothing is sent), and check Lead sender is not on the opt-out list. From Lead sender, send a new email to A with subject `QA lead`, body `Name: Test Lead 4`. Wait for a tick. | Test Lead 4 is added by the live automation as before, and a welcome email shows on the Gmail page as a dry run. Past and new email don't overlap. |
 

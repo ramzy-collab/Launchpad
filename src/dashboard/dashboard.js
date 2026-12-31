@@ -205,11 +205,18 @@
     "gmail-import-check": function (form) {
       var f = form.elements;
       var senders = f.senders.value.split(/[\s,]+/).filter(Boolean);
+      var problem = form.querySelector(".cx-form-error");
+      problem.textContent = "";
       return api("POST", form.dataset.path, { after: f.after.value, senders: senders }).then(function () {
         // Back on this app's own heading after the reload, so a keyboard user keeps their place.
         try { sessionStorage.setItem(FOCUS_KEY, "- " + form.getAttribute("aria-labelledby")); } catch (e) {}
         show("Checking. Nothing is saved; the report shows here when it's done.");
         reloadSoon();
+      }, function (e) {
+        // By the button: the page's own message line is far above this form.
+        problem.textContent = e.message;
+        e.quiet = true;
+        throw e;
       });
     },
     "gemini-limit": function (form) {
