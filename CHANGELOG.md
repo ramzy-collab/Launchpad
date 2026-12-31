@@ -4,6 +4,7 @@ Everything that has changed in Formelab, newest first. Shown in the admin panel 
 
 ## 2026-12-31
 
+- **Disconnect says what is kept.** Disconnecting a Gmail account now says that Formelab keeps the IDs of the conversations apps handled in it and the email addresses of the people in them, never what the emails say, for 90 days so replies still join the right conversation, then deletes them. Shown in the owner's confirmation and beside an agent's Disconnect button on the app's Gmail page.
 - **Send for real says where replies go out from.** For an automation that replies from the assigned person's mailbox, the Send for real confirmation now says so, instead of saying replies go out from the mailbox each email arrived in.
 - **Reply-To in Gmail automations.** An app can now use the address and name an email asks to be answered at, so a lead from a listing site is saved with the person's or relay address instead of the site's notification address. Conversations stay in the same Gmail thread.
 - **Gmail labels in automations.** An app can now pick emails by your Gmail labels, nested ones included, read a property from a label, and leave out emails with a label such as Recruitment. Labels you add later count too, and an email is never saved twice. Checks of past email can search by label, and their examples show the Reply-To and labels. Apps that don't use this need no new approval.
