@@ -37,7 +37,7 @@ The test app is `https://agent-crm-cwnb.formelab-staging.app/`, with the phase 3
 | ID | Steps | Expected |
 |---|---|---|
 | `FX-01` | As Owner, open `/connected/gmail` and find the agent-crm emails with subject "Re: QA lead A". | Every email reads "to rhaiderg1@gmail.com, from <mailbox>": new_lead from qa-agent1@joinax.com, the first on_reply from qa-agent2@joinax.com. |
-| `FX-02` | Find the on_reply email from 04:33 UTC (the lead assigned to nobody@joinax.com). | It reads "No sending mailbox: meant to go from nobody@joinax.com, which can't send for this app", in the warning colour, and still says why it was held after it was dropped. |
+| `FX-02` | Find the on_reply email from Dec 28, 16:47 UTC (held for the lead assigned to nobody@joinax.com). Then find the one from Dec 27, 04:33 UTC. | The Dec 28 email reads "No sending mailbox: meant to go from nobody@joinax.com, which can't send for this app", in the warning colour, and still says why it was held after it was dropped. The Dec 27 email was dropped before Formelab kept the reason and its mailbox was reconnected since, so it reads "sending mailbox not recorded" and never "from nobody@joinax.com". |
 | `FX-03` | View the list at phone width (390 px, or an iPhone). | Each line wraps; nothing scrolls sideways; the status chip and time stay readable. |
 | `FX-04` | Switch to dark mode and reload. | The "from" text and the "No sending mailbox" warning are readable against the dark background. |
 | `FX-05` | With VoiceOver or NVDA, move through one email row. | The sending mailbox (or "No sending mailbox") is read with the subject and recipient. |
@@ -54,14 +54,14 @@ The test app is `https://agent-crm-cwnb.formelab-staging.app/`, with the phase 3
 
 | ID | Steps | Expected |
 |---|---|---|
-| `FX-09` | In one normal (not private) window, open agent-crm and sign in as qa-agent1. In a second tab of the same window, open `https://formelab-staging.com/login` and sign in as qa-agent2. Go back to agent-crm and reload. | agent-crm now shows qa-agent2 (or asks to sign in), never still qa-agent1. |
+| `FX-09` | In one normal (not private) window, open agent-crm and sign in as qa-agent1. In a second tab of the same window, open `https://formelab-staging.com/auth/login?provider=google` and sign in as qa-agent2. Go back to agent-crm and reload. | agent-crm now shows qa-agent2 (or asks to sign in), never still qa-agent1. |
 | `FX-10` | In agent-crm, choose **Log out** once. | The app shows the sign-in page. Opening `https://app.formelab-staging.com` also asks to sign in. |
 
 ## 6. Interrupted Google sign-in
 
 | ID | Steps | Expected |
 |---|---|---|
-| `FX-11` | In one window, tab A: start **Continue with Google** on the staging login page and stop at Google's account chooser. Tab B: sign in fully with email. Back in tab A, pick the Google account. | Tab A goes back to Google (or straight in), never to a WorkOS page with Microsoft, GitHub or Apple buttons or a link to formelab.ai. |
+| `FX-11` | Signed out, in one normal window. Tab A: open `https://app.formelab-staging.com`, choose **Continue with Google** and stop at Google's account chooser. Tab B: open `https://formelab-staging.com/login` and sign in with email as qa-agent1 until it reaches My apps. Back in tab A, pick the Owner's Google account. Then reload tab B. Run it twice. | Both times tab A ends signed in as the Owner (it may pass through Google again), never as qa-agent1 and never on an "Open the app again" page. After the reload, tab B shows the Owner too. No WorkOS page with Microsoft, GitHub or Apple buttons. |
 
 ## 7. Regression checks
 
@@ -70,10 +70,11 @@ The test app is `https://agent-crm-cwnb.formelab-staging.app/`, with the phase 3
 | `FX-12` | As qa-agent1, open agent-crm with the console open and reload twice. | No red console error. The People section stays hidden. |
 | `FX-13` | As Owner, open agent-crm. | The People section lists everyone, as before. |
 | `FX-14` | As Owner, sign out of `app.formelab-staging.com` with **Log out**, then sign in again with Google. | Signs in normally, back on the dashboard. |
+| `FX-15` | As Owner, on `/connected/gmail`, find a Re: QA lead A email sent from qa-agent1@joinax.com on Dec 27 (qa-agent1 has reconnected since). | It reads "from qa-agent1@joinax.com, which has since been disconnected". If it is held, only **Don't send** is offered, with "Its mailbox isn't connected any more, so it can't be sent. You can drop it." |
 
 ## 8. How to report
 
-When you're done, paste the whole report into the Claude Code chat named **"Multi-user Gmail connector for Formelab"**. That chat built these changes and fixes what the run finds.
+When you're done, paste the whole report into the Claude Code chat named **"8tCe · Multi-user Gmail connector for Formelab"**. That chat built these changes and fixes what the run finds.
 
 ```
 Summary

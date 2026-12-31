@@ -1282,6 +1282,16 @@ describe("Gmail: each person's own mailbox in an app (mailboxes)", () => {
     expect((await post(t.origin, t.b, { action: "disconnect", id: t.ids[t.b]! })).headers.get("location")).toContain("gmail=disconnected");
     expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM gmail_rfc_ids WHERE connection_id = ?").bind(t.ids[t.b]).first("n")).toBe(0);
     expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM gmail_rfc_ids WHERE connection_id = ?").bind(`gone:${t.b}:${t.b}`).first("n")).toBeGreaterThan(0);
+    // The Emails list still names the mailbox an email went from after it is disconnected (FX-02)...
+    await env.DB.prepare("UPDATE outbox SET subject = 'Held for nobody' WHERE id = ?").bind(held!.id).run();
+    const afterPage = await (await call("/app/connected/gmail", { as: t.owner })).text();
+    expect(afterPage).toContain(`from ${t.b}, which has since been disconnected`);
+    expect(afterPage.split("<li>").find((x) => x.includes("Held for nobody"))).toContain(`No sending mailbox: meant to go from ${nobody}`);
+    // ...and an older email with no record of it (no reason kept, mailbox gone) never names the person it was meant for.
+    await env.DB.prepare("UPDATE outbox SET from_mailbox = NULL, error = NULL, connection_id = 'cn_gone' WHERE id = ?").bind(held!.id).run();
+    const oldRow = (await (await call("/app/connected/gmail", { as: t.owner })).text()).split("<li>").find((x) => x.includes("Held for nobody")) ?? "";
+    expect(oldRow).toContain("sending mailbox not recorded");
+    expect(oldRow).not.toContain(`from ${nobody}`);
     expect((await call(`/_api/admin/users/${encodeURIComponent(t.b)}`, { as: OWNER, method: "DELETE" })).status).toBe(200);
     expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM gmail_rfc_ids WHERE connection_id LIKE ?").bind(`gone:${t.b}:%`).first("n")).toBe(0);
   });

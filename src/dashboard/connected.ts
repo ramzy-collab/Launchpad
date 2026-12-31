@@ -604,11 +604,12 @@ ${importRows ? `<h3>Checks and imports</h3><ul class="cx-apps">${importRows}</ul
     no_mailbox: "Only Don't send is possible: it can never go out from another mailbox.",
     someone_else: "It would go out from someone else's mailbox, so only they can send it. You can drop it.",
     live_off: "Sending real emails isn't turned on for your account, so you can only drop it.",
+    disconnected: "Its mailbox isn't connected any more, so it can't be sent. You can drop it.",
   };
   const emailRows = emails
     .map((m) => {
-      const r = m as { id: string; title: string | null; mount_path: string; automation: string; to_email: string; subject: string; body: string | null; status: string; error: string | null; created_at: number; mailbox: string | null; disconnected: boolean; meant_from: string | null; why_not_send: string | null; may_have_gone: boolean };
-      const from = r.disconnected ? `from ${r.mailbox ? e(r.mailbox) : "a mailbox"}, disconnected since` : r.mailbox ? `from ${e(r.mailbox)}` : `<span class="cx-nofrom">No sending mailbox${r.meant_from ? `: meant to go from ${e(r.meant_from)}, which can't send for this app` : ""}</span>`;
+      const r = m as { id: string; title: string | null; mount_path: string; automation: string; to_email: string; subject: string; body: string | null; status: string; error: string | null; created_at: number; mailbox: string | null; disconnected: boolean; unknown: boolean; meant_from: string | null; why_not_send: string | null; may_have_gone: boolean };
+      const from = r.unknown ? `<span class="muted">sending mailbox not recorded</span>` : r.disconnected ? `from ${e(r.mailbox)}, which has since been disconnected` : r.mailbox ? `from ${e(r.mailbox)}` : `<span class="cx-nofrom">No sending mailbox${r.meant_from ? `: meant to go from ${e(r.meant_from)}, which can't send for this app` : ""}</span>`;
       const confirm: [string, string, string] = r.may_have_gone
         ? ["Send it anyway?", "Formelab couldn't tell if it went out. Check your Sent folder first: sending again may make a duplicate.", "Send anyway"]
         : ["Send it anyway?", `It goes out from ${r.mailbox ?? "your mailbox"} on the next check.`, "Send anyway"];

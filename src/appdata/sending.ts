@@ -158,8 +158,8 @@ export async function queueEmails(r: Run, action: string, list: { e: EmailEffect
     const blocked = out ? "Opted out" : setting?.mode === "live" && !live ? "Not sent: sending real emails is turned off" : null;
     const at = now();
     await r.env.DB.prepare(
-      `INSERT OR IGNORE INTO outbox (id, site_id, connection_id, automation, run_id, once_key, to_email, subject, body, thread_id, in_reply_to, refs, send_id, status, created_at, updated_at, error)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL, NULL, ?11, ?12, ?13, ?13, ?14)`,
+      `INSERT OR IGNORE INTO outbox (id, site_id, connection_id, automation, run_id, once_key, to_email, subject, body, thread_id, in_reply_to, refs, send_id, status, created_at, updated_at, error, from_mailbox)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL, NULL, ?11, ?12, ?13, ?13, ?14, ?15)`,
     )
       .bind(
         randomId("ob_"),
@@ -176,6 +176,7 @@ export async function queueEmails(r: Run, action: string, list: { e: EmailEffect
         out ? "cancelled" : live ? "pending" : "dry_run",
         at,
         blocked,
+        conn!.account_email,
       )
       .run();
   }

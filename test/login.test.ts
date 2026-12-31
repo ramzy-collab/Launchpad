@@ -155,18 +155,44 @@ describe("login page and WorkOS redirect", () => {
     expect(safeReturn("/app/shared?a=1#b")).toBe("/app/shared?a=1#b");
   });
 
-  it("rejects a callback whose state doesn't match the cookie", async () => {
+  it("never uses a code whose state doesn't match the cookie: it restarts once, then stops", async () => {
     mockWorkos("x@example.com");
     const start = await w("/auth/login");
     const res = await w("/auth/callback?code=c&state=wrong", { headers: { cookie: cookieFrom(start, "__Host-fl_login")! } });
-    expect(res.status).toBe(400);
-    expect(await res.text()).toContain('<a href="/login">Log in again</a>');
+    expect(res.headers.get("location")).toBe("/login?return=%2Fapp");
     expect(authenticated).toHaveLength(0);
-    // Already signed in from another tab: straight on, still without using the code.
+    // A restarted one that still doesn't match: a message with a way back, still without using the code.
+    const again = await w("/auth/callback?code=c&state=wrong-r", { headers: { cookie: cookieFrom(start, "__Host-fl_login")! } });
+    expect(again.status).toBe(400);
+    expect(await again.text()).toContain('<a href="/login">Log in again</a>');
+    expect(authenticated).toHaveLength(0);
+    // Nothing to redeem while signed in (another tab finished): straight on.
     const session = cookieFrom(await signInRaw("x@example.com", "/app", "https://example.com"), "__Host-fl_session")!;
-    const on = await w("/auth/callback?code=c&state=wrong", { headers: { cookie: `${cookieFrom(start, "__Host-fl_login")!}; ${session}` } });
+    const on = await w("/auth/callback?state=wrong-r", { headers: { cookie: `${cookieFrom(start, "__Host-fl_login")!}; ${session}` } });
     expect(on.status).toBe(302);
     expect(authenticated).toHaveLength(1);
+  });
+
+  it("a Google sign-in that returns after another person signed in from another tab signs in the account picked, not the other one (FX-11)", async () => {
+    const picked = `picked-${uniq()}@example.com`, other = `other-${uniq()}@example.com`;
+    // Tab B has signed in as other; tab A's Google sign-in comes back with a state another sign-in replaced.
+    const bCookie = (await signIn(other)).cookie;
+    authenticated = [];
+    const tabA = await w("/auth/login?provider=google");
+    const stateA = new URL(tabA.headers.get("location")!).searchParams.get("state")!;
+    const replaced = await w("/auth/login?provider=google");
+    mockWorkos(picked);
+    const back = await w(`/auth/callback?code=fromgoogle&state=${stateA}`, { headers: { cookie: `${cookieFrom(replaced, "__Host-fl_login")}; ${bCookie}` } });
+    // Not straight on as other: the same Google sign-in again, which returns the account picked.
+    expect(back.headers.get("location")).toBe("/auth/login?again=1&provider=google&return=%2Fapp");
+    expect(authenticated).toHaveLength(0);
+    const restart = await w(back.headers.get("location")!, { headers: { cookie: bCookie } });
+    const state = new URL(restart.headers.get("location")!).searchParams.get("state")!;
+    const done = await w(`/auth/callback?code=again&state=${state}`, { headers: { cookie: `${cookieFrom(restart, "__Host-fl_login")}; ${bCookie}` } });
+    expect(cookieFrom(done, "__Host-fl_session")).toBeTruthy();
+    const sessions = (email: string) => env.DB.prepare("SELECT COUNT(*) AS n FROM sessions WHERE email = ?").bind(email).first("n");
+    expect(await sessions(picked)).toBeGreaterThan(0);
+    expect(await sessions(other)).toBe(0);
   });
 
   it("restarts a sign-in begun on WorkOS's own pages (no state) instead of failing, without using its code", async () => {
@@ -566,13 +592,18 @@ describe("app hosts get their own session", () => {
     const first = await w(`${app}/`);
     const handoff = await w(first.headers.get("location")!, { headers: { cookie: attackerCookie } });
     const link = handoff.headers.get("location")!;
-    // The other browser has no nonce cookie (or its own): no sign-in, and the code is spent.
+    // The other browser has no nonce cookie (or its own): no sign-in with the link, and the code is spent.
+    // It starts its own hand-off instead, which only ever picks up its own sign-in (here, none: log in).
     const theirs = await w(`${app}/`); // the victim's browser started a sign-in of its own at some point
     for (const cookie of [undefined, cookieFrom(theirs, "__Host-fl_handoff")!]) {
-      const res = await w(link, { headers: cookie ? { cookie } : {} });
-      expect(res.status).toBe(400);
+      const minted = (await w((await w(`${app}/`)).headers.get("location")!, { headers: { cookie: attackerCookie } })).headers.get("location")!;
+      const res = await w(minted, { headers: cookie ? { cookie } : {} });
       expect(cookieFrom(res, "__Host-fl_session")).toBeNull();
+      expect(res.headers.get("location")).toContain("https://example.com/auth/app?return=");
+      const own = await w(res.headers.get("location")!);
+      expect(own.headers.get("location")).toContain("/login");
     }
+    await w(link); // spent by any visit, even one that can't sign in
     expect(await (await w(link, { headers: { cookie: cookieFrom(first, "__Host-fl_handoff")! } })).text()).toContain("already used");
 
     // A code minted without a nonce (a sign-in started on DOMAIN) never signs anyone in at the callback:
@@ -653,6 +684,44 @@ describe("app hosts get their own session", () => {
     expect(out.status).toBe(200);
     expect(await sessions(b)).toBe(0);
     expect((await w(`${app}/`, { headers: { cookie: bApp } })).status).toBe(302);
+  });
+
+  it("an app sign-in whose hand-off another tab replaced or finished starts again in this browser instead of stopping (FX-11)", async () => {
+    const ns = uniq();
+    const friend = `ns-${uniq()}@example.com`;
+    await publishHtml(OWNER, ns, "app", PAGE("hello friend"), { allowed_emails: friend });
+    const app = await appAt(ns, "app");
+    const { cookie } = await signIn(friend);
+    // Tab A starts a hand-off; tab B starts another and finishes it, which clears the nonce cookie.
+    const tabA = await w(`${app}/page`);
+    await hostCookie(cookie, app);
+    const codeA = (await w(tabA.headers.get("location")!, { headers: { cookie } })).headers.get("location")!;
+    const back = await w(codeA);
+    // Never signed in with tab A's code, but not a dead end: a fresh hand-off from this browser.
+    expect(cookieFrom(back, "__Host-fl_session")).toBeNull();
+    expect(back.headers.get("location")).toContain("/auth/app?return=");
+    const fresh = cookieFrom(back, "__Host-fl_handoff")!;
+    const code = (await w(back.headers.get("location")!, { headers: { cookie } })).headers.get("location")!;
+    const cb = await w(code, { headers: { cookie: fresh } });
+    expect(cb.headers.get("location")).toBe("/page");
+    expect((await w(`${app}/`, { headers: { cookie: cookieFrom(cb, "__Host-fl_session")! } })).status).toBe(200);
+    // A replaced nonce restarts the same way.
+    const tabC = await w(`${app}/page`);
+    const nonceD = cookieFrom(await w(`${app}/other`), "__Host-fl_handoff")!;
+    const codeC = (await w(tabC.headers.get("location")!, { headers: { cookie } })).headers.get("location")!;
+    expect((await w(codeC, { headers: { cookie: nonceD } })).headers.get("location")).toContain("/auth/app?return=");
+    // A return address that only becomes another host once resolved stays on the app.
+    const tabE = await w(`${app}/page`);
+    const codeE = new URL((await w(tabE.headers.get("location")!, { headers: { cookie } })).headers.get("location")!);
+    codeE.searchParams.set("return", "/%2e//evil.example/x");
+    const sneaky = await w(codeE.toString(), { headers: { cookie: cookieFrom(tabE, "__Host-fl_handoff")! } });
+    expect(cookieFrom(sneaky, "__Host-fl_session")).toBeTruthy();
+    expect(sneaky.headers.get("location")).not.toMatch(/^\/\//);
+    // Only once: a browser that keeps losing the cookie gets a message with a way back, not a loop.
+    const again = await w(back.headers.get("location")!, { headers: { cookie } });
+    const page = await w(again.headers.get("location")!);
+    expect(page.status).toBe(400);
+    expect(await page.text()).toContain('<a href="/page">Open the app again</a>');
   });
 
   it("only hands sessions to Formelab's own hosts", async () => {

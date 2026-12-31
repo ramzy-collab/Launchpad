@@ -802,10 +802,10 @@ async function execute(s: Session, run: RunRow): Promise<Outcome> {
       // ids belong to one mailbox: from another mailbox the reply threads by its headers alone.
       const same = !from || from.conn.id === conn.id;
       await env.DB.prepare(
-        `INSERT OR IGNORE INTO outbox (id, site_id, connection_id, automation, run_id, once_key, to_email, subject, body, thread_id, in_reply_to, refs, send_id, status, created_at, updated_at, error, conversation, send_as, send_as_field)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?15, ?16, ?17, ?18, ?19)`,
+        `INSERT OR IGNORE INTO outbox (id, site_id, connection_id, automation, run_id, once_key, to_email, subject, body, thread_id, in_reply_to, refs, send_id, status, created_at, updated_at, error, conversation, send_as, send_as_field, from_mailbox)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?15, ?16, ?17, ?18, ?19, ?20)`,
       )
-        .bind(randomId("ob_"), site.id, from?.conn.id ?? conn.id, name, run.id, `${name}:${render(r.once_per, conversation ? vars : { ...vars, conversation: `none:${mail.id}` })}`.slice(0, 300), to, subject.slice(0, 500), render(r.body, vars), same ? mail.threadId : null, mail.messageId || null, mail.references || null, randomId("fs_", 24), status, at, error, conversation, field ? sendAs : null, field)
+        .bind(randomId("ob_"), site.id, from?.conn.id ?? conn.id, name, run.id, `${name}:${render(r.once_per, conversation ? vars : { ...vars, conversation: `none:${mail.id}` })}`.slice(0, 300), to, subject.slice(0, 500), render(r.body, vars), same ? mail.threadId : null, mail.messageId || null, mail.references || null, randomId("fs_", 24), status, at, error, conversation, field ? sendAs : null, field, from?.conn.account_email ?? "")
         .run();
     });
   }
@@ -1062,10 +1062,10 @@ export async function manualSend(env: Env, site: SiteRow, user: User, who: Who, 
   const id = randomId("ob_");
   const at = now();
   const inserted = await env.DB.prepare(
-    `INSERT OR IGNORE INTO outbox (id, site_id, connection_id, automation, run_id, once_key, to_email, recipients, subject, body, thread_id, send_id, status, created_at, updated_at, conversation)
-     VALUES (?1, ?2, ?3, ?4, '', ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13, ?14)`,
+    `INSERT OR IGNORE INTO outbox (id, site_id, connection_id, automation, run_id, once_key, to_email, recipients, subject, body, thread_id, send_id, status, created_at, updated_at, conversation, from_mailbox)
+     VALUES (?1, ?2, ?3, ?4, '', ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13, ?14, ?15)`,
   )
-    .bind(id, site.id, conn.id, MANUAL, `${MANUAL}:${key}`, to[0], JSON.stringify({ to, cc, bcc }), subject, message, thread, randomId("fs_", 24), live ? "pending" : "dry_run", at, conversation)
+    .bind(id, site.id, conn.id, MANUAL, `${MANUAL}:${key}`, to[0], JSON.stringify({ to, cc, bcc }), subject, message, thread, randomId("fs_", 24), live ? "pending" : "dry_run", at, conversation, conn.account_email)
     .run();
   const first = !!inserted.meta.changes;
   if (first && live) {
@@ -1366,25 +1366,26 @@ export async function listRuns(env: Env, user: User) {
 export async function listOutbox(env: Env, user: User) {
   const { results } = await env.DB.prepare(
     `SELECT o.id, o.site_id, s.title, s.mount_path, o.automation, o.to_email, o.subject, o.body, o.status, o.error, o.created_at, o.updated_at,
-            c.account_email AS mailbox, c.owner_email AS sender, o.send_as, o.checks
+            c.account_email AS mailbox, c.owner_email AS sender, o.send_as, o.checks, o.from_mailbox
        FROM outbox o JOIN sites s ON s.id = o.site_id LEFT JOIN connections c ON c.id = o.connection_id WHERE s.owner_email = ? ORDER BY o.created_at DESC LIMIT 50`,
   )
     .bind(user.email)
-    .all<{ mailbox: string | null; sender: string | null; send_as: string | null; checks: number; error: string | null }>();
+    .all<{ mailbox: string | null; sender: string | null; send_as: string | null; checks: number; error: string | null; from_mailbox: string | null }>();
   const live = await flagOnForOwner(env, "gmail_live_send", user.email);
   return {
-    emails: results.map(({ sender, send_as, checks, ...r }) => {
-      // An assignee reply with no mailbox to go from has none: the row's mailbox is only where the email came in.
-      // A mailbox disconnected since leaves no connection row: only an email made with no mailbox says "Not sent: …".
-      const gone = sender === null && !r.error?.startsWith("Not sent: ");
-      const noMailbox = !gone && !!send_as && send_as !== sender;
+    emails: results.map(({ sender, send_as, checks, from_mailbox, ...r }) => {
+      // from_mailbox is recorded when the email is made ('' for none, such as an assignee reply with no mailbox).
+      // Older emails without it: the connection's mailbox while it lasts, and unknown once it's gone.
+      const noMailbox = from_mailbox !== null ? from_mailbox === "" : !!sender && !!send_as && send_as !== sender;
+      const mailbox = noMailbox ? null : (from_mailbox ?? r.mailbox);
       return {
         ...r,
-        mailbox: noMailbox ? null : gone ? send_as : r.mailbox,
-        disconnected: gone,
+        mailbox,
+        disconnected: !noMailbox && !!mailbox && sender === null,
+        unknown: !noMailbox && !mailbox,
         meant_from: noMailbox ? send_as : null,
         // The same checks resolveEmail makes, so the page offers Send anyway only where it would work.
-        why_not_send: noMailbox ? "no_mailbox" : sender !== user.email ? "someone_else" : !live ? "live_off" : null,
+        why_not_send: noMailbox ? "no_mailbox" : sender === null ? "disconnected" : sender !== user.email ? "someone_else" : !live ? "live_off" : null,
         may_have_gone: checks > 0,
       };
     }),
