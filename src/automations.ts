@@ -1213,12 +1213,12 @@ export async function gmailOverview(env: Env, user: User) {
       automations: [
         ...Object.entries(automations).map(([name, a]) => {
           const st = settings.find((x) => x.site_id === site.id && x.name === name);
-          return { name, on: a.on as string, labels: !!a.match?.labels, replies: !!a.reply, mode: st?.mode ?? "dry_run", paused: !!st?.paused, failures: st?.failures ?? 0 };
+          return { name, on: a.on as string, labels: !!a.match?.labels, replies: !!a.reply, assignee: a.reply ? assigneeField(a.reply.from) : null, mode: st?.mode ?? "dry_run", paused: !!st?.paused, failures: st?.failures ?? 0 };
         }),
         // Actions that email (scheduled jobs spec, section 5): dry run until the owner turns each live.
         ...sending.map((name) => {
           const st = settings.find((x) => x.site_id === site.id && x.name === `action:${name}`);
-          return { name: `action:${name}`, on: "action", labels: false, replies: true, mode: st?.mode ?? "dry_run", paused: false, failures: 0 };
+          return { name: `action:${name}`, on: "action", labels: false, replies: true, assignee: null, mode: st?.mode ?? "dry_run", paused: false, failures: 0 };
         }),
       ],
     });
