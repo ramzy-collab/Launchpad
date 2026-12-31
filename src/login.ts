@@ -43,6 +43,7 @@ import { base32, escapeHtml, normEmail, randomBytes } from "./util";
 export const WORKOS_API = "https://api.workos.com";
 const STATE_COOKIE = "__Host-fl_login";
 const RESTARTED = "-r";
+const AGAIN = "fl_again";
 
 export const workosEnabled = (env: Env) => !!(env.WORKOS_CLIENT_ID && env.WORKOS_API_KEY);
 
@@ -462,7 +463,11 @@ export async function appCallback(c: Context<AppEnv>): Promise<Response> {
   const kind = hostKind(url.hostname, c.env);
   if (kind !== "app" && kind !== "apps") return notFoundPage();
   const ttl = kind === "app" ? APEX_SESSION_TTL_MS : APP_SESSION_TTL_MS;
-  const returnTo = safeReturn(c.req.query("return"), "/");
+  // AGAIN marks a hand-off this callback restarted, so a browser that drops cookies stops instead of looping.
+  const ret = new URL(safeReturn(c.req.query("return"), "/"), url.origin);
+  const again = ret.searchParams.has(AGAIN);
+  ret.searchParams.delete(AGAIN);
+  const returnTo = ret.pathname + ret.search + ret.hash;
   const result = await redeemAppCode(c.env, c.req.query("code") ?? "", url.hostname, readCookie(c.req.raw, HANDOFF_COOKIE), ttl);
   if (result.ok) {
     const headers = new Headers({ location: returnTo, "cache-control": "no-store" });
@@ -473,9 +478,12 @@ export async function appCallback(c: Context<AppEnv>): Promise<Response> {
   // A sign-in started on DOMAIN (no nonce yet): start again from here, so the code is tied to this browser.
   if (result.reason === "unbound") return handoffStart(c, new URL(returnTo, url.origin).toString());
   if (result.reason === "other_browser") {
-    // Never sign in with it. When this browser has a nonce, another tab's sign-in replaced it: pick up
-    // this browser's own sign-in afresh, which can't be the link maker's (finding N5 holds).
-    if (readCookie(c.req.raw, HANDOFF_COOKIE)) return handoffStart(c, new URL(returnTo, url.origin).toString());
+    // Never sign in with it. Usually another tab's sign-in replaced or used up this browser's nonce:
+    // pick up this browser's own sign-in afresh, once. That can't be the link maker's (finding N5 holds).
+    if (!again) {
+      ret.searchParams.set(AGAIN, "1");
+      return handoffStart(c, ret.toString());
+    }
     return plainPage(400, "Open the app again", "This sign-in link was made for another browser, so it can't sign you in here.", `<p><a href="${escapeHtml(returnTo)}">Open the app again</a></p>`);
   }
   return plainPage(400, "Sign-in expired", "This link was already used or took too long. Open the app again.");

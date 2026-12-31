@@ -592,13 +592,18 @@ describe("app hosts get their own session", () => {
     const first = await w(`${app}/`);
     const handoff = await w(first.headers.get("location")!, { headers: { cookie: attackerCookie } });
     const link = handoff.headers.get("location")!;
-    // The other browser has no nonce cookie (or its own): no sign-in, and the code is spent.
+    // The other browser has no nonce cookie (or its own): no sign-in with the link, and the code is spent.
+    // It starts its own hand-off instead, which only ever picks up its own sign-in (here, none: log in).
     const theirs = await w(`${app}/`); // the victim's browser started a sign-in of its own at some point
     for (const cookie of [undefined, cookieFrom(theirs, "__Host-fl_handoff")!]) {
-      const res = await w(link, { headers: cookie ? { cookie } : {} });
-      expect(res.status).toBe(400);
+      const minted = (await w((await w(`${app}/`)).headers.get("location")!, { headers: { cookie: attackerCookie } })).headers.get("location")!;
+      const res = await w(minted, { headers: cookie ? { cookie } : {} });
       expect(cookieFrom(res, "__Host-fl_session")).toBeNull();
+      expect(res.headers.get("location")).toContain("https://example.com/auth/app?return=");
+      const own = await w(res.headers.get("location")!);
+      expect(own.headers.get("location")).toContain("/login");
     }
+    await w(link); // spent by any visit, even one that can't sign in
     expect(await (await w(link, { headers: { cookie: cookieFrom(first, "__Host-fl_handoff")! } })).text()).toContain("already used");
 
     // A code minted without a nonce (a sign-in started on DOMAIN) never signs anyone in at the callback:
@@ -681,18 +686,17 @@ describe("app hosts get their own session", () => {
     expect((await w(`${app}/`, { headers: { cookie: bApp } })).status).toBe(302);
   });
 
-  it("an app sign-in whose hand-off another tab replaced starts again in this browser instead of stopping (FX-11)", async () => {
+  it("an app sign-in whose hand-off another tab replaced or finished starts again in this browser instead of stopping (FX-11)", async () => {
     const ns = uniq();
     const friend = `ns-${uniq()}@example.com`;
     await publishHtml(OWNER, ns, "app", PAGE("hello friend"), { allowed_emails: friend });
     const app = await appAt(ns, "app");
     const { cookie } = await signIn(friend);
-    // Tab A starts a hand-off; tab B starts another, which replaces the nonce cookie.
+    // Tab A starts a hand-off; tab B starts another and finishes it, which clears the nonce cookie.
     const tabA = await w(`${app}/page`);
-    const tabB = await w(`${app}/other`);
-    const nonceB = cookieFrom(tabB, "__Host-fl_handoff")!;
+    await hostCookie(cookie, app);
     const codeA = (await w(tabA.headers.get("location")!, { headers: { cookie } })).headers.get("location")!;
-    const back = await w(codeA, { headers: { cookie: nonceB } });
+    const back = await w(codeA);
     // Never signed in with tab A's code, but not a dead end: a fresh hand-off from this browser.
     expect(cookieFrom(back, "__Host-fl_session")).toBeNull();
     expect(back.headers.get("location")).toContain("/auth/app?return=");
@@ -701,9 +705,14 @@ describe("app hosts get their own session", () => {
     const cb = await w(code, { headers: { cookie: fresh } });
     expect(cb.headers.get("location")).toBe("/page");
     expect((await w(`${app}/`, { headers: { cookie: cookieFrom(cb, "__Host-fl_session")! } })).status).toBe(200);
-    // Without a nonce at all (someone else's link): a message with a way back.
-    const codeC = (await w((await w(`${app}/page`)).headers.get("location")!, { headers: { cookie } })).headers.get("location")!;
-    const page = await w(codeC);
+    // A replaced nonce restarts the same way.
+    const tabC = await w(`${app}/page`);
+    const nonceD = cookieFrom(await w(`${app}/other`), "__Host-fl_handoff")!;
+    const codeC = (await w(tabC.headers.get("location")!, { headers: { cookie } })).headers.get("location")!;
+    expect((await w(codeC, { headers: { cookie: nonceD } })).headers.get("location")).toContain("/auth/app?return=");
+    // Only once: a browser that keeps losing the cookie gets a message with a way back, not a loop.
+    const again = await w(back.headers.get("location")!, { headers: { cookie } });
+    const page = await w(again.headers.get("location")!);
     expect(page.status).toBe(400);
     expect(await page.text()).toContain('<a href="/page">Open the app again</a>');
   });
