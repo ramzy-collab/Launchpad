@@ -1,0 +1,626 @@
+{
+  "tables": {
+    "leads": {
+      "columns": {
+        "thread": {
+          "type": "text",
+          "max": 64,
+          "unique": true,
+          "source": "gmail"
+        },
+        "name": {
+          "type": "text",
+          "max": 200,
+          "source": "gmail"
+        },
+        "email": {
+          "type": "email",
+          "source": "gmail"
+        },
+        "phone": {
+          "type": "text",
+          "max": 60,
+          "source": "gmail"
+        },
+        "subject": {
+          "type": "text",
+          "max": 500,
+          "source": "gmail"
+        },
+        "property_text": {
+          "type": "text",
+          "max": 500,
+          "source": "gmail"
+        },
+        "mailbox": {
+          "type": "email"
+        },
+        "source": {
+          "type": "text",
+          "max": 40
+        },
+        "needs_reply": {
+          "type": "boolean",
+          "default": true
+        },
+        "last_message_at": {
+          "type": "timestamp"
+        }
+      },
+      "access": {}
+    },
+    "messages": {
+      "columns": {
+        "message_id": {
+          "type": "text",
+          "max": 64,
+          "unique": true,
+          "source": "gmail"
+        },
+        "thread": {
+          "type": "text",
+          "max": 64,
+          "source": "gmail"
+        },
+        "direction": {
+          "type": "text",
+          "enum": [
+            "in",
+            "out"
+          ]
+        },
+        "from_name": {
+          "type": "text",
+          "max": 200,
+          "source": "gmail"
+        },
+        "from_email": {
+          "type": "email",
+          "source": "gmail"
+        },
+        "body": {
+          "type": "text",
+          "max": 64000,
+          "source": "gmail"
+        },
+        "sent_at": {
+          "type": "timestamp"
+        }
+      },
+      "access": {}
+    }
+  },
+  "actions": {
+    "record_new_lead": {
+      "description": "Save a new inquiry from email.",
+      "input": {
+        "thread": {
+          "type": "text",
+          "max": 64,
+          "source": "gmail",
+          "required": true
+        },
+        "message_id": {
+          "type": "text",
+          "max": 64,
+          "source": "gmail",
+          "required": true
+        },
+        "from_name": {
+          "type": "text",
+          "max": 200,
+          "source": "gmail"
+        },
+        "from_email": {
+          "type": "email",
+          "source": "gmail"
+        },
+        "body": {
+          "type": "text",
+          "max": 64000,
+          "source": "gmail"
+        },
+        "sent_at": {
+          "type": "timestamp"
+        },
+        "name": {
+          "type": "text",
+          "max": 200,
+          "source": "gmail"
+        },
+        "email": {
+          "type": "email",
+          "source": "gmail"
+        },
+        "phone": {
+          "type": "text",
+          "max": 60,
+          "source": "gmail"
+        },
+        "subject": {
+          "type": "text",
+          "max": 500,
+          "source": "gmail"
+        },
+        "property_text": {
+          "type": "text",
+          "max": 500,
+          "source": "gmail"
+        },
+        "mailbox": {
+          "type": "email"
+        },
+        "source": {
+          "type": "text",
+          "max": 40
+        }
+      },
+      "roles": {
+        "system": "all"
+      },
+      "do": [
+        {
+          "upsert": "leads",
+          "on": "thread",
+          "values": {
+            "thread": "{{input.thread}}",
+            "name": "{{input.name}}",
+            "email": "{{input.email}}",
+            "phone": "{{input.phone}}",
+            "subject": "{{input.subject}}",
+            "property_text": "{{input.property_text}}",
+            "mailbox": "{{input.mailbox}}",
+            "source": "{{input.source}}",
+            "needs_reply": true,
+            "last_message_at": "{{input.sent_at}}"
+          }
+        },
+        {
+          "upsert": "messages",
+          "on": "message_id",
+          "values": {
+            "message_id": "{{input.message_id}}",
+            "thread": "{{input.thread}}",
+            "from_name": "{{input.from_name}}",
+            "from_email": "{{input.from_email}}",
+            "body": "{{input.body}}",
+            "sent_at": "{{input.sent_at}}",
+            "direction": "in"
+          }
+        }
+      ]
+    },
+    "record_reply": {
+      "description": "Save a lead's later email.",
+      "input": {
+        "thread": {
+          "type": "text",
+          "max": 64,
+          "source": "gmail",
+          "required": true
+        },
+        "message_id": {
+          "type": "text",
+          "max": 64,
+          "source": "gmail",
+          "required": true
+        },
+        "from_name": {
+          "type": "text",
+          "max": 200,
+          "source": "gmail"
+        },
+        "from_email": {
+          "type": "email",
+          "source": "gmail"
+        },
+        "body": {
+          "type": "text",
+          "max": 64000,
+          "source": "gmail"
+        },
+        "sent_at": {
+          "type": "timestamp"
+        },
+        "mailbox": {
+          "type": "email"
+        }
+      },
+      "roles": {
+        "system": "all"
+      },
+      "do": [
+        {
+          "upsert": "leads",
+          "on": "thread",
+          "values": {
+            "thread": "{{input.thread}}",
+            "mailbox": "{{input.mailbox}}",
+            "needs_reply": true,
+            "last_message_at": "{{input.sent_at}}"
+          }
+        },
+        {
+          "upsert": "messages",
+          "on": "message_id",
+          "values": {
+            "message_id": "{{input.message_id}}",
+            "thread": "{{input.thread}}",
+            "from_name": "{{input.from_name}}",
+            "from_email": "{{input.from_email}}",
+            "body": "{{input.body}}",
+            "sent_at": "{{input.sent_at}}",
+            "direction": "in"
+          }
+        }
+      ]
+    },
+    "record_sent": {
+      "description": "Save an email we sent to a lead.",
+      "input": {
+        "thread": {
+          "type": "text",
+          "max": 64,
+          "source": "gmail",
+          "required": true
+        },
+        "message_id": {
+          "type": "text",
+          "max": 64,
+          "source": "gmail",
+          "required": true
+        },
+        "from_name": {
+          "type": "text",
+          "max": 200,
+          "source": "gmail"
+        },
+        "from_email": {
+          "type": "email",
+          "source": "gmail"
+        },
+        "body": {
+          "type": "text",
+          "max": 64000,
+          "source": "gmail"
+        },
+        "sent_at": {
+          "type": "timestamp"
+        }
+      },
+      "roles": {
+        "system": "all"
+      },
+      "do": [
+        {
+          "upsert": "leads",
+          "on": "thread",
+          "values": {
+            "thread": "{{input.thread}}",
+            "needs_reply": false,
+            "last_message_at": "{{input.sent_at}}"
+          }
+        },
+        {
+          "upsert": "messages",
+          "on": "message_id",
+          "values": {
+            "message_id": "{{input.message_id}}",
+            "thread": "{{input.thread}}",
+            "from_name": "{{input.from_name}}",
+            "from_email": "{{input.from_email}}",
+            "body": "{{input.body}}",
+            "sent_at": "{{input.sent_at}}",
+            "direction": "out"
+          }
+        }
+      ]
+    }
+  },
+  "automations": {
+    "zillow_rentals": {
+      "on": "gmail.message",
+      "match": {
+        "from": "(?:^|<)info@joinax\\.com>?$",
+        "subject": "^.+ is requesting information about [0-9]",
+        "body": "(?:Zillow|would like to schedule a tour)"
+      },
+      "extract": {
+        "name": {
+          "in": "reply_to_name",
+          "pattern": "(.+)"
+        },
+        "email": {
+          "in": "reply_to_email",
+          "pattern": "^((?!(?:no|do-?not)-?reply).+)$"
+        },
+        "property": {
+          "in": "subject",
+          "pattern": "information about (.+)$"
+        }
+      },
+      "action": {
+        "name": "record_new_lead",
+        "input": {
+          "source": "Zillow",
+          "thread": "{{message.thread_id}}",
+          "message_id": "{{message.id}}",
+          "from_name": "{{message.from_name}}",
+          "from_email": "{{message.from_email}}",
+          "body": "{{message.body}}",
+          "sent_at": "{{message.internal_date}}",
+          "mailbox": "{{mailbox}}",
+          "subject": "{{message.subject}}",
+          "name": "{{name}}",
+          "email": "{{email}}",
+          "property_text": "{{property}}"
+        }
+      },
+      "notify": {
+        "title": "New inquiry · Zillow"
+      }
+    },
+    "apartments_lead": {
+      "on": "gmail.message",
+      "match": {
+        "from": "(?:^|<)info@joinax\\.com>?$",
+        "subject": "^You['’]ve received a new lead!$",
+        "body": "new lead for the following property:"
+      },
+      "extract": {
+        "email": {
+          "in": "reply_to_email",
+          "pattern": "^((?!(?:no|do-?not)-?reply).+)$"
+        },
+        "property": "following property:\\s*([^\\r\\n<>]+)"
+      },
+      "action": {
+        "name": "record_new_lead",
+        "input": {
+          "source": "Apartments.com",
+          "thread": "{{message.thread_id}}",
+          "message_id": "{{message.id}}",
+          "from_name": "{{message.from_name}}",
+          "from_email": "{{message.from_email}}",
+          "body": "{{message.body}}",
+          "sent_at": "{{message.internal_date}}",
+          "mailbox": "{{mailbox}}",
+          "subject": "{{message.subject}}",
+          "name": "{{message.reply_to_name}}",
+          "email": "{{email}}",
+          "property_text": "{{property}}"
+        }
+      },
+      "notify": {
+        "title": "New inquiry · Apartments.com"
+      }
+    },
+    "you_got_listings": {
+      "on": "gmail.message",
+      "match": {
+        "from": "(?:^|<)info@joinax\\.com>?$",
+        "subject": "^New Lead Inquiry from .+ for .+",
+        "body": "lead inquiry from You\\s*Got\\s*Listings"
+      },
+      "extract": {
+        "name": "Name:[ \\t]*([^\\r\\n]+)",
+        "email": "Email:[ \\t]*([a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,})",
+        "phone": "Phone:[ \\t]*([0-9()+. -]{7,30})",
+        "property": "Address:[ \\t]*([^\\r\\n<>]+)"
+      },
+      "action": {
+        "name": "record_new_lead",
+        "input": {
+          "source": "You Got Listings",
+          "thread": "{{message.thread_id}}",
+          "message_id": "{{message.id}}",
+          "from_name": "{{message.from_name}}",
+          "from_email": "{{message.from_email}}",
+          "body": "{{message.body}}",
+          "sent_at": "{{message.internal_date}}",
+          "mailbox": "{{mailbox}}",
+          "subject": "{{message.subject}}",
+          "name": "{{name}}",
+          "email": "{{email}}",
+          "phone": "{{phone}}",
+          "property_text": "{{property}}"
+        }
+      },
+      "notify": {
+        "title": "New inquiry · You Got Listings"
+      }
+    },
+    "realtor_lead": {
+      "on": "gmail.message",
+      "match": {
+        "from": "(?:^|<)leads@email\\.realtor\\.com>?$",
+        "subject": "^New realtor\\.com lead - .+",
+        "body": "New lead from realtor\\.com"
+      },
+      "extract": {
+        "name": {
+          "in": "subject",
+          "pattern": "lead - (.+)$"
+        },
+        "phone": "([0-9]{3}-[0-9]{3}-[0-9]{4})",
+        "email": "[0-9]{3}-[0-9]{3}-[0-9]{4}\\s*([a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,})",
+        "property": "interested in\\s+([0-9][^<>]{2,100}?[0-9]{5})"
+      },
+      "action": {
+        "name": "record_new_lead",
+        "input": {
+          "source": "Realtor.com",
+          "thread": "{{message.thread_id}}",
+          "message_id": "{{message.id}}",
+          "from_name": "{{message.from_name}}",
+          "from_email": "{{message.from_email}}",
+          "body": "{{message.body}}",
+          "sent_at": "{{message.internal_date}}",
+          "mailbox": "{{mailbox}}",
+          "subject": "{{message.subject}}",
+          "name": "{{name}}",
+          "email": "{{email}}",
+          "phone": "{{phone}}",
+          "property_text": "{{property}}"
+        }
+      },
+      "notify": {
+        "title": "New inquiry · Realtor.com"
+      }
+    },
+    "rent_com": {
+      "on": "gmail.message",
+      "match": {
+        "from": "(?:^|<)mail@e\\.rent\\.com>?$",
+        "subject": " is interested in .+",
+        "body": "About this lead"
+      },
+      "extract": {
+        "name": {
+          "in": "subject",
+          "pattern": "^\\s*(.+?)\\s+is interested in "
+        },
+        "email": "Email:\\s*([a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,})",
+        "phone": "Phone:\\s*([0-9()+. -]{7,30})",
+        "property": "Property:\\s*([^\\r\\n<>]+)"
+      },
+      "action": {
+        "name": "record_new_lead",
+        "input": {
+          "source": "Rent.com",
+          "thread": "{{message.thread_id}}",
+          "message_id": "{{message.id}}",
+          "from_name": "{{message.from_name}}",
+          "from_email": "{{message.from_email}}",
+          "body": "{{message.body}}",
+          "sent_at": "{{message.internal_date}}",
+          "mailbox": "{{mailbox}}",
+          "subject": "{{message.subject}}",
+          "name": "{{name}}",
+          "email": "{{email}}",
+          "phone": "{{phone}}",
+          "property_text": "{{property}}"
+        }
+      },
+      "notify": {
+        "title": "New inquiry · Rent.com"
+      }
+    },
+    "broker_lead": {
+      "on": "gmail.message",
+      "match": {
+        "labels": "^Lead$",
+        "body": "\\b(?:(?:my|a|our) clients?|broker fee|co-?brok|no fee is offered|salesperson|real estate (?:agent|professional)|realtor)\\b"
+      },
+      "unless": {
+        "labels": "^Recruitment$",
+        "from": "(?:no|do-?not)-?reply",
+        "reply_to_email": "(?:no|do-?not)-?reply"
+      },
+      "extract": {
+        "name": {
+          "in": "from",
+          "pattern": "^[\"']*(.+?)[\"']*(?: via [^<]*)?\\s*<"
+        },
+        "phone": "(\\(?[0-9]{3}\\)?[ .-][0-9]{3}[ .-][0-9]{4})",
+        "property": {
+          "in": "labels",
+          "pattern": "^Rentals/(.+)$"
+        }
+      },
+      "action": {
+        "name": "record_new_lead",
+        "input": {
+          "source": "Broker",
+          "thread": "{{message.thread_id}}",
+          "message_id": "{{message.id}}",
+          "from_name": "{{message.from_name}}",
+          "from_email": "{{message.from_email}}",
+          "body": "{{message.body}}",
+          "sent_at": "{{message.internal_date}}",
+          "mailbox": "{{mailbox}}",
+          "subject": "{{message.subject}}",
+          "name": "{{name}}",
+          "email": "{{message.reply_to}}",
+          "phone": "{{phone}}",
+          "property_text": "{{property}}"
+        }
+      },
+      "notify": {
+        "title": "New inquiry · Broker"
+      }
+    },
+    "direct_lead": {
+      "on": "gmail.message",
+      "match": {
+        "labels": "^Lead$"
+      },
+      "unless": {
+        "labels": "^Recruitment$",
+        "from": "(?:no|do-?not)-?reply",
+        "reply_to_email": "(?:no|do-?not)-?reply"
+      },
+      "extract": {
+        "name": {
+          "in": "from",
+          "pattern": "^[\"']*(.+?)[\"']*(?: via [^<]*)?\\s*<"
+        },
+        "phone": "(\\(?[0-9]{3}\\)?[ .-][0-9]{3}[ .-][0-9]{4})",
+        "property": {
+          "in": "labels",
+          "pattern": "^Rentals/(.+)$"
+        }
+      },
+      "action": {
+        "name": "record_new_lead",
+        "input": {
+          "source": "Direct",
+          "thread": "{{message.thread_id}}",
+          "message_id": "{{message.id}}",
+          "from_name": "{{message.from_name}}",
+          "from_email": "{{message.from_email}}",
+          "body": "{{message.body}}",
+          "sent_at": "{{message.internal_date}}",
+          "mailbox": "{{mailbox}}",
+          "subject": "{{message.subject}}",
+          "name": "{{name}}",
+          "email": "{{message.reply_to}}",
+          "phone": "{{phone}}",
+          "property_text": "{{property}}"
+        }
+      },
+      "notify": {
+        "title": "New inquiry · Direct"
+      }
+    },
+    "lead_reply": {
+      "on": "gmail.reply",
+      "action": {
+        "name": "record_reply",
+        "input": {
+          "thread": "{{message.thread_id}}",
+          "message_id": "{{message.id}}",
+          "from_name": "{{message.from_name}}",
+          "from_email": "{{message.from_email}}",
+          "body": "{{message.body}}",
+          "sent_at": "{{message.internal_date}}",
+          "mailbox": "{{mailbox}}"
+        }
+      }
+    },
+    "sent_reply": {
+      "on": "gmail.sent",
+      "action": {
+        "name": "record_sent",
+        "input": {
+          "thread": "{{message.thread_id}}",
+          "message_id": "{{message.id}}",
+          "from_name": "{{message.from_name}}",
+          "from_email": "{{message.from_email}}",
+          "body": "{{message.body}}",
+          "sent_at": "{{message.internal_date}}"
+        }
+      }
+    }
+  }
+}

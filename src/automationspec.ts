@@ -19,7 +19,8 @@ const MAX_TEMPLATE = 4000;
 const MAX_VALUE_JSON = 8 * 1024;
 const NAME_RE = /^[a-z][a-z0-9_-]{0,31}$/;
 const VAR_RE = /^[a-z][a-z0-9_]{0,31}$/;
-const MATCH_FIELDS = ["from", "to", "subject", "body"] as const;
+/** reply_to*: the Reply-To header as sent ("" without one). labels: the names of the labels you made, tested one by one. */
+const MATCH_FIELDS = ["from", "reply_to", "reply_to_email", "reply_to_name", "to", "subject", "body", "labels"] as const;
 type Field = (typeof MATCH_FIELDS)[number];
 
 export interface Extract {
@@ -30,6 +31,8 @@ export interface Automation {
   on: Trigger;
   /** Patterns on the email's fields, and on "mailbox" (the receiving address), all of which must match. */
   match?: Partial<Record<Field | "mailbox", string>>;
+  /** Patterns like match's: an email any one of them matches is left out. */
+  unless?: Partial<Record<Field | "mailbox", string>>;
   extract?: Record<string, Extract>;
   save?: KvSave | TableSave;
   /** Run one of the app's actions (src/appdata/actions.ts) as "system", with inputs filled from the email. */
@@ -100,14 +103,16 @@ export function parseAutomations(v: unknown): Automations {
     const w = `.${name.slice(0, 32)}`;
     if (!NAME_RE.test(name)) throw bad(` name ${JSON.stringify(name).slice(0, 40)} must use lowercase letters, digits, "_" or "-", start with a letter and be at most 32 characters.`);
     if (!isObject(a)) throw bad(`${w} must be an object.`);
-    onlyKeys(a, w, ["on", "match", "extract", "save", "action", "reply", "notify"]);
+    onlyKeys(a, w, ["on", "match", "unless", "extract", "save", "action", "reply", "notify"]);
     if (!TRIGGERS.includes(a.on as Trigger)) throw bad(`${w}.on must be "gmail.message" (a new email), "gmail.reply" (a reply in a thread the app handled) or "gmail.sent" (an email sent from the mailbox in such a thread).`);
     // Sent mail is only recorded: replying to or announcing your own email would make no sense.
     if (a.on === "gmail.sent" && (a.reply !== undefined || a.notify !== undefined)) throw bad(`${w} is on "gmail.sent", which can only save or run an action.`);
-    if (a.match !== undefined) {
-      if (!isObject(a.match)) throw bad(`${w}.match must be an object, like {"from": "zillow\\\\.com"}.`);
-      onlyKeys(a.match, `${w}.match`, [...MATCH_FIELDS, "mailbox"]);
-      for (const [f, p] of Object.entries(a.match)) pattern(p, `${w}.match.${f}`);
+    for (const k of ["match", "unless"] as const) {
+      const m = a[k];
+      if (m === undefined) continue;
+      if (!isObject(m)) throw bad(`${w}.${k} must be an object, like {"from": "zillow\\\\.com"}.`);
+      onlyKeys(m, `${w}.${k}`, [...MATCH_FIELDS, "mailbox"]);
+      for (const [f, p] of Object.entries(m)) pattern(p, `${w}.${k}.${f}`);
     }
     if (a.extract !== undefined) {
       if (!isObject(a.extract)) throw bad(`${w}.extract must be an object of names and patterns, like {"name": "Name:\\\\s*(.+)"}.`);
@@ -116,7 +121,7 @@ export function parseAutomations(v: unknown): Automations {
         const spec = typeof x === "string" ? { in: "body", pattern: x } : x;
         if (!isObject(spec)) throw bad(`${w}.extract.${k} must be a pattern, or {"in": "subject", "pattern": "..."}.`);
         onlyKeys(spec, `${w}.extract.${k}`, ["in", "pattern"]);
-        if (!MATCH_FIELDS.includes(spec.in as Field)) throw bad(`${w}.extract.${k}.in must be "from", "to", "subject" or "body".`);
+        if (!MATCH_FIELDS.includes(spec.in as Field)) throw bad(`${w}.extract.${k}.in must be one of ${MATCH_FIELDS.map((f) => `"${f}"`).join(", ")}.`);
         const p = pattern(spec.pattern, `${w}.extract.${k}.pattern`);
         if (!/\((?!\?)/.test(p) && !/\(\?<[a-z]/i.test(p)) throw bad(`${w}.extract.${k} needs one group in parentheses around the part to keep.`);
         (a.extract as Record<string, unknown>)[k] = spec;
@@ -209,6 +214,9 @@ export function renderValue(v: unknown, vars: Record<string, unknown>): unknown 
   if (isObject(v)) return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, renderValue(x, vars)]));
   return v;
 }
+
+/** Whether these automations may read Gmail labels, which takes one more request to Gmail to get their names. */
+export const usesLabels = (a: Automations) => JSON.stringify(a).includes("labels");
 
 /** What the owner approves when giving an app a mailbox: a digest of its automations. */
 export async function automationsHash(a: Automations): Promise<string> {

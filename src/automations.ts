@@ -5,7 +5,7 @@
 // letters), so no queue is needed at this scale. Email content is never logged or stored by the
 // platform, except a reply's own body in the outbox (purged 30 days after it settles).
 import { aiMailOffered, mailAiChoices } from "./gmailai";
-import { type ActionStep, assigneeField, GMAIL_KEY_PREFIX, INTO_CONVERSATION, type Automation, type Automations, automationsHash, isTableSave, render, renderValue, type TableSave } from "./automationspec";
+import { type ActionStep, assigneeField, GMAIL_KEY_PREFIX, INTO_CONVERSATION, type Automation, type Automations, automationsHash, isTableSave, render, renderValue, type TableSave, usesLabels } from "./automationspec";
 import { audit } from "./audit";
 import type { Env, User } from "./env";
 import { now } from "./env";
@@ -20,6 +20,7 @@ import {
   currentHistoryId,
   findSent,
   getMessage,
+  labelNames,
   gmailPagePath,
   GmailError,
   gmailConfigured,
@@ -36,6 +37,7 @@ import {
   threadHeaders,
   approvalHash,
   siteAutomations,
+  withLabels,
 } from "./gmail";
 import { aiOrigin, appOrigin, siteOrigin } from "./hosts";
 import { kvGet, kvSet, kvUpdate } from "./kv";
@@ -61,6 +63,8 @@ const ATTEMPTS = 3;
 const PAUSE_AFTER_FAILURES = 10;
 const APPEND_MAX = 100;
 const RECOVERY_WINDOW = 3 * DAY;
+/** How long finished runs are kept, and with them the memory of which emails were handled. */
+const RUNS_KEPT = 30 * DAY;
 const UNCERTAIN_CHECK_AFTER = 5 * MIN;
 const UNCERTAIN_REVIEW_AFTER = 30 * MIN;
 export const CAPS = {
@@ -300,23 +304,32 @@ async function poll(s: Session) {
 
   // Sent mail is read only when an approved app records it ("gmail.sent").
   const recordsSent = sites.some((x) => sends(x.automations));
+  // Mail given a label is read only for the approved apps whose automations match that label.
+  const byLabel = sites.filter((x) => labelPatterns(x.automations).length);
+  const wantsLabel = async (ids: string[], a: Automations) => {
+    const names = await labelNames(s);
+    return ids.filter((id) => labelPatterns(a).some((p) => firstMatch(p, names.get(id) ?? [])));
+  };
   const since = async (box: Box) => {
     try {
       return await messagesSince(s, conn.history_id!, box);
     } catch (e) {
       if (!(e instanceof GmailError && e.status === 404)) throw e;
       // Google no longer has the cursor (about a week old): a bounded look back, deduplicated below.
-      const back = await recover(s, Math.max(conn.last_poll_at ?? conn.created_at, now() - RECOVERY_WINDOW), box);
+      const ids = box === "LABELS" ? [...new Set((await Promise.all(byLabel.map(async (x) => wantsLabel([...(await labelNames(s)).keys()], x.automations)))).flat())] : [];
+      const back = await recover(s, Math.max(conn.last_poll_at ?? conn.created_at, now() - RECOVERY_WINDOW), box, ids);
       await audit(env, conn.owner_email, "gmail_recovered", null, { account: conn.account_email, messages: back.added.length });
       return back;
     }
   };
   const inbox = await since("INBOX");
   const outgoing = recordsSent ? await since("SENT") : null;
+  const labelled = byLabel.length ? await since("LABELS") : null;
   // Inbox first: an email that starts a conversation is seen before what was sent in answer to it.
   const found = {
     added: [...inbox.added.map((m) => ({ ...m, sent: false })), ...(outgoing?.added ?? []).map((m) => ({ ...m, sent: true }))],
-    cursor: outgoing && newer(inbox.cursor, outgoing.cursor) ? outgoing.cursor : inbox.cursor,
+    // The furthest point every box has been read to.
+    cursor: [outgoing, labelled].reduce((c, x) => (x && newer(c, x.cursor) ? x.cursor : c), inbox.cursor),
   };
 
   for (const m of found.added) {
@@ -347,6 +360,26 @@ async function poll(s: Session) {
         .run();
     }
   }
+  // A label can come long after the email. The email is looked at (again) only if no automation has handled it, so
+  // changing labels never saves one twice. Gmail's ids rise with time: a labelled thread runs oldest email first.
+  const late = (labelled?.added ?? []).sort((a, b) => a.id.length - b.id.length || (a.id < b.id ? -1 : 1));
+  for (const [i, m] of late.entries()) {
+    for (const { site, automations } of byLabel) {
+      if (!(await wantsLabel(m.labelIds ?? [], automations)).length) continue;
+      const run = await env.DB.prepare("SELECT status FROM automation_runs WHERE connection_id = ? AND message_id = ? AND site_id = ?").bind(conn.id, m.id, site.id).first<{ status: string }>();
+      if (run && run.status !== "skipped") continue;
+      if ((await bumpCounter(env, `gmail-runs:${conn.owner_email}:${month()}`, monthEnd())) > CAPS.runsPerMonth) continue;
+      if ((await bumpToday(env, "gmail-runs:platform")) > CAPS.platformRunsPerDay) continue;
+      await env.DB.prepare(
+        `INSERT INTO automation_runs (id, site_id, connection_id, message_id, thread_id, trigger, status, progress, next_at, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, 'gmail.message', 'pending', '{"labelled":true}', ?6, ?7, ?7)
+         ON CONFLICT(connection_id, message_id, site_id) DO UPDATE SET status = 'pending', progress = excluded.progress, attempts = 0, error = NULL, next_at = excluded.next_at, updated_at = excluded.updated_at
+           WHERE automation_runs.status = 'skipped'`,
+      )
+        .bind(randomId("run_"), site.id, conn.id, m.id, m.threadId, now() - late.length + i, now())
+        .run();
+    }
+  }
   // The cursor only moves forward, and only from the value this tick read (compare and set).
   if (newer(found.cursor, conn.history_id)) {
     await env.DB.prepare("UPDATE connections SET history_id = ? WHERE id = ? AND history_id = ?").bind(found.cursor, conn.id, conn.history_id).run();
@@ -370,13 +403,21 @@ interface RunRow {
   attempts: number;
 }
 
+const fieldsOf = (m: Mail, mailbox: string) => ({ from: m.from, reply_to: m.replyTo, reply_to_email: m.replyToAddress, reply_to_name: m.replyToName, to: m.to, subject: m.subject, body: m.body, labels: m.labels, mailbox });
+
+/** A pattern's match in a field, or in the first label it matches. */
+const firstMatch = (p: string, v: string | string[]) => [v].flat().map((x) => new RegExp(p, "i").exec(x)).find((r) => r) ?? null;
+
+const labelPatterns = (a: Automations) => Object.values(a).flatMap((x) => x.match?.labels ?? []);
+
 export function matches(a: Automation, m: Mail, mailbox: string): boolean {
-  const fields = { from: m.from, to: m.to, subject: m.subject, body: m.body, mailbox };
-  return Object.entries(a.match ?? {}).every(([f, p]) => new RegExp(p as string, "i").test(fields[f as keyof typeof fields]));
+  const fields = fieldsOf(m, mailbox);
+  const hit = ([f, p]: [string, string]) => !!firstMatch(p, fields[f as keyof typeof fields]);
+  return Object.entries(a.match ?? {}).every(hit) && !Object.entries(a.unless ?? {}).some(hit);
 }
 
 export function varsOf(a: Automation, m: Mail, mailbox: string, mailboxUser: string): Record<string, unknown> {
-  const fields = { from: m.from, to: m.to, subject: m.subject, body: m.body };
+  const fields = fieldsOf(m, mailbox);
   const vars: Record<string, unknown> = {
     mailbox,
     mailbox_user: mailboxUser,
@@ -390,6 +431,9 @@ export function varsOf(a: Automation, m: Mail, mailbox: string, mailboxUser: str
       from_email: m.fromEmail,
       from_name: m.fromName,
       reply_to: m.replyToEmail,
+      reply_to_email: m.replyToAddress,
+      reply_to_name: m.replyToName,
+      labels: m.labels.join(", "),
       to: m.to,
       cc: m.cc,
       subject: m.subject,
@@ -400,7 +444,7 @@ export function varsOf(a: Automation, m: Mail, mailbox: string, mailboxUser: str
     },
   };
   for (const [k, x] of Object.entries(a.extract ?? {})) {
-    const r = new RegExp(x.pattern, "i").exec(fields[x.in]);
+    const r = firstMatch(x.pattern, fields[x.in]);
     vars[k] = r ? (r.slice(1).find((g) => g !== undefined) ?? "").trim() : "";
   }
   return vars;
@@ -606,9 +650,20 @@ async function execute(s: Session, run: RunRow): Promise<Outcome> {
   const grant = await env.DB.prepare("SELECT * FROM connection_grants WHERE connection_id = ? AND site_id = ?").bind(conn.id, run.site_id).first<Grant>();
   if (!site || !grant?.can_read || !grant.background) return { status: "skipped", note: "The app no longer has this mailbox" };
   if (!(await mailboxUse(env, site, conn.owner_email)).ok) return { status: "skipped", note: "The mailbox's owner can no longer use it in this app" };
-  const mail = await getMessage(s, run.message_id);
+  let mail = await getMessage(s, run.message_id);
   // Never act on mail from before the app was given the mailbox, or on the mailbox's own messages.
   if (mail.internalDate < Math.max(grant.created_at, conn.created_at)) return { status: "skipped", note: "Arrived before the app had this mailbox" };
+  const progress = JSON.parse(run.progress) as { automation?: string; done?: string[]; labelled?: boolean };
+  const automations = await automationsOf(env, site);
+  if (progress.labelled) {
+    if (mail.labelIds.some((l) => ["SPAM", "TRASH", "DRAFT"].includes(l))) return { status: "skipped", note: "Labelled, but in Spam, Trash or Drafts" };
+    const known = !!(await env.DB.prepare("SELECT 1 FROM gmail_threads WHERE site_id = ? AND connection_id = ? AND thread_id = ?").bind(site.id, conn.id, run.thread_id).first());
+    // Its own run may have been cleared since, so an old email in a conversation the app has counts as handled.
+    if (known && mail.internalDate < now() - RUNS_KEPT) return { status: "skipped", note: "Labelled, but already in a conversation this app has" };
+    // What it is now, not when it was labelled: an earlier email of its thread may have started a conversation.
+    run.trigger = mail.labelIds.includes("SENT") && sends(automations) ? "gmail.sent" : known ? "gmail.reply" : "gmail.message";
+    await env.DB.prepare("UPDATE automation_runs SET trigger = ? WHERE id = ?").bind(run.trigger, run.id).run();
+  }
   const sent = run.trigger === "gmail.sent";
   if (!sent && (mail.fromEmail === conn.account_email || mail.labelIds.includes("SENT"))) return { status: "skipped", note: "Sent from this mailbox" };
   if (sent && !mail.labelIds.includes("SENT")) return { status: "skipped", note: "Not sent from this mailbox" };
@@ -630,9 +685,8 @@ async function execute(s: Session, run: RunRow): Promise<Outcome> {
   if (run.trigger === "gmail.reply" && isEmail(mail.fromEmail) && asksToStop(`${mail.subject}\n${mail.body}`)) {
     await addOptOut(env, site.id, mail.fromEmail, "Replied asking to stop", "formelab:reply");
   }
-  const progress = JSON.parse(run.progress) as { automation?: string; done?: string[] };
-  const automations = await automationsOf(env, site);
   if (!(await approved(env, site, grant))) return { status: "skipped", note: "The app's automations changed. Approve them again on the Gmail page" };
+  if (usesLabels(automations)) mail = await withLabels(s, mail);
   const { results: settings } = await env.DB.prepare("SELECT name, mode, paused FROM automation_settings WHERE site_id = ?").bind(site.id).all<{ name: string; mode: string; paused: number }>();
   const setting = (n: string) => settings.find((x) => x.name === n);
   const name =
@@ -1042,7 +1096,7 @@ export async function manualSend(env: Env, site: SiteRow, user: User, who: Who, 
 }
 
 async function housekeeping(env: Env) {
-  const old = now() - 30 * DAY;
+  const old = now() - RUNS_KEPT;
   await env.DB.batch([
     env.DB.prepare("UPDATE outbox SET body = NULL, recipients = NULL WHERE body IS NOT NULL AND updated_at < ? AND status IN ('dry_run', 'sent', 'failed', 'cancelled')").bind(old),
     env.DB.prepare("DELETE FROM automation_runs WHERE updated_at < ? AND status IN ('done', 'skipped', 'dead')").bind(old),
@@ -1159,12 +1213,12 @@ export async function gmailOverview(env: Env, user: User) {
       automations: [
         ...Object.entries(automations).map(([name, a]) => {
           const st = settings.find((x) => x.site_id === site.id && x.name === name);
-          return { name, on: a.on as string, replies: !!a.reply, mode: st?.mode ?? "dry_run", paused: !!st?.paused, failures: st?.failures ?? 0 };
+          return { name, on: a.on as string, labels: !!a.match?.labels, replies: !!a.reply, mode: st?.mode ?? "dry_run", paused: !!st?.paused, failures: st?.failures ?? 0 };
         }),
         // Actions that email (scheduled jobs spec, section 5): dry run until the owner turns each live.
         ...sending.map((name) => {
           const st = settings.find((x) => x.site_id === site.id && x.name === `action:${name}`);
-          return { name: `action:${name}`, on: "action", replies: true, mode: st?.mode ?? "dry_run", paused: false, failures: 0 };
+          return { name: `action:${name}`, on: "action", labels: false, replies: true, mode: st?.mode ?? "dry_run", paused: false, failures: 0 };
         }),
       ],
     });

@@ -5,6 +5,7 @@ import { runScheduled } from "../src/automations";
 import { buildRaw, normalizeText, parseMessage, senderVerified } from "../src/gmail";
 import { appAt, call, ICON_PAGE, onOutbound, OWNER, publishZip, uniq } from "./helpers";
 import { parseRules } from "../src/rules";
+import LABELS_FIXTURE from "../docs/test-plans/fixtures/gmail-reply-to-labels/formelab.json";
 import IMPORT_FIXTURE from "../docs/test-plans/fixtures/gmail-import/formelab.json";
 
 const READ = "https://www.googleapis.com/auth/gmail.readonly";
@@ -36,7 +37,9 @@ const g = {
   expiresIn: 3600,
   refreshOk: true,
   historyId: 100,
-  history: [] as { id: string; message: Msg }[],
+  history: [] as { id: string; message: Msg; labelled?: string[] }[],
+  /** The mailbox's own labels: id to name. */
+  labels: {} as Record<string, string>,
   historyGone: false,
   messages: new Map<string, Msg>(),
   sendStatus: 200,
@@ -77,8 +80,10 @@ function searchThreads(q: string): string[] {
   const after = Number(/after:(\d+)/.exec(q)?.[1] ?? 0) * 1000;
   const before = Number(/before:(\d+)/.exec(q)?.[1] ?? 9e12) * 1000;
   const from = (/from:\(([^)]*)\)/.exec(q)?.[1] ?? "").split(" OR ").filter(Boolean);
+  const labels = [...q.matchAll(/label:([^\s}]+)/g)].map((m) => m[1]!);
+  const labelled = (m: Msg) => (m.labelIds ?? []).some((id) => labels.includes((g.labels[id] ?? "").toLowerCase().replace(/ /g, "-")));
   const all = [...g.past, ...g.messages.values()];
-  const hit = all.filter((m) => (m.internalDate ?? 0) >= after && (m.internalDate ?? 0) < before && !(m.labelIds ?? []).includes("SENT") && from.some((f) => m.from.toLowerCase().includes(f)));
+  const hit = all.filter((m) => (m.internalDate ?? 0) >= after && (m.internalDate ?? 0) < before && !(m.labelIds ?? []).includes("SENT") && (from.some((f) => m.from.toLowerCase().includes(f)) || labelled(m)));
   // Newest thread first, like Gmail.
   return [...new Set(hit.sort((x, y) => (y.internalDate ?? 0) - (x.internalDate ?? 0)).map((m) => m.threadId))];
 }
@@ -111,8 +116,13 @@ function mockGoogle() {
         if (g.historyGone) return Response.json({ error: { code: 404, errors: [{ reason: "notFound" }] } }, { status: 404 });
         const start = Number(url.searchParams.get("startHistoryId"));
         const items = g.history.filter((h) => Number(h.id) > start && sees(h.message));
-        const box = url.searchParams.get("labelId") ?? "INBOX";
-        const inBox = items.filter((h) => (h.message.labelIds ?? ["INBOX"]).includes(box));
+        const box = url.searchParams.get("labelId");
+        if (!box) {
+          expect(url.searchParams.getAll("historyTypes")).toEqual(["messageAdded", "labelAdded"]);
+          const ref = (m: Msg) => ({ id: m.id, threadId: m.threadId, labelIds: m.labelIds ?? ["INBOX"] });
+          return Response.json({ history: items.map((h) => ({ id: h.id, ...(h.labelled ? { labelsAdded: [{ message: ref(h.message), labelIds: h.labelled }] } : { messagesAdded: [{ message: ref(h.message) }] }) })), historyId: String(g.historyId) });
+        }
+        const inBox = items.filter((h) => !h.labelled).filter((h) => (h.message.labelIds ?? ["INBOX"]).includes(box));
         return Response.json({ history: inBox.map((h) => ({ id: h.id, messagesAdded: [{ message: { id: h.message.id, threadId: h.message.threadId, labelIds: h.message.labelIds ?? ["INBOX"] } }] })), historyId: String(g.historyId) });
       }
       if (path === "/messages/send") {
@@ -121,6 +131,8 @@ function mockGoogle() {
         g.sent.push(j);
         return Response.json({ id: `sent-${g.sent.length}`, threadId: j.threadId ?? "t-new" });
       }
+      if (path === "/labels") return Response.json({ labels: [{ id: "INBOX", name: "INBOX" }, ...Object.entries(g.labels).map(([id, name]) => ({ id, name }))] });
+      if (path === "/messages" && url.searchParams.get("labelIds")) return Response.json({ messages: [...g.messages.values()].filter((m) => m.labelIds?.includes(url.searchParams.get("labelIds")!)).map((m) => ({ id: m.id, threadId: m.threadId })) });
       if (path === "/messages") {
         const q = url.searchParams.get("q") ?? "";
         if (q.startsWith("in:sent")) return Response.json({ messages: g.sentSearch.map((s) => ({ id: s.id })) });
@@ -156,6 +168,16 @@ function arrive(m: Msg) {
   g.messages.set(m.id, m);
   g.historyId++;
   g.history.push({ id: String(g.historyId), message: m });
+}
+
+/** Labels put on emails already in the fake mailbox. */
+function label(ids: string[], ...labelIds: string[]) {
+  for (const id of ids) {
+    const m = { ...g.messages.get(id)!, labelIds: [...new Set([...(g.messages.get(id)!.labelIds ?? ["INBOX"]), ...labelIds])] };
+    g.messages.set(id, m);
+    g.historyId++;
+    g.history.push({ id: String(g.historyId), message: m, labelled: labelIds });
+  }
 }
 
 const cookieFrom = (res: Response, name: string) => res.headers.getSetCookie().map((c) => c.split(";")[0]!).find((c) => c.startsWith(name + "=") && c.length > name.length + 1) ?? null;
@@ -194,6 +216,7 @@ async function setup() {
   g.refreshOk = true;
   g.history = [];
   g.historyGone = false;
+  g.labels = {};
   g.messages.clear();
   g.past = [];
   g.threadPageSize = 100;
@@ -2364,5 +2387,149 @@ describe("Gmail: an agent writes to a lead through an action", { timeout: 30_000
     await runAction({ env, site, logic, a, caller: { who: { manages: false, guest: false, email: s.me, role: "agent" }, via: "ai", actor: s.me } }, "reply_to_lead", { lead_id: rowId, message: "Friday at 5 works." });
 
     expect(await outbox(id)).toMatchObject([{ to_email: "lead@example.com", body: "Friday at 5 works.", thread_id: "t-7", status: "dry_run" }]);
+  });
+});
+
+// Real inquiry formats (headers and layout as they reach a mailbox through a Google Group), with made-up people.
+describe("Gmail: Reply-To and labels", { timeout: 30_000 }, () => {
+  const LEAD = "Label_7", RECRUIT = "Label_1", ELM = "Label_20";
+  const GROUP = "info@joinax.com";
+  const at = () => Date.now() + 1000;
+  const zillow = (id: string, x: Partial<Msg> = {}): Msg => ({ id, threadId: `t-${id}`, from: `"'Grace Hopper' via Agency  X Info" <${GROUP}>`, replyTo: "Grace Hopper <made-up-relay-1@convo.zillow.com>", subject: "Grace is requesting information about 12 Elm St #5B, Quincy, MA, 02169", body: "New message\nGrace Hopper says:\nI would like to schedule a tour.\nZillow, Inc.", internalDate: at(), labelIds: ["INBOX", LEAD], ...x });
+  const apartments = (id: string): Msg => ({ id, threadId: `t-${id}`, from: `lead via Agency  X Info <${GROUP}>`, replyTo: "made-up-relay-2@privaterelay.appleid.com", subject: "You've received a new lead!", body: "New Lead!\nYou’ve just received a new lead for the following property:\n\n12 Elm Street, Boston, MA 02135\n\nSign in", internalDate: at(), labelIds: ["INBOX", LEAD] });
+  const rent = (id: string): Msg => ({ id, threadId: `t-${id}`, from: '"Rent." <mail@e.rent.com>', replyTo: "noreply@rent.com", subject: " Ada Lovelace  is interested in 12 Elm St.", body: "͏ ͏ ͏\r\nAbout this lead\r\nProperty:\r\n12 Elm St unit 5B\r\nQuincy, MA 02169\r\n\r\nAbout Ada\r\nName:\r\nAda Lovelace\r\n\r\nPhone:\r\n(617) 555-0100\r\n\r\nEmail:\r\nada.l@example.com\r\n-----\r\nMessage:\r\nHello!", internalDate: at() });
+  const direct = (id: string, x: Partial<Msg> = {}): Msg => ({ id, threadId: `t-${id}`, from: "Alan Turing <alan@example.com>", subject: "Showing request: 12 Elm St", body: "I'd love to see it this week.\nAlan\n617-555-0101", internalDate: at(), ...x });
+
+  async function ready(rules: { automations: Record<string, unknown> } & Record<string, unknown> = LABELS_FIXTURE) {
+    const s = await setup();
+    g.labels = { [LEAD]: "Lead", [RECRUIT]: "Recruitment", [ELM]: "Rentals/12 Elm St" };
+    expect((await call(`/_api/admin/features/app_tables/users`, { as: OWNER, method: "POST", json: { email: s.me } })).status).toBe(200);
+    const res = await publishZip(s.me, s.ns, "crm", { "index.html": ICON_PAGE("crm"), "formelab.json": JSON.stringify(rules) });
+    expect(res.status, await res.clone().text()).toBe(200);
+    await connect(s.me);
+    const c = await mailbox(s.me);
+    expect((await grant(s.me, c.id, s.siteId, { read: true, background: true, approve: await shownHash(s.me, s.siteId) })).status).toBe(200);
+    await tick(); // cursor
+    const { openDb, select } = await import("../src/appdata/db");
+    const rows = async (t: string) => (await select(await openDb(env, { id: s.siteId, owner_email: s.me }), { who: { manages: true, guest: false, email: s.me, role: null }, via: "app", actor: s.me }, t)).rows;
+    return { ...s, cid: c.id, leads: () => rows("leads"), messages: () => rows("messages") };
+  }
+
+  it("answers go to the prospect or their relay, in the same thread, never to the sender of the notification", async () => {
+    const { leads, siteId } = await ready();
+    arrive(zillow("a1"));
+    arrive(apartments("a2"));
+    arrive(rent("a3"));
+    await tick();
+    const by = Object.fromEntries((await leads()).map((l) => [l.source, l]));
+    expect(by.Zillow).toMatchObject({ thread: "t-a1", name: "Grace Hopper", email: "made-up-relay-1@convo.zillow.com", property_text: "12 Elm St #5B, Quincy, MA, 02169" });
+    expect(by["Apartments.com"]).toMatchObject({ thread: "t-a2", name: null, email: "made-up-relay-2@privaterelay.appleid.com", property_text: "12 Elm Street, Boston, MA 02135" });
+    expect(by["Rent.com"]).toMatchObject({ thread: "t-a3", name: "Ada Lovelace", email: "ada.l@example.com", phone: "(617) 555-0100", property_text: "12 Elm St unit 5B" });
+    // A later email in the thread is a reply in the same conversation.
+    arrive(zillow("a4", { threadId: "t-a1", subject: "Re: Grace is requesting information about 12 Elm St #5B" }));
+    await tick();
+    expect(await leads()).toHaveLength(3);
+    expect((await runs(siteId)).at(-1)).toMatchObject({ trigger: "gmail.reply", automation: "lead_reply", status: "done" });
+    expect(g.sent).toHaveLength(0);
+  });
+
+  it("leaves the address empty when a portal's Reply-To is a no-reply address or missing", async () => {
+    const { leads } = await ready();
+    arrive(zillow("a1", { replyTo: "Zillow <no-reply@zillow.com>" }));
+    arrive(zillow("a2", { replyTo: undefined }));
+    await tick();
+    expect((await leads()).map((l) => l.email)).toEqual([null, null]);
+  });
+
+  it("tells direct prospects from brokers by the Lead label, reads the property from a nested label, and leaves out Recruitment", async () => {
+    const { leads, siteId } = await ready();
+    arrive(direct("a1", { labelIds: ["INBOX", LEAD, ELM] }));
+    arrive(direct("a2", { from: "Bo Agent <bo@realty.example>", body: "I have a client looking for a 3-bedroom.\nCell: (617) 555-0102", labelIds: ["INBOX", LEAD] }));
+    // A strict sender's From is rewritten by the group; the Reply-To still names the person.
+    arrive(direct("a3", { from: `"'Cy Young' via Agency  X Info" <${GROUP}>`, replyTo: "Cy Young <cy@example.org>", labelIds: ["INBOX", LEAD] }));
+    arrive(direct("a4", { labelIds: ["INBOX", LEAD, RECRUIT] }));
+    arrive(direct("a5")); // no label
+    arrive(direct("a6", { from: "Indeed <no-reply@indeed.com>", labelIds: [RECRUIT] })); // archived
+    await tick();
+    expect((await leads()).map((l) => [l.thread, l.source, l.name, l.email, l.phone, l.property_text]).sort()).toEqual([
+      ["t-a1", "Direct", "Alan Turing", "alan@example.com", "617-555-0101", "12 Elm St"],
+      ["t-a2", "Broker", "Bo Agent", "bo@realty.example", "(617) 555-0102", null],
+      ["t-a3", "Direct", "Cy Young", "cy@example.org", "617-555-0101", null],
+    ]);
+    expect((await runs(siteId)).filter((r) => r.status === "skipped")).toHaveLength(2);
+  });
+
+  it("takes in an email labelled later, archived or not, with its whole thread, and only once however labels change", async () => {
+    const { leads, messages, siteId, me } = await ready();
+    arrive(direct("a1"));
+    arrive({ ...direct("a2", { threadId: "t-a1" }), from: `Me <${me}>`, body: "Saturday?", labelIds: ["SENT"] });
+    arrive(direct("a3", { threadId: "t-a1", body: "Saturday works" }));
+    arrive(direct("a4", { labelIds: [] }));
+    await tick();
+    expect(await leads()).toHaveLength(0);
+    // Labelling a conversation labels every email in it, in any order.
+    label(["a3", "a2", "a1", "a4"], LEAD);
+    await tick();
+    expect((await leads()).map((l) => l.thread).sort()).toEqual(["t-a1", "t-a4"]);
+    const saved = async () => (await messages()).map((m) => [m.message_id, m.direction]).sort();
+    expect(await saved()).toEqual([["a1", "in"], ["a2", "out"], ["a3", "in"], ["a4", "in"]]);
+    // More labels, the same one again, a lost cursor: nothing runs again.
+    const before = [await leads(), await runs(siteId)];
+    label(["a1", "a4"], ELM, LEAD);
+    await tick();
+    g.historyGone = true;
+    await tick();
+    g.historyGone = false;
+    await tick();
+    expect([await leads(), await runs(siteId)]).toEqual(before);
+    // Even when the record of the run was cleared after 30 days.
+    await env.DB.prepare("DELETE FROM automation_runs WHERE site_id = ?").bind(siteId).run();
+    await env.DB.prepare("UPDATE connection_grants SET created_at = 0 WHERE site_id = ?").bind(siteId).run();
+    await env.DB.prepare("UPDATE connections SET created_at = 0 WHERE owner_email = ?").bind(me).run();
+    g.messages.set("a4", { ...g.messages.get("a4")!, internalDate: Date.now() - 31 * 86_400_000 });
+    label(["a4"], LEAD);
+    await tick();
+    expect(await leads()).toEqual(before[0]);
+    expect(await runs(siteId)).toMatchObject([{ status: "skipped", error: "Labelled, but already in a conversation this app has" }]);
+  });
+
+  it("finds labelled mail again after a lost cursor", async () => {
+    const { leads } = await ready();
+    arrive(direct("a1", { labelIds: [LEAD] }));
+    g.historyGone = true;
+    await tick();
+    expect(await leads()).toHaveLength(1);
+  });
+
+  it("asks Gmail for labels only when an app's automations use them, and keeps message.reply_to as it was", async () => {
+    const { siteId } = await ready({ ...LABELS_FIXTURE, automations: { old: { on: "gmail.message", match: { from: "example\\.com" }, reply: { to: "{{message.reply_to}}", body: "[{{message.reply_to_email}}]", once_per: "{{message.thread_id}}" } } } });
+    arrive(direct("a1"));
+    label(["a1"], LEAD);
+    await tick();
+    expect(g.calls.some((c) => c.includes("/labels") || c.includes("labelAdded"))).toBe(false);
+    expect(await outbox(siteId)).toMatchObject([{ status: "dry_run", to_email: "alan@example.com", body: "[]" }]);
+  });
+
+  it("an import finds past mail by label and shows the Reply-To and labels in its examples, saving nothing", async () => {
+    const { me, cid, siteId, leads } = await ready();
+    const past = { internalDate: Date.now() - 5 * 86_400_000 };
+    g.past = [zillow("p1", past), direct("p2", { ...past, labelIds: [LEAD, ELM] }), direct("p3", { ...past, labelIds: [LEAD, RECRUIT] }), direct("p4", past)];
+    expect(await (await call("/app/connected/gmail", { as: me })).text()).toContain("label:Lead");
+    const check = (senders: string[]) => call(`/_api/admin/gmail/mailboxes/${cid}/apps/${siteId}/imports`, { as: me, method: "POST", json: { after: Date.now() - 20 * 86_400_000, senders } });
+    expect((await check(["label:lead} in:sent"])).status).toBe(400);
+    expect((await check(["info@joinax.com", "label:Lead"])).status).toBe(200);
+    for (let i = 0; i < 4; i++) await tick();
+    const [imp] = (await (await call("/_api/admin/gmail/imports", { as: me })).json<{ imports: { status: string; listed: number; report: { noMatch: number }; samples: Record<string, string>[] }[] }>()).imports;
+    expect(imp).toMatchObject({ status: "done", listed: 3, report: { noMatch: 1 } });
+    expect(imp!.samples.find((x) => x.automation === "zillow_rentals")).toMatchObject({ name: "Grace Hopper", email: "made-up-relay-1@convo.zillow.com", "Reply-To email": "made-up-relay-1@convo.zillow.com", "Reply-To name": "Grace Hopper" });
+    expect(imp!.samples.find((x) => x.automation === "direct_lead")).toMatchObject({ property: "12 Elm St", Labels: "Lead, Rentals/12 Elm St" });
+    expect(await leads()).toHaveLength(0);
+  });
+
+  it("checks unless and the new fields at publish", () => {
+    const parse = (a: unknown) => () => parseRules(new TextEncoder().encode(JSON.stringify({ records: {}, automations: { a } })));
+    expect(parse({ on: "gmail.message", match: { reply_to_name: "." }, unless: { labels: "^x$" }, extract: { p: { in: "labels", pattern: "^Rentals/(.+)$" } } })).not.toThrow();
+    expect(parse({ on: "gmail.message", unless: { label: "x" } })).toThrow(/unless.label isn't a known setting/);
+    expect(parse({ on: "gmail.message", extract: { p: { in: "cc", pattern: "(.+)" } } })).toThrow(/reply_to_email/);
   });
 });

@@ -89,6 +89,7 @@ The AXCRM platform plans (Dec 2026). Run Tables first: the rest build on it.
 14. [Gmail status and safeguards](/test-plans/2026-12-06-gmail-status-and-safeguards)
 15. [Gmail for each person's mailbox](/test-plans/2026-12-06-gmail-member-mailboxes)
 16. [Gmail import](/test-plans/2026-12-06-gmail-import)
+17. [Gmail Reply-To and labels](/test-plans/2026-12-31-gmail-reply-to-and-labels)
 
 The Gmail plans need a joinax.com test mailbox connected on staging, and the fixtures in `docs/test-plans/fixtures/` for their test apps. `gmail_live_send` is off on staging, so every outbound email stays a dry run. Leave it off unless a plan case says to turn it on for a staging test address.
 

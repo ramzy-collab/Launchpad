@@ -535,7 +535,7 @@ export async function gmailPage(c: Context<AppEnv>): Promise<Response> {
           const replies =
             x.mode !== "live" ? `${what} as a dry run` : !o.liveSending ? `set to send for real, but sending is turned off, so ${what} stay dry runs` : a.members ? perBox : canReply ? `${what} for real` : `set to send for real, but the app can't send yet (see Apps above), so ${what} stay dry runs`;
           const goesOut = a.members ? `Its ${what} go out from the mailbox each email arrived in, for people who allowed sending, from now on.` : `Its ${what} go out from your mailbox from now on.`;
-          return `<li><span class="cx-app-txt"><strong>${e(a.title)}: ${e(label)}</strong><span>${x.on === "gmail.reply" ? "On replies" : x.on === "gmail.sent" ? "On emails you send in its conversations" : isAction ? "Action, when someone or a job runs it" : "On new emails"}${x.replies ? `, ${e(replies)}` : ""}${x.paused ? ", paused" : ""}${x.failures ? `, ${x.failures} failed in a row` : ""}</span></span>
+          return `<li><span class="cx-app-txt"><strong>${e(a.title)}: ${e(label)}</strong><span>${x.on === "gmail.reply" ? "On replies" : x.on === "gmail.sent" ? "On emails you send in its conversations" : isAction ? "Action, when someone or a job runs it" : x.labels ? "On emails with certain Gmail labels, whenever you add them" : "On new emails"}${x.replies ? `, ${e(replies)}` : ""}${x.paused ? ", paused" : ""}${x.failures ? `, ${x.failures} failed in a row` : ""}</span></span>
           ${x.replies && o.liveSending ? apiBtn(x.mode === "live" ? "Back to dry run" : "Send for real", "PATCH", path, { focus: "mode", aria: `${x.mode === "live" ? "Back to dry run" : "Send for real"}: ${label} in ${a.title}`, body: { mode: x.mode === "live" ? "dry_run" : "live" }, done: "Saved.", ...(x.mode === "live" ? {} : { confirm: [`Send real emails from ${label}?`, goesOut, "Send for real"] as [string, string, string] }) }) : ""}
           ${isAction ? "" : apiBtn(x.paused ? "Resume" : "Pause", "PATCH", path, { focus: "pause", aria: `${x.paused ? "Resume" : "Pause"} ${x.name} in ${a.title}`, body: { paused: !x.paused }, done: x.paused ? "Resumed." : "Paused." })}</li>`;
         })
@@ -560,9 +560,9 @@ export async function gmailPage(c: Context<AppEnv>): Promise<Response> {
   <p class="muted">Mail that arrived before ${e(day(g.since))}, when the app started getting new mail from this mailbox. Up to ${IMPORT.maxDays} days back.</p>
   <label for="${id}-after">Start from</label>
   <input id="${id}-after" name="after" type="date" required min="${day(earliest)}" max="${day(g.since)}" value="${day(Math.max(earliest, g.since - 30 * 86_400_000))}">
-  <label for="${id}-senders">From these senders</label>
+  <label for="${id}-senders">From these senders or labels</label>
   <input id="${id}-senders" name="senders" type="text" required autocomplete="off" aria-describedby="${id}-sh" value="${e(a.senders.join(", "))}">
-  <p id="${id}-sh" class="muted">Domains like zillow.com or email addresses, separated by commas.</p>
+  <p id="${id}-sh" class="muted">Domains like zillow.com, email addresses, or Gmail labels like label:Lead (write a space in a label's name as -), separated by commas.</p>
   <button type="submit" class="secondary"${going(m.account) ? " disabled" : ""}>Check first</button>
   ${going(m.account) ? `<p class="muted">This mailbox has an import going. Wait for it to finish, or cancel it.</p>` : ""}
 </form></li>`;
