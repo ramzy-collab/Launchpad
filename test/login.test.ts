@@ -710,6 +710,13 @@ describe("app hosts get their own session", () => {
     const nonceD = cookieFrom(await w(`${app}/other`), "__Host-fl_handoff")!;
     const codeC = (await w(tabC.headers.get("location")!, { headers: { cookie } })).headers.get("location")!;
     expect((await w(codeC, { headers: { cookie: nonceD } })).headers.get("location")).toContain("/auth/app?return=");
+    // A return address that only becomes another host once resolved stays on the app.
+    const tabE = await w(`${app}/page`);
+    const codeE = new URL((await w(tabE.headers.get("location")!, { headers: { cookie } })).headers.get("location")!);
+    codeE.searchParams.set("return", "/%2e//evil.example/x");
+    const sneaky = await w(codeE.toString(), { headers: { cookie: cookieFrom(tabE, "__Host-fl_handoff")! } });
+    expect(cookieFrom(sneaky, "__Host-fl_session")).toBeTruthy();
+    expect(sneaky.headers.get("location")).not.toMatch(/^\/\//);
     // Only once: a browser that keeps losing the cookie gets a message with a way back, not a loop.
     const again = await w(back.headers.get("location")!, { headers: { cookie } });
     const page = await w(again.headers.get("location")!);

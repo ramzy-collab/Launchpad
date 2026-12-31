@@ -467,7 +467,8 @@ export async function appCallback(c: Context<AppEnv>): Promise<Response> {
   const ret = new URL(safeReturn(c.req.query("return"), "/"), url.origin);
   const again = ret.searchParams.has(AGAIN);
   ret.searchParams.delete(AGAIN);
-  const returnTo = ret.pathname + ret.search + ret.hash;
+  // safeReturn already resolved it; checked again so removing AGAIN can never leave another site's address.
+  const returnTo = safeReturn(ret.pathname + ret.search + ret.hash, "/");
   const result = await redeemAppCode(c.env, c.req.query("code") ?? "", url.hostname, readCookie(c.req.raw, HANDOFF_COOKIE), ttl);
   if (result.ok) {
     const headers = new Headers({ location: returnTo, "cache-control": "no-store" });
