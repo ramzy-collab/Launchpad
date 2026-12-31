@@ -1278,6 +1278,12 @@ describe("Gmail: each person's own mailbox in an app (mailboxes)", () => {
     await tick();
     expect(g.sent).toHaveLength(sent + 1);
 
+    // Send for real on an assignee automation says where its replies really go out from.
+    expect((await call(`/_api/admin/gmail/apps/${encodeURIComponent(t.siteId)}/automations/on_reply`, { as: t.owner, method: "PATCH", json: { mode: "dry_run" } })).status).toBe(200);
+    const confirmPage = await (await call("/app/connected/gmail", { as: t.owner })).text();
+    expect(confirmPage).toContain("go out from the mailbox of the person each record is assigned to (its assigned_to field)");
+    expect(confirmPage).not.toContain("go out from the mailbox each email arrived in");
+
     // Disconnecting keeps the mailbox's Message-IDs only under its kept key (90 days); deleting the account erases them.
     expect((await post(t.origin, t.b, { action: "disconnect", id: t.ids[t.b]! })).headers.get("location")).toContain("gmail=disconnected");
     expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM gmail_rfc_ids WHERE connection_id = ?").bind(t.ids[t.b]).first("n")).toBe(0);
