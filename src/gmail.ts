@@ -713,7 +713,8 @@ export async function appGmailPage(c: Context<AppEnv>): Promise<Response> {
     }
     if (g?.can_send) parts.push(form("nosend", `Stop sending from ${box}`, { id: m.id }));
     if (g) parts.push(form("remove", `Stop using ${box} in ${appName(site)}`, { id: m.id }));
-    parts.push(form("disconnect", `Disconnect ${box}`, { id: m.id }));
+    // Said before the button: this page has no confirmation step (KEPT_THREADS_MS).
+    parts.push(`<p>If you disconnect ${escapeHtml(box)}, Formelab keeps only the IDs of the conversations apps handled in it, never what they say, for 90 days, so they carry on if you connect it again. Then it deletes them.</p>`, form("disconnect", `Disconnect ${box}`, { id: m.id }));
   }
   const imports = await importSection(c.env, site, user, v, page, ret, c.req.query("confirm"), focus);
   if (imports) parts.push(imports);

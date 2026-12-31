@@ -268,6 +268,8 @@ describe("Gmail: connecting", () => {
     const page = await (await call("/app/connected/gmail", { as: me })).text();
     expect(page).toContain(me);
     expect(page).not.toContain("rt-1");
+    // Disconnect's confirmation says what is kept afterwards, and for how long.
+    expect(page).toContain("never what they say, for 90 days, so they carry on if you connect it again");
     expect(JSON.stringify(await (await call("/_api/admin/gmail", { as: me })).json())).not.toContain("at-1");
   });
 
@@ -721,6 +723,8 @@ describe("Gmail: each person's own mailbox in an app (mailboxes)", () => {
     expect(redirect.headers.get("location")).toBe(`${pageUrl(origin)}?return=%2Fleads`);
     const shown = await page(origin, agent);
     expect(shown.headers.get("x-frame-options")).toBe("DENY");
+    // Disconnect has no confirmation on this page, so what is kept, and for how long, is said beside it.
+    expect(await shown.clone().text()).toContain(`If you disconnect ${agent}, Formelab keeps only the IDs of the conversations apps handled in it, never what they say, for 90 days`);
     expect(shown.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
     const c = await conn(agent);
     expect(c.account_email).toBe(agent);

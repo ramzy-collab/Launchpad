@@ -512,7 +512,7 @@ export async function gmailPage(c: Context<AppEnv>): Promise<Response> {
   <p class="cx-actions">
     ${m.status === "needs_reconnect" ? `<a class="cta" href="/connections/gmail/connect?reconnect=1">Reconnect</a>` : ""}
     ${!m.canSend ? `<a class="ghost" href="/connections/gmail/connect?send=${e(encodeURIComponent(m.id))}">Allow sending</a>` : ""}
-    ${apiBtn("Disconnect", "DELETE", `/gmail/mailboxes/${encodeURIComponent(m.id)}`, { cls: "danger", done: "Mailbox disconnected.", danger: true, confirm: [`Disconnect ${m.account}?`, "Formelab's access is removed at Google, and emails waiting to go out are dropped. Records your apps saved stay.", "Disconnect"] })}
+    ${apiBtn("Disconnect", "DELETE", `/gmail/mailboxes/${encodeURIComponent(m.id)}`, { cls: "danger", done: "Mailbox disconnected.", danger: true, confirm: [`Disconnect ${m.account}?`, "Formelab's access is removed at Google, and emails waiting to go out are dropped. Records your apps saved stay. Formelab keeps only the IDs of the conversations your apps handled in it, never what they say, for 90 days, so they carry on if you connect it again. Then it deletes them.", "Disconnect"] })}
   </p>
 </section>`;
     })
