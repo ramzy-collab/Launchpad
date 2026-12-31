@@ -8,6 +8,11 @@ Everything that has changed in Formelab, newest first. Shown in the admin panel 
 - **Gmail labels in automations.** An app can now pick emails by your Gmail labels, nested ones included, read a property from a label, and leave out emails with a label such as Recruitment. Labels you add later count too, and an email is never saved twice. Checks of past email can search by label, and their examples show the Reply-To and labels. Apps that don't use this need no new approval.
 - **Test plan:** [Gmail Reply-To and labels](/test-plans/2026-12-31-gmail-reply-to-and-labels), 31 browser test cases to hand to Claude Cowork.
 
+## 2026-12-31
+
+- **Fixes from the Gmail fixes re-test.** A Google sign-in that comes back after someone else signed in from another tab now signs in the account you picked, instead of carrying on as the other person, and an app no longer stops on "Open the app again" when another tab started its sign-in. The Emails list records which mailbox each email goes out from, so it stays right after that mailbox is disconnected or reconnected: "from X, which has since been disconnected", or "sending mailbox not recorded" for older emails it can no longer tell.
+- **Test plan:** [Gmail test run fixes](/test-plans/2026-12-27-gmail-test-run-fixes), 15 browser test cases to hand to Claude Cowork (FX-02, FX-09 and FX-11 updated, FX-15 added).
+
 ## 2026-12-30
 
 - **Replying "stop" opts out.** Someone who answers an app's email with just "stop" is now added to its opt-out list, as "unsubscribe" already did. "Stop by on Friday" isn't read as one.

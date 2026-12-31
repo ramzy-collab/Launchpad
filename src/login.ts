@@ -138,9 +138,11 @@ export async function loginCallback(c: Context<AppEnv>): Promise<Response> {
     // sign-in page opened directly) come back without our state, and the state cookie lasts 10
     // minutes. Such a code is never redeemed (it could be someone else's sign-in); a fresh one is
     // started instead, which WorkOS answers straight away since the person is signed in there.
+    // The same when another sign-in started in this browser replaced the state: never carry on as
+    // whoever that made, since this one may be someone else (the account just picked comes back).
     // Only once, so a browser that drops cookies gets the message below rather than a loop.
-    if (code && (!state || !sent) && !sent.endsWith(RESTARTED)) {
-      const ret = state ? safeReturn(decodeURIComponent(saved.slice(dot + 1)), homePath(c)) : homePath(c);
+    if (code && !sent.endsWith(RESTARTED)) {
+      const ret = state && !sent ? safeReturn(decodeURIComponent(saved.slice(dot + 1)), homePath(c)) : homePath(c);
       const provider = Object.keys(PROVIDERS).find((p) => sent.includes(`-${p}`));
       // A sign-in Formelab started whose method it can't tell: Formelab's own sign-in page, never WorkOS's.
       const to = sent && !provider ? `/login?return=${encodeURIComponent(ret)}` : `/auth/login?again=1${provider ? `&provider=${provider}` : ""}&return=${encodeURIComponent(ret)}`;
@@ -148,7 +150,7 @@ export async function loginCallback(c: Context<AppEnv>): Promise<Response> {
       headers.append("set-cookie", cookieHeader(STATE_COOKIE, "", 0));
       return new Response(null, { status: 302, headers });
     }
-    // Another tab signed in meanwhile: nothing to redeem, go straight on.
+    // Nothing to redeem (no code) and someone is signed in, by another tab meanwhile: go straight on.
     const found = await identifyBrowser(c.req.raw, env);
     if (found && !found.user.appOnly) return c.redirect(state ? safeReturn(decodeURIComponent(saved.slice(dot + 1)), homePath(c)) : homePath(c), 302);
     return plainPage(400, "Sign-in expired", "This sign-in link was already used or took too long.", `<p><a href="/login">Log in again</a></p>`);
@@ -471,8 +473,10 @@ export async function appCallback(c: Context<AppEnv>): Promise<Response> {
   // A sign-in started on DOMAIN (no nonce yet): start again from here, so the code is tied to this browser.
   if (result.reason === "unbound") return handoffStart(c, new URL(returnTo, url.origin).toString());
   if (result.reason === "other_browser") {
-    // Someone else's link, or this browser lost the cookie: never sign in with it.
-    return plainPage(400, "Open the app again", "This sign-in link was made for another browser, so it can't sign you in here. Open the app again from Formelab.");
+    // Never sign in with it. When this browser has a nonce, another tab's sign-in replaced it: pick up
+    // this browser's own sign-in afresh, which can't be the link maker's (finding N5 holds).
+    if (readCookie(c.req.raw, HANDOFF_COOKIE)) return handoffStart(c, new URL(returnTo, url.origin).toString());
+    return plainPage(400, "Open the app again", "This sign-in link was made for another browser, so it can't sign you in here.", `<p><a href="${escapeHtml(returnTo)}">Open the app again</a></p>`);
   }
   return plainPage(400, "Sign-in expired", "This link was already used or took too long. Open the app again.");
 }
