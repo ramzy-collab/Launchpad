@@ -8,7 +8,7 @@
 // email text never is, except up to 10 example values for the mailbox owner (decision 7).
 import { audit } from "./audit";
 import { flagOnForOwner } from "./flags";
-import { type Automation, type Automations, isTableSave } from "./automationspec";
+import { type Automation, type Automations, isTableSave, usesLabels } from "./automationspec";
 import { matches, runActionStep, saveToTable, varsOf, type StepMode } from "./automations";
 import { openDb, remove as dbRemove, type Caller } from "./appdata/db";
 import { addOptOut, asksToStop } from "./appdata/sending";
@@ -16,7 +16,7 @@ import { tableName, q } from "./appdata/store";
 import type { Env, User } from "./env";
 import { now } from "./env";
 import { ApiError, err } from "./errors";
-import { approvalHash, getThread, GmailError, importQuery, mailboxUse, ownConnection, siteAutomations, threadsList, type Mail, type Session } from "./gmail";
+import { approvalHash, getThread, GmailError, importQuery, mailboxUse, ownConnection, siteAutomations, threadsList, withLabels, type Mail, type Session } from "./gmail";
 import { bumpCounter } from "./secrets";
 import { getSiteById, rulesOfSite, type SiteRow } from "./sites";
 import { randomId } from "./util";
@@ -125,7 +125,7 @@ export async function startCheck(env: Env, user: User, connectionId: string, sit
   try {
     importQuery(after, before, senders);
   } catch {
-    throw bad("senders must be 1 to 20 domains like zillow.com, or email addresses.");
+    throw bad("senders must be 1 to 20 domains like zillow.com, email addresses, or labels like label:lead (with - for spaces).");
   }
   const automations = await siteAutomations(env, acc.site);
   const can = importable(automations);
@@ -379,7 +379,8 @@ async function importThread(s: Session, imp: ImportRow, site: SiteRow, automatio
   const done = new Set(progress.done ?? []);
   const save = (handled: boolean) =>
     dry ? Promise.resolve() : env.DB.prepare("UPDATE gmail_import_threads SET progress = ? WHERE import_id = ? AND thread_id = ?").bind(JSON.stringify({ done: [...done], handled }), imp.id, threadId).run();
-  const messages = await getThread(s, threadId);
+  let messages = await getThread(s, threadId);
+  if (usesLabels(automations)) messages = await Promise.all(messages.map((m) => withLabels(s, m)));
   for (const m of messages) {
     if (done.has(m.id)) continue;
     if (m.internalDate < imp.after_ms || m.internalDate >= imp.before_ms) continue;
@@ -413,6 +414,9 @@ async function importThread(s: Session, imp: ImportRow, site: SiteRow, automatio
   return out;
 }
 
+/** The email's fields an import's examples show when an automation uses them, and what they're called there. */
+const SAMPLED = { reply_to_email: "Reply-To email", reply_to_name: "Reply-To name", labels: "Labels" };
+
 async function runSteps(env: Env, site: SiteRow, name: string, a: Automation, m: Mail, mailbox: string, mailboxUser: string, mode: StepMode, out: ThreadOutcome) {
   const vars = varsOf(a, m, mailbox, mailboxUser);
   const r = (out.report.automations[name] ??= { matched: 0, added: 0, updated: 0, ran: 0, refused: 0, reasons: {} });
@@ -421,9 +425,12 @@ async function runSteps(env: Env, site: SiteRow, name: string, a: Automation, m:
     r.refused++;
     r.reasons[message.slice(0, 160)] = (r.reasons[message.slice(0, 160)] ?? 0) + 1;
   };
-  if (mode.dry && out.samples.length < IMPORT.samples && a.extract) {
-    // Examples of what the automation pulls out (decision 7): the extracted values only, cut short.
-    out.samples.push({ automation: name, ...Object.fromEntries(Object.keys(a.extract).map((k) => [k, String(vars[k] ?? "").slice(0, 100)])) });
+  // Examples of what the automation pulls out (decision 7): the extracted values, and the Reply-To and labels it uses, cut short.
+  const used = Object.entries(SAMPLED).filter(([k]) => new RegExp(`\\{\\{\\s*message\\.${k}\\s*\\}\\}|"${k}"`).test(JSON.stringify(a)));
+  if (mode.dry && out.samples.length < IMPORT.samples && (a.extract || used.length)) {
+    const message = vars.message as Record<string, unknown>;
+    const values = [...Object.keys(a.extract ?? {}).map((k) => [k, vars[k]]), ...used.map(([k, label]) => [label, message[k]])];
+    out.samples.push({ automation: name, ...Object.fromEntries(values.map(([k, v]) => [k, String(v ?? "").slice(0, 100)])) });
   }
   try {
     if (a.action) {
@@ -529,7 +536,7 @@ export async function importProgress(env: Env, connectionId: string, siteId: str
 /**
  * What the import form needs to know about an app: whether an import can do anything (an automation
  * on email that saves to a table or runs an action), and senders to suggest, taken from the
- * automations' plain-domain "from" patterns like zillow\\.com.
+ * automations' plain-domain "from" patterns like zillow\\.com and whole-label patterns like ^Lead$.
  */
 export function importHints(automations: Automations) {
   const senders = [
@@ -541,6 +548,10 @@ export function importHints(automations: Automations) {
         .filter((d) => /^(?:[a-z0-9._%+-]+@)?[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(d)),
     ),
   ].slice(0, 20);
+  for (const x of Object.values(automations)) {
+    const l = x.on === "gmail.message" ? /^\^([\p{L}\p{N}][\p{L}\p{N} \/_-]*)\$$/u.exec(x.match?.labels ?? "")?.[1] : undefined;
+    if (l && senders.length < 20) senders.push(`label:${l.replace(/ /g, "-")}`);
+  }
   const importable = Object.values(automations).some((x) => (x.on === "gmail.message" || x.on === "gmail.reply") && ((x.save && isTableSave(x.save)) || x.action));
   return { senders, importable };
 }

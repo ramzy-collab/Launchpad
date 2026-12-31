@@ -565,7 +565,7 @@ const OUTCOMES: Record<string, string> = {
   resumed: "Resumed.",
   cancelled: "Cancelled. What was already saved stays.",
   undoing: "Undoing. Records it added are removed in the background.",
-  import_bad: "Check the date and senders: the date must be within 90 days and before the app started using your mailbox, and senders must be domains like zillow.com or email addresses.",
+  import_bad: "Check the date and senders: the date must be within 90 days and before the app started using your mailbox, and senders must be domains like zillow.com, email addresses, or labels like label:Lead.",
   import_running: "Your mailbox already has a check or import going. Wait for it to finish, or cancel it.",
   check_expired: "That check is more than a day old. Check again: your mailbox may have changed.",
   already_imported: "That check was already imported. Check again to import more.",
@@ -600,7 +600,7 @@ async function importSection(env: Env, site: SiteRow, user: User, v: Awaited<Ret
 <h3>From ${box}</h3>
 <p>Email that reached ${box} before ${isoDay(since)}, when ${name} started using it.</p>
 <p><label for="imp-after-${i}">Start from</label><br><input id="imp-after-${i}" name="after" type="date" required min="${isoDay(earliest)}" max="${isoDay(since)}" value="${isoDay(Math.max(earliest, since - 30 * DAY_MS))}"></p>
-<p><label for="imp-senders-${i}">From these senders</label><br><input id="imp-senders-${i}" name="senders" type="text" required autocomplete="off" aria-describedby="imp-hint-${i}" value="${escapeHtml(hints.senders.join(", "))}"><br><small id="imp-hint-${i}">Domains like zillow.com or email addresses, separated by commas.</small></p>
+<p><label for="imp-senders-${i}">From these senders or labels</label><br><input id="imp-senders-${i}" name="senders" type="text" required autocomplete="off" aria-describedby="imp-hint-${i}" value="${escapeHtml(hints.senders.join(", "))}"><br><small id="imp-hint-${i}">Domains like zillow.com, email addresses, or Gmail labels like label:Lead (write a space in a label's name as -), separated by commas.</small></p>
 <button>Check ${box} first</button></form>`;
   });
   const rows = imports.map((x) => {
@@ -654,7 +654,7 @@ export async function appGmailPage(c: Context<AppEnv>): Promise<Response> {
       .join("")}<button>${escapeHtml(label)}</button></form>`;
   const what = Object.entries(v.automations).map(([n, a]) => {
     const steps = [a.save ? "saves a record" : "", a.reply ? (assigneeField(a.reply.from) ? "replies by email from the mailbox of the person the record is assigned to" : "replies by email") : "", a.notify ? "sends a notification" : ""].filter(Boolean).join(", ");
-    return `<li><b>${escapeHtml(n)}</b>: on ${a.on === "gmail.reply" ? "replies" : a.on === "gmail.sent" ? "emails you send in its conversations" : "new email"}${steps ? `, ${steps}` : ""}</li>`;
+    return `<li><b>${escapeHtml(n)}</b>: on ${a.on === "gmail.reply" ? "replies" : a.on === "gmail.sent" ? "emails you send in its conversations" : a.match?.labels ? "email with certain Gmail labels, whenever you add them" : "new email"}${steps ? `, ${steps}` : ""}</li>`;
   });
   for (const n of v.sendingActions) what.push(`<li><b>${escapeHtml(n)}</b>: an action that sends email, run by anyone in the app</li>`);
   for (const n of v.jobs) what.push(`<li><b>${escapeHtml(n)}</b>: a scheduled job that runs an action that sends email, with nobody in the app</li>`);
@@ -843,6 +843,8 @@ export interface Session {
   conn: ConnRow;
   token: string | null;
   calls: number;
+  /** Names of the mailbox's own labels by id, read once per tick when an automation needs them. */
+  labels?: Map<string, string>;
 }
 
 async function markReconnect(env: Env, conn: ConnRow) {
@@ -903,16 +905,31 @@ async function api<T>(s: Session, path: string, init: RequestInit = {}, retried 
 export interface NewMessage {
   id: string;
   threadId: string;
+  /** In LABELS: the ids of the mailbox's own labels it came with or just got. */
+  labelIds?: string[];
 }
 
 /** The mailbox's current history point (where a new or recovered cursor starts). */
 export const currentHistoryId = async (s: Session) => (await api<{ historyId: string }>(s, "/profile")).historyId;
 
-/** Which mail a poll reads: what arrived, or what the mailbox sent. */
-export type Box = "INBOX" | "SENT";
+/** Which mail a poll reads: what arrived, what the mailbox sent, or what has just got one of its own labels. */
+export type Box = "INBOX" | "SENT" | "LABELS";
+const ownLabels = (ids: string[] | undefined) => (ids ?? []).filter((x) => x.startsWith("Label_"));
+
+/** The labels the mailbox's owner made (id to name, nested ones like "Rentals/12 Elm St"); Gmail's own are left out. */
+export async function labelNames(s: Session): Promise<Map<string, string>> {
+  s.labels ??= new Map(((await api<{ labels?: { id: string; name: string }[] }>(s, "/labels")).labels ?? []).filter((l) => ownLabels([l.id]).length).map((l) => [l.id, l.name]));
+  return s.labels;
+}
+
+/** Fills in the names of an email's labels, in alphabetical order. */
+export async function withLabels(s: Session, m: Mail): Promise<Mail> {
+  const names = ownLabels(m.labelIds).length ? await labelNames(s) : new Map<string, string>();
+  return { ...m, labels: m.labelIds.flatMap((id) => names.get(id) ?? []).sort() };
+}
 
 /**
- * Messages of one box added since `start`, oldest first, and the cursor to store next. Pages are capped:
+ * Messages of one box added (or, in LABELS, labelled) since `start`, oldest first, and the cursor to store next. Pages are capped:
  * a long gap is finished on the next ticks. A cursor Google no longer has throws GmailError 404.
  */
 export async function messagesSince(s: Session, start: string, box: Box = "INBOX"): Promise<{ added: NewMessage[]; cursor: string }> {
@@ -920,11 +937,18 @@ export async function messagesSince(s: Session, start: string, box: Box = "INBOX
   let pageToken: string | undefined;
   let cursor = start;
   for (let page = 0; page < HISTORY_PAGES; page++) {
-    const q = new URLSearchParams({ startHistoryId: start, historyTypes: "messageAdded", labelId: box, maxResults: "100" });
+    const q = new URLSearchParams({ startHistoryId: start, historyTypes: "messageAdded", maxResults: "100" });
+    if (box === "LABELS") q.append("historyTypes", "labelAdded");
+    else q.set("labelId", box);
     if (pageToken) q.set("pageToken", pageToken);
-    const r = await api<{ history?: { id: string; messagesAdded?: { message: NewMessage & { labelIds?: string[] } }[] }[]; nextPageToken?: string; historyId: string }>(s, `/history?${q}`);
+    const r = await api<{ history?: { id: string; messagesAdded?: { message: NewMessage }[]; labelsAdded?: { message: NewMessage; labelIds?: string[] }[] }[]; nextPageToken?: string; historyId: string }>(s, `/history?${q}`);
     for (const h of r.history ?? []) {
-      for (const m of h.messagesAdded ?? []) if (m.message.labelIds?.includes(box) ?? true) added.push({ id: m.message.id, threadId: m.message.threadId });
+      if (box === "LABELS") {
+        for (const m of [...(h.messagesAdded ?? []).map((x) => x.message), ...(h.labelsAdded ?? []).map((x) => ({ ...x.message, labelIds: x.labelIds }))]) {
+          const labelIds = ownLabels(m.labelIds);
+          if (labelIds.length) added.push({ id: m.id, threadId: m.threadId, labelIds });
+        }
+      } else for (const m of h.messagesAdded ?? []) if (m.message.labelIds?.includes(box) ?? true) added.push({ id: m.message.id, threadId: m.message.threadId });
       cursor = h.id;
     }
     pageToken = r.nextPageToken;
@@ -933,9 +957,18 @@ export async function messagesSince(s: Session, start: string, box: Box = "INBOX
   return { added, cursor };
 }
 
-/** Bounded recovery after a lost cursor: INBOX messages since `sinceMs` (at most 100), and a fresh cursor. */
-export async function recover(s: Session, sinceMs: number, box: Box = "INBOX"): Promise<{ added: NewMessage[]; cursor: string }> {
+/** Bounded recovery after a lost cursor: a box's messages since `sinceMs` (at most 100, or 100 per label), and a fresh cursor. */
+export async function recover(s: Session, sinceMs: number, box: Box = "INBOX", labelIds: string[] = []): Promise<{ added: NewMessage[]; cursor: string }> {
   const cursor = await currentHistoryId(s);
+  if (box === "LABELS") {
+    const added: NewMessage[] = [];
+    // shortcut: 25 labels, and only mail that arrived since then; an older email labelled during the gap needs its label put on again.
+    for (const id of labelIds.slice(0, 25)) {
+      const r = await api<{ messages?: NewMessage[] }>(s, `/messages?${new URLSearchParams({ q: `after:${Math.floor(sinceMs / 1000)}`, labelIds: id, maxResults: String(RECOVERY_MAX) })}`);
+      added.push(...(r.messages ?? []).map((m) => ({ id: m.id, threadId: m.threadId, labelIds: [id] })));
+    }
+    return { added, cursor };
+  }
   const q = new URLSearchParams({ q: `in:${box.toLowerCase()} after:${Math.floor(sinceMs / 1000)}`, maxResults: String(RECOVERY_MAX) });
   const r = await api<{ messages?: NewMessage[] }>(s, `/messages?${q}`);
   return { added: (r.messages ?? []).reverse(), cursor };
@@ -946,11 +979,17 @@ export interface Mail {
   threadId: string;
   internalDate: number;
   labelIds: string[];
+  /** The names of the mailbox's own labels, filled in by withLabels() when an automation needs them. */
+  labels: string[];
   from: string;
   fromEmail: string;
   fromName: string;
   replyTo: string;
+  /** The Reply-To address, or the From address without one. */
   replyToEmail: string;
+  /** Only what the Reply-To header itself says: "" without one. */
+  replyToAddress: string;
+  replyToName: string;
   to: string;
   subject: string;
   date: string;
@@ -973,14 +1012,18 @@ export async function getMessage(s: Session, id: string): Promise<Mail> {
 
 /**
  * The search for a Gmail import (Gmail import spec, section 4), built only from the owner's choices:
- * dates, and senders as domains or addresses (anything else is refused). Sent, Spam and Trash are
+ * dates, and senders as domains, addresses or label:<name> (anything else is refused). Sent, Spam and Trash are
  * left out (decision 3); the rest of the mailbox is searched, archived mail included.
  */
 export function importQuery(afterMs: number, beforeMs: number, senders: string[]): string {
   const ok = /^(?:[a-z0-9._%+-]+@)?[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i;
+  // A label as Gmail's search box writes it: spaces as "-", like label:rentals/12-elm-st.
+  const label = /^label:[\p{L}\p{N}][\p{L}\p{N}&#'._/-]*$/u;
   const list = senders.map((x) => x.trim().toLowerCase()).filter(Boolean);
-  if (!list.length || list.some((x) => !ok.test(x))) throw new Error("senders must be domains like zillow.com or email addresses");
-  return `after:${Math.floor(afterMs / 1000)} before:${Math.floor(beforeMs / 1000)} from:(${list.join(" OR ")}) -in:sent -in:spam -in:trash`;
+  if (!list.length || list.some((x) => !ok.test(x) && !label.test(x))) throw new Error("senders must be domains like zillow.com, email addresses or labels like label:lead");
+  const from = list.filter((x) => ok.test(x));
+  const what = [...(from.length ? [`from:(${from.join(" OR ")})`] : []), ...list.filter((x) => !ok.test(x))];
+  return `after:${Math.floor(afterMs / 1000)} before:${Math.floor(beforeMs / 1000)} ${what.length > 1 ? `{${what.join(" ")}}` : what[0]} -in:sent -in:spam -in:trash`;
 }
 
 /** One page of thread ids matching `q` (up to 100), and the next page's token. */
@@ -1170,11 +1213,14 @@ export function parseMessage(m: { id: string; threadId: string; internalDate?: s
     threadId: m.threadId,
     internalDate: Number(m.internalDate ?? 0),
     labelIds: m.labelIds ?? [],
+    labels: [],
     from: h("from"),
     fromEmail: from.email,
     fromName: from.name,
     replyTo: h("reply-to"),
     replyToEmail: replyTo.email || from.email,
+    replyToAddress: replyTo.email,
+    replyToName: replyTo.name,
     to: h("to"),
     subject: h("subject"),
     date: h("date"),
