@@ -74,6 +74,9 @@ interface Report {
 }
 const emptyReport = (): Report => ({ automations: {}, dropped: { email: 0, notify: 0, schedule: 0 }, optouts: 0, alreadyHandled: 0, noMatch: 0 });
 
+/** Threads an import would do something with: some automation matches, and the app doesn't have them yet. */
+const usableThreads = (listed: number, r: Report) => listed - r.noMatch - r.alreadyHandled;
+
 const bad = (message: string, hint = "Change your choices and check again.") => err(400, "bad_request", message, hint);
 const month = () => new Date(now()).toISOString().slice(0, 7);
 const monthEnd = () => {
@@ -125,7 +128,7 @@ export async function startCheck(env: Env, user: User, connectionId: string, sit
   try {
     importQuery(after, before, senders);
   } catch {
-    throw bad("senders must be 1 to 20 domains like zillow.com, email addresses, or labels like label:lead (with - for spaces).");
+    throw bad("Senders or labels must be 1 to 20 domains like zillow.com, email addresses, or labels like label:lead (with - for spaces).");
   }
   const automations = await siteAutomations(env, acc.site);
   const can = importable(automations);
@@ -238,7 +241,7 @@ export async function listImports(env: Env, user: User) {
       error: r.error,
       createdAt: r.created_at,
       finishedAt: r.finished_at,
-      canImport: r.mode === "dry_run" && r.status === "done" && now() - (r.finished_at ?? 0) <= IMPORT.checkValidMs && !results.some((x) => x.checked_by === r.id),
+      canImport: r.mode === "dry_run" && r.status === "done" && usableThreads(r.listed, JSON.parse(r.report) as Report) > 0 && now() - (r.finished_at ?? 0) <= IMPORT.checkValidMs && !results.some((x) => x.checked_by === r.id),
     })),
   };
 }
@@ -575,10 +578,12 @@ export function describeImport(x: Listed) {
       `${name}: ${plural(v.matched, "email")} matched${v.ran && !v.added && !v.updated ? "" : `, ${v.added} ${dry ? "would be added" : "added"}, ${v.updated} ${dry ? "would be updated" : "updated"}`}${v.ran ? `, ${plural(v.ran, "action")} ${dry ? "would run" : "ran"}` : ""}${v.refused ? `, ${v.refused} refused` : ""}`,
   );
   const dropped = r.dropped.email + r.dropped.notify + r.dropped.schedule;
+  const usable = usableThreads(x.listed, r);
   const notes = [
     dropped ? `${plural(dropped, "email, notification or job", "emails, notifications and jobs")} left out: an import only saves, nothing goes out.` : "",
     r.optouts ? `${plural(r.optouts, "person", "people")} who asked to stop ${dry ? "would get" : "got"} an opt-out.` : "",
     r.alreadyHandled ? `${plural(r.alreadyHandled, "thread")} the app already handled ${dry ? "would be" : "were"} skipped.` : "",
+    r.noMatch ? `${plural(r.noMatch, "thread")} ${r.noMatch === 1 ? "matches" : "match"} no automation: nothing ${dry ? "would be" : "was"} saved from ${r.noMatch === 1 ? "it" : "them"}.` : "",
     r.capped ? `Stopped at ${IMPORT.maxThreads} threads. Start from a later date to get the rest.` : "",
     x.status === "undone" && r.kept ? `${plural(r.kept, "record")} kept: someone changed ${r.kept === 1 ? "it" : "them"} after the import.` : "",
     x.error ?? "",
@@ -588,10 +593,10 @@ export function describeImport(x: Listed) {
     name: `${dry ? "Check" : "Import"} for ${x.app} from ${x.account}`,
     status: IMPORT_STATUS[x.status] ?? x.status,
     where: `${isoDay(x.after)} to ${isoDay(x.before)}, from ${x.senders.join(", ")}.${x.listed ? ` ${x.done} of ${plural(x.listed, "thread")}.` : ""}`,
-    startLabel: `Import ${plural(x.listed, "thread")}`,
+    startLabel: `Import ${plural(usable, "thread")}`,
     perAutomation,
     notes,
-    samples: x.samples.map((s) => Object.entries(s as Record<string, unknown>).map(([k, v]) => [k, String(v)] as [string, string])),
+    samples: x.samples.map((s) => Object.entries(s as Record<string, unknown>).map(([k, v]) => [k, String(v) || "(empty)"] as [string, string])),
     canPause: ["listing", "running"].includes(x.status),
     canResume: x.status === "paused",
     canCancel: ["listing", "running", "paused"].includes(x.status),

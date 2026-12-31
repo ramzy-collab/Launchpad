@@ -7,6 +7,7 @@ Everything that has changed in Formelab, newest first. Shown in the admin panel 
 - **Reply-To in Gmail automations.** An app can now use the address and name an email asks to be answered at, so a lead from a listing site is saved with the person's or relay address instead of the site's notification address. Conversations stay in the same Gmail thread.
 - **Gmail labels in automations.** An app can now pick emails by your Gmail labels, nested ones included, read a property from a label, and leave out emails with a label such as Recruitment. Labels you add later count too, and an email is never saved twice. Checks of past email can search by label, and their examples show the Reply-To and labels. Apps that don't use this need no new approval.
 - **Test plan:** [Gmail Reply-To and labels](/test-plans/2026-12-31-gmail-reply-to-and-labels), 31 browser test cases to hand to Claude Cowork.
+- **Fixes from the Reply-To and labels test run.** A check of past email now says how many threads match no automation, its Import button counts only the threads it would use, and a refused check says why next to its button. Emails handled after a label was added show when that happened, and red buttons are easier to read in light mode.
 
 ## 2026-12-30
 

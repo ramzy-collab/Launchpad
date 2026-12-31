@@ -2467,12 +2467,15 @@ describe("Gmail: Reply-To and labels", { timeout: 30_000 }, () => {
     arrive(direct("a4", { labelIds: [] }));
     await tick();
     expect(await leads()).toHaveLength(0);
+    await env.DB.prepare("UPDATE automation_runs SET created_at = 1 WHERE site_id = ?").bind(siteId).run();
     // Labelling a conversation labels every email in it, in any order.
     label(["a3", "a2", "a1", "a4"], LEAD);
     await tick();
     expect((await leads()).map((l) => l.thread).sort()).toEqual(["t-a1", "t-a4"]);
     const saved = async () => (await messages()).map((m) => [m.message_id, m.direction]).sort();
     expect(await saved()).toEqual([["a1", "in"], ["a2", "out"], ["a3", "in"], ["a4", "in"]]);
+    // The run list says when each ran, not when the email first came.
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM automation_runs WHERE site_id = ? AND created_at = 1").bind(siteId).first()).toEqual({ n: 0 });
     // More labels, the same one again, a lost cursor: nothing runs again.
     const before = [await leads(), await runs(siteId)];
     label(["a1", "a4"], ELM, LEAD);
@@ -2513,7 +2516,7 @@ describe("Gmail: Reply-To and labels", { timeout: 30_000 }, () => {
   it("an import finds past mail by label and shows the Reply-To and labels in its examples, saving nothing", async () => {
     const { me, cid, siteId, leads } = await ready();
     const past = { internalDate: Date.now() - 5 * 86_400_000 };
-    g.past = [zillow("p1", past), direct("p2", { ...past, labelIds: [LEAD, ELM] }), direct("p3", { ...past, labelIds: [LEAD, RECRUIT] }), direct("p4", past)];
+    g.past = [zillow("p1", past), direct("p2", { ...past, body: "Is it available?", labelIds: [LEAD, ELM] }), direct("p3", { ...past, labelIds: [LEAD, RECRUIT] }), direct("p4", past)];
     expect(await (await call("/app/connected/gmail", { as: me })).text()).toContain("label:Lead");
     const check = (senders: string[]) => call(`/_api/admin/gmail/mailboxes/${cid}/apps/${siteId}/imports`, { as: me, method: "POST", json: { after: Date.now() - 20 * 86_400_000, senders } });
     expect((await check(["label:lead} in:sent"])).status).toBe(400);
@@ -2521,6 +2524,10 @@ describe("Gmail: Reply-To and labels", { timeout: 30_000 }, () => {
     for (let i = 0; i < 4; i++) await tick();
     const [imp] = (await (await call("/_api/admin/gmail/imports", { as: me })).json<{ imports: { status: string; listed: number; report: { noMatch: number }; samples: Record<string, string>[] }[] }>()).imports;
     expect(imp).toMatchObject({ status: "done", listed: 3, report: { noMatch: 1 } });
+    const page = await (await call("/app/connected/gmail", { as: me })).text();
+    expect(page).toContain("1 thread matches no automation: nothing would be saved from it.");
+    expect(page).toContain("<strong>phone</strong>: (empty)");
+    expect(page).toContain("Import 2 threads"); // of the 3 found
     expect(imp!.samples.find((x) => x.automation === "zillow_rentals")).toMatchObject({ name: "Grace Hopper", email: "made-up-relay-1@convo.zillow.com", "Reply-To email": "made-up-relay-1@convo.zillow.com", "Reply-To name": "Grace Hopper" });
     expect(imp!.samples.find((x) => x.automation === "direct_lead")).toMatchObject({ property: "12 Elm St", Labels: "Lead, Rentals/12 Elm St" });
     expect(await leads()).toHaveLength(0);

@@ -164,7 +164,7 @@ th { color: var(--fl-ink-soft); font-weight: 600; font-size: .8125rem; }
 .dash main button.danger, .dash main button[data-copy], .dash main button.secondary { background: transparent; }
 .dash main button.secondary { color: var(--fl-ink); border-color: var(--fl-line); }
 .dash main button.secondary:hover { border-color: var(--fl-ink-soft); filter: none; }
-.dash main button.danger { color: var(--fl-danger); border-color: var(--fl-line); }
+.dash main button.danger { color: light-dark(var(--fl-danger-strong), var(--fl-danger)); border-color: var(--fl-line); }
 .dash main button.danger:hover { border-color: var(--fl-danger); filter: none; }
 .dash main button[data-copy] { color: var(--fl-ink); border-color: var(--fl-line); }
 .dash main button[data-copy]:hover { border-color: var(--fl-ink-soft); filter: none; }
@@ -1002,6 +1002,7 @@ table.tp-cases td.res { width: 10rem; }
 .cx-panel-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: wrap; margin-bottom: 4px; }
 .cx-apps { list-style: none; margin: 0 0 8px; padding: 0; }
 .cx-apps li { display: flex; align-items: center; gap: 12px; padding: 11px 0; }
+.cx-apps li li { display: block; padding: 6px 0; }
 .cx-apps li + li { border-top: 1px solid var(--fl-line); }
 .cx-app { width: 34px; height: 34px; flex: none; border-radius: 10px; display: grid; place-items: center; background: var(--fl-surface-2); color: var(--fl-ink); font-family: var(--fl-display); font-weight: 700; }
 .cx-app-txt { flex: 1; min-width: 0; display: flex; flex-direction: column; }
@@ -1024,6 +1025,8 @@ dialog h2, dialog p { overflow-wrap: anywhere; }
 .cx-pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; }
 .cx-form label, .cx-new > label { display: flex; flex-direction: column; gap: 6px; font-size: .9rem; font-weight: 600; color: var(--fl-ink); min-width: 0; }
 .cx-form label[hidden] { display: none; }
+.dash .cx-form p.cx-form-error { margin: 0; padding: 10px 14px; border-radius: var(--fl-radius-sm); background: var(--fl-err-bg); color: var(--fl-err-ink); overflow-wrap: anywhere; }
+.dash .cx-form p.cx-form-error:empty { display: none; }
 .cx-form .hint, .cx-new .hint { font-size: .8rem; font-weight: 400; color: var(--fl-ink-soft); }
 .cx-new { display: grid; gap: 16px; }
 .cx-actions { display: flex; gap: 10px; justify-content: flex-end; flex-wrap: wrap; }
