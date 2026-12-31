@@ -563,6 +563,7 @@ export async function gmailPage(c: Context<AppEnv>): Promise<Response> {
   <label for="${id}-senders">From these senders or labels</label>
   <input id="${id}-senders" name="senders" type="text" required autocomplete="off" aria-describedby="${id}-sh" value="${e(a.senders.join(", "))}">
   <p id="${id}-sh" class="muted">Domains like zillow.com, email addresses, or Gmail labels like label:Lead (write a space in a label's name as -), separated by commas.</p>
+  <p class="cx-form-error" role="alert"></p>
   <button type="submit" class="secondary"${going(m.account) ? " disabled" : ""}>Check first</button>
   ${going(m.account) ? `<p class="muted">This mailbox has an import going. Wait for it to finish, or cancel it.</p>` : ""}
 </form></li>`;

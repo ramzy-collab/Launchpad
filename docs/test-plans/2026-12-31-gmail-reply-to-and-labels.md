@@ -17,7 +17,7 @@ Staging only, never production. Live sending stays off: no case sends email from
 - **Owner:** admin on staging with joinax.com test mailbox A.
 - **Member:** another person on the app as `agent`, with joinax.com test mailbox B.
 - **Outsider:** a signed-in person who isn't on the app.
-- **Sender:** any mailbox not connected to Formelab. In its Gmail settings, Accounts, edit "Send mail as" and set the reply-to address to `sender+relay@...` (its own address with `+relay`). Turn it off again when a case says "without a Reply-To".
+- **Sender:** any mailbox not connected to Formelab. In its Gmail settings, Accounts, edit "Send mail as" and set the reply-to address to `sender+relay@...` (its own address with `+relay`). If Gmail won't save that address, use any other mail app or service that can set a Reply-To. Turn it off again when a case says "without a Reply-To".
 - **Labels in mailboxes A and B:** `Lead`, `Recruitment`, `Rentals`, and nested under Rentals `12 Elm St`.
 - **Before connecting:** send mailbox A two emails from Sender with the subject "Old lead", and label one `Lead` and the other `Lead` and `Recruitment`.
 - **Flags:** `app_tables` and `gmail` on for Owner.
@@ -84,9 +84,9 @@ Staging only, never production. Live sending stays off: no case sends email from
 | ID | Steps | Expected |
 |---|---|---|
 | `IM-01` | On Connected apps, Gmail, open Import past email for `qa/labels`. | "From these senders or labels" suggests `label:Lead`, and the hint explains labels. |
-| `IM-02` | Check from 30 days back with `label:Lead`. | Two threads found: one would be added, one has no matching automation. Nothing is saved. |
+| `IM-02` | Check from 30 days back with `label:Lead`. | Two threads found: one would be added, and a note says one matches no automation. The button says **Import 1 thread**. Nothing is saved. |
 | `IM-03` | Open the examples. | The matched email shows its labels. |
-| `IM-04` | Check again with `label:lead} in:sent`. | It is refused and says what can be entered. |
+| `IM-04` | Check again with `label:lead} in:sent`. | It is refused, and a message by the button says what can be entered. The browser logs the refused request (400) in the console: that one is expected. |
 | `IM-05` | As Member, open the app's Gmail page. | The same field, hint and suggestion, for mailbox B only. |
 
 ### Access, display and regressions
